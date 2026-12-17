@@ -30,7 +30,7 @@ natively with Direct2D and DirectComposition (no web views), so it stays light.
 
 ## Install
 
-1. Download `Desktop Hub_0.1.0_x64-setup.exe` from the
+1. Download `Desktop-Hub_0.1.0_x64-setup.exe` from the
    [Releases page](https://github.com/Myahse/desktop-hub/releases) and run it.
 2. Open **Desktop Hub** and click **Enable widgets** (or start it with `--desktop`, below).
 
