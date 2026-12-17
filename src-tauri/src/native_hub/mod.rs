@@ -1,0 +1,110 @@
+//! The Hub as a native window: no WebView. Drawn with the bar's engine
+//! (DirectComposition + Direct2D + DirectWrite) over the system's acrylic glass, on
+//! its own thread with its own message loop, like the bar and the island.
+//!
+//! - `ui.rs`: the small immediate-mode toolkit (text, buttons, fields, scrolling, images).
+//! - `pages/`: the channels (Brief, News, Topics, YouTube, Mail, Notes, Music, Events,
+//!   Ambient, Connect), each reading and writing through the app's own Rust code.
+//!
+//! It runs beside the web Hub until it is complete: open it with `open`.
+
+#[cfg(windows)]
+mod imp;
+#[cfg(windows)]
+mod pages;
+#[cfg(windows)]
+mod ui;
+
+use tauri::AppHandle;
+
+/// Shows the Hub (starting its thread the first time).
+pub fn open(app: &AppHandle) {
+    #[cfg(windows)]
+    imp::open(app, imp::Start::Show);
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
+/// Shows the Hub on one channel ("brief", "news", "notes"…).
+pub fn open_page(app: &AppHandle, page: &str) {
+    #[cfg(windows)]
+    {
+        let i = pages::Page::from_id(page).map(|p| pages::PAGES.iter().position(|(q, _, _)| *q == p).unwrap_or(0)).unwrap_or(0);
+        imp::open(app, imp::Start::Page(i));
+    }
+    #[cfg(not(windows))]
+    let _ = (app, page);
+}
+
+/// The tray icon: shows the Hub, or hides it when it is already in front.
+pub fn toggle(app: &AppHandle) {
+    #[cfg(windows)]
+    imp::open(app, imp::Start::Toggle);
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
+pub fn hide() {
+    #[cfg(windows)]
+    imp::hide();
+}
+
+/// Asks the Hub to draw again (for its pages' background work).
+pub fn imp_wake() {
+    #[cfg(windows)]
+    imp::wake();
+}
+
+/// The Hub's window handle, while it exists.
+pub fn hwnd() -> Option<isize> {
+    #[cfg(windows)]
+    return imp::hwnd();
+    #[cfg(not(windows))]
+    None
+}
+
+#[tauri::command]
+pub fn show_native_hub(app: AppHandle) {
+    open(&app);
+}
+
+#[tauri::command]
+pub fn hide_native_hub() {
+    hide();
+}
+
+/// Plays a YouTube video in its own small window (just the video, kept on top).
+pub fn play_youtube(app: &AppHandle, id: &str, title: &str) {
+    use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+    if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return;
+    }
+    let url = format!("yt-player.html?v={id}");
+    let title = format!("{title} — YouTube");
+    if let Some(w) = app.get_webview_window("yt-player") {
+        if let Ok(base) = w.url() {
+            if let Ok(next) = base.join(&format!("/{url}")) {
+                let _ = w.navigate(next);
+            }
+        }
+        let _ = w.set_title(&title);
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let _ = WebviewWindowBuilder::new(&app, "yt-player", WebviewUrl::App(url.into()))
+            .title(title)
+            .inner_size(854.0, 480.0)
+            .min_inner_size(400.0, 225.0)
+            .always_on_top(true)
+            .theme(Some(tauri::Theme::Dark))
+            .build();
+    });
+}
+
+#[tauri::command]
+pub fn open_native_hub(app: AppHandle) {
+    open(&app);
+}

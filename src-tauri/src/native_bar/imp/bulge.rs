@@ -1,0 +1,379 @@
+//! The liquid glass bulge from the Lucent videos: under the pointer, the bar's glass
+//! rises in a smooth bump about three icons wide. The bump glides along with the
+//! pointer on a spring and wobbles a little as it rises and settles.
+//!
+//! The bar's window keeps some room above the glass for the bump (`HEAD`). A window
+//! region leaves that room out, so it lets clicks through, except around an active
+//! bump while the pointer is on the bar.
+
+use super::*;
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN};
+use windows::Win32::Graphics::Direct2D::ID2D1PathGeometry1 as ID2D1PathGeometry;
+use windows::Win32::Foundation::POINT;
+use windows::Win32::Graphics::Gdi::{CombineRgn, CreatePolygonRgn, CreateRectRgn, DeleteObject, SetWindowRgn, RGN_OR, WINDING};
+use windows_numerics::Vector2;
+
+/// Room above the glass for the bump and the music wave, in DIPs.
+pub(super) const HEAD: f32 = 40.0;
+/// How high the bump rises at rest under the pointer, in DIPs.
+const BULGE_H: f32 = 9.0;
+/// How high the music wave swells on a loud beat, in DIPs.
+const WAVE_H: f32 = 34.0;
+
+impl Bar {
+    pub(super) fn head_px(&self) -> i32 {
+        (HEAD * self.scale).round() as i32
+    }
+
+    /// Half the bump's width: about one and a half icon slots either side.
+    fn bulge_half(&self) -> f32 {
+        (self.m.slot + self.m.app_gap) * 1.6
+    }
+
+    /// Where the bump sits, kept on the straight part of the glass.
+    fn bulge_cx(&self) -> f32 {
+        let r = self.m.h / 2.0;
+        let half = self.bulge_half();
+        let (lo, hi) = (r + half * 0.8, self.rects.width - r - half * 0.8);
+        if hi <= lo {
+            self.rects.width / 2.0
+        } else {
+            self.bulge_x.clamp(lo, hi)
+        }
+    }
+
+    /// Steps the bump's springs; true while it moves.
+    pub(super) fn bulge_step(&mut self, dt: f32) -> bool {
+        let over = self.visible && self.pointer.is_some();
+        if let Some((x, _)) = self.pointer {
+            if self.bulge_a.abs() < 0.02 && self.bulge_av.abs() < 0.05 {
+                // Rising from flat: start under the pointer rather than sliding over.
+                self.bulge_x = x;
+                self.bulge_xv = 0.0;
+            }
+        }
+        let target_a = if over { 1.0 } else { 0.0 };
+        let target_x = self.pointer.map(|p| p.0).unwrap_or(self.bulge_x);
+        let n = (dt / 0.004).ceil().max(1.0) as u32;
+        let h = dt / n as f32;
+        for _ in 0..n {
+            // Rising overshoots and wobbles a little, like liquid; it follows the pointer smoothly.
+            let (k, c) = if over { (210.0, 11.0) } else { (260.0, 20.0) };
+            let acc = -k * (self.bulge_a - target_a) - c * self.bulge_av;
+            self.bulge_av += acc * h;
+            self.bulge_a += self.bulge_av * h;
+            let acc = -320.0 * (self.bulge_x - target_x) - 34.0 * self.bulge_xv;
+            self.bulge_xv += acc * h;
+            self.bulge_x += self.bulge_xv * h;
+        }
+        let settled_a = (self.bulge_a - target_a).abs() < 0.002 && self.bulge_av.abs() < 0.02;
+        if settled_a {
+            self.bulge_a = target_a;
+            self.bulge_av = 0.0;
+        }
+        let settled_x = (self.bulge_x - target_x).abs() < 0.2 && self.bulge_xv.abs() < 1.0;
+        if settled_x {
+            self.bulge_x = target_x;
+            self.bulge_xv = 0.0;
+        }
+        let waving = self.wave_step(dt);
+        // only the music moves (no bump under the pointer): it can run at half rate
+        self.wave_only = waving && settled_a && settled_x;
+        !(settled_a && settled_x) || waving
+    }
+
+    /// "It moves with the music": the glass around the music chip swells with the
+    /// sound. Reuses the level the glow already reads, so it adds no audio work, and
+    /// stops asking for frames once the music is quiet or paused.
+    fn wave_step(&mut self, dt: f32) -> bool {
+        let playing = self.visible && self.media.as_ref().is_some_and(|m| m.playing);
+        // The raw level straight from the reader (not the glow's slow one), so the wave
+        // jumps with each hit and drops in the gaps.
+        let raw = if playing && LEVEL_ON.load(Ordering::SeqCst) { f32::from_bits(LEVEL.load(Ordering::SeqCst)) } else { 0.0 };
+        let on = self.glow.as_ref().map(|g| g.on).unwrap_or(0.0);
+        let k = if raw > self.wave_level { 40.0 } else { 14.0 };
+        self.wave_level += (raw - self.wave_level) * (1.0 - (-dt * k).exp());
+        // measured against the loudest moment lately (it eases down over a few seconds)
+        self.wave_peak = (self.wave_peak * (-dt * 0.25).exp()).max(self.wave_level).max(0.04);
+        let norm = (self.wave_level / self.wave_peak).clamp(0.0, 1.0);
+        // contrast: the gaps go almost flat, the hits stand tall
+        let level = norm * norm * on;
+        let target = level;
+        let rate = if target > self.wave_a { 30.0 } else { 9.0 };
+        self.wave_a += (target - self.wave_a) * (1.0 - (-dt * rate).exp());
+        // the liquid flows faster when it's loud and nearly stops in the quiet
+        self.wave_t = (self.wave_t + dt * (0.35 + 1.3 * norm)) % 600.0;
+        let t = self.wave_t;
+
+        // Beats: the level jumping above its own recent average. Each one sends a
+        // ripple out from the music chip and lights the crest.
+        self.wave_avg += (norm - self.wave_avg) * (1.0 - (-dt * 3.0).exp());
+        let since = if self.wave_last_beat < 0.0 || t < self.wave_last_beat { 9.0 } else { t - self.wave_last_beat };
+        if playing && norm > self.wave_avg * 1.18 + 0.08 && since > 0.14 {
+            let strength = ((norm - self.wave_avg) * 2.5).clamp(0.3, 1.0);
+            self.wave_beats.push((t, strength));
+            if self.wave_beats.len() > 10 {
+                self.wave_beats.remove(0);
+            }
+            self.wave_last_beat = t;
+            self.wave_flash = self.wave_flash.max(strength);
+        }
+        self.wave_flash *= (-dt * 5.0).exp();
+        self.wave_beats.retain(|(at, _)| {
+            let age = if t >= *at { t - *at } else { 9.0 };
+            age < 1.6
+        });
+
+        if self.wave_a < 0.004 && target == 0.0 && self.wave_beats.is_empty() {
+            self.wave_a = 0.0;
+            self.wave_flash = 0.0;
+            return false;
+        }
+        true
+    }
+
+    /// A colour turned around the colour wheel by `deg` (keeps its brightness).
+    fn hue_turn((r, g, b): (f32, f32, f32), deg: f32) -> (f32, f32, f32) {
+        let a = deg.to_radians();
+        let (cos, sin) = (a.cos(), a.sin());
+        let k: f32 = 1.0 / 3.0;
+        let sq = k.sqrt();
+        let m = |x: f32, y: f32, z: f32| (x * (cos + (1.0 - cos) * k) + y * (k * (1.0 - cos) - sq * sin) + z * (k * (1.0 - cos) + sq * sin)).clamp(0.0, 1.0);
+        (m(r, g, b), m(g, b, r), m(b, r, g))
+    }
+
+    /// The wave runs along the whole top of the bar (its middle and half-length); it
+    /// ripples out from the music chip (`wave_origin`).
+    fn wave_span(&self) -> Option<(f32, f32)> {
+        let w = self.rects.width;
+        Some((w / 2.0, (w - self.m.h) / 2.0))
+    }
+
+    fn wave_origin(&self) -> f32 {
+        self.rects.music.map(|m| (m.left + m.right) / 2.0).unwrap_or(self.rects.width / 2.0)
+    }
+
+    /// The music wave in the cover's colour: the swell filled with it, a bright crest
+    /// and a soft halo that grows with the beat.
+    pub(super) fn paint_wave_colour(&mut self, dc: &ID2D1DeviceContext) {
+        if self.wave_a < 0.02 {
+            return;
+        }
+        let Some((mx, half)) = self.wave_span() else { return };
+        let base = self.glow.as_ref().map(|g| g.rgb).unwrap_or((0.55, 0.45, 1.0));
+        let (r, g, b) = base;
+        let c = |a: f32| rgba((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8, a.clamp(0.0, 1.0));
+        let flash = self.wave_flash;
+        let a = self.wave_a.max(0.35 * flash);
+        // Along the bar the colour drifts either side of the cover's, slowly turning.
+        let turn = 28.0 + 10.0 * (self.wave_t * 0.4).sin();
+        let tone = |rgb: (f32, f32, f32), alpha: f32, lift: f32| {
+            rgba(
+                ((rgb.0 * (1.0 - lift) + lift) * 255.0) as u8,
+                ((rgb.1 * (1.0 - lift) + lift) * 255.0) as u8,
+                ((rgb.2 * (1.0 - lift) + lift) * 255.0) as u8,
+                alpha.clamp(0.0, 1.0),
+            )
+        };
+        let left_c = Self::hue_turn(base, -turn);
+        let right_c = Self::hue_turn(base, turn);
+        let top = 0.5;
+        let steps = ((2.0 * half) / 7.0).ceil().max(2.0) as usize;
+        let crest: Vec<(f32, f32)> = (0..=steps)
+            .map(|i| {
+                let x = mx - half + 2.0 * half * i as f32 / steps as f32;
+                (x, top - self.wave_lift(x).min(HEAD - 1.0))
+            })
+            .collect();
+        let mut fill = crest.clone();
+        fill.push((mx + half, top + 7.0));
+        fill.push((mx - half, top + 7.0));
+        let gfx = &self.gfx;
+        unsafe {
+            // the swell, coloured: strongest at the crest, fading into the glass
+            if let Some(br) = gfx.gradient((0.0, top - WAVE_H), (0.0, top + 7.0), &[
+                (0.0, c(0.75 * a)),
+                (0.55, c(0.35 * a)),
+                (1.0, c(0.0)),
+            ]) {
+                let brush: ID2D1Brush = br.into();
+                gfx.fill_polygon(dc, &fill, &brush);
+            }
+        }
+        // a tint across the swell: the turned colours at the ends
+        unsafe {
+            if let Some(br) = gfx.gradient((mx - half, 0.0), (mx + half, 0.0), &[
+                (0.0, tone(left_c, 0.45 * a, 0.0)),
+                (0.5, tone(base, 0.0, 0.0)),
+                (1.0, tone(right_c, 0.45 * a, 0.0)),
+            ]) {
+                let brush: ID2D1Brush = br.into();
+                gfx.fill_polygon(dc, &fill, &brush);
+            }
+        }
+        // an echo: a fainter line trailing just under the crest, a beat behind
+        let echo: Vec<(f32, f32)> = crest
+            .iter()
+            .map(|&(x, _)| (x, top + 1.5 - (self.wave_lift_at(x, self.wave_t - 0.12) * 0.82).min(HEAD - 1.0)))
+            .collect();
+        gfx.stroke_path(dc, &echo, tone(right_c, 0.35 * a, 0.35), 1.2, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN);
+        // the halo (wider and brighter on a beat), then the crest, flashing white
+        gfx.stroke_path(dc, &crest, c((0.16 + 0.22 * flash) * a), 7.0 + 6.0 * flash, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN);
+        gfx.stroke_path(dc, &crest, tone(base, 0.95 * a, 0.45 + 0.4 * flash), 1.6 + 0.6 * flash, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN);
+    }
+
+    /// How far the wave lifts the glass's top edge at `x`.
+    fn wave_lift(&self, x: f32) -> f32 {
+        self.wave_lift_at(x, self.wave_t)
+    }
+
+    /// The wave at `x` at time `t`: a liquid swell (three layers drifting at their own
+    /// speeds) plus every recent beat running outward from the music chip.
+    fn wave_lift_at(&self, x: f32, t: f32) -> f32 {
+        if self.wave_a <= 0.0 && self.wave_beats.is_empty() {
+            return 0.0;
+        }
+        let Some((mx, half)) = self.wave_span() else { return 0.0 };
+        let u = (x - mx) / half;
+        if u.abs() >= 1.0 {
+            return 0.0;
+        }
+        // the whole length, easing off just at the rounded ends
+        let edge = ((1.0 - u.abs()) / 0.06).clamp(0.0, 1.0);
+        let env = edge * edge * (3.0 - 2.0 * edge);
+        let _ = mx;
+        let d = (x - self.wave_origin()).abs();
+        // the liquid: lobes rolling outward plus a slow swell drifting the other way
+        let liquid = 0.5
+            + 0.26 * (t * 7.5 - d / 15.0).sin()
+            + 0.14 * (t * 4.1 - d / 33.0 + 1.3).sin()
+            + 0.1 * (t * 1.7 + x / 61.0).sin();
+        let mut lift = 0.8 * self.wave_a * liquid.max(0.0);
+        // the beats: a crest racing outward, fading as it goes
+        for &(at, strength) in &self.wave_beats {
+            let age = t - at;
+            if !(0.0..1.6).contains(&age) {
+                continue;
+            }
+            let front = age * 540.0;
+            let width = 26.0 + age * 40.0;
+            let u = (d - front) / width;
+            lift += strength * 0.75 * (-age * 2.4).exp() * (-u * u).exp();
+        }
+        WAVE_H * env * lift.min(1.15)
+    }
+
+    /// The glass's outline, `d` DIPs inside the tube, with the bump on its top edge.
+    pub(super) fn tube_path(&self, d: f32) -> Option<ID2D1PathGeometry> {
+        let (w, h) = (self.rects.width, self.m.h);
+        let (l, t, r, b) = (d, d, w - d, h - d);
+        let rad = (b - t) / 2.0;
+        if r - l < 2.0 * rad {
+            return None;
+        }
+        let amp = self.bulge_a.max(0.0) * BULGE_H;
+        let half = self.bulge_half();
+        let cx = self.bulge_cx();
+        let (x0, x1) = (l + rad, r - rad);
+        let mut pts: Vec<(f32, f32)> = Vec::with_capacity(220);
+        // the bump and the wave are smooth: a point every 7 DIPs is plenty
+        let steps = ((x1 - x0) / 7.0).ceil().max(1.0) as usize;
+        for i in 0..=steps {
+            let x = x0 + (x1 - x0) * i as f32 / steps as f32;
+            let u = (x - cx) / half;
+            let k = if u.abs() < 1.0 { 0.5 + 0.5 * (std::f32::consts::PI * u).cos() } else { 0.0 };
+            let lift = (amp * k + self.wave_lift(x)).min(HEAD - 1.0);
+            pts.push((x, t - lift));
+        }
+        let cy = t + rad;
+        for i in 1..=24 {
+            let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / 24.0;
+            pts.push((x1 + rad * a.cos(), cy + rad * a.sin()));
+        }
+        // The bottom edge rides the music wave too (a little less than the top), so the
+        // whole glass undulates like a ribbon rather than only its top.
+        if self.wave_a > 0.0 || !self.wave_beats.is_empty() {
+            for i in (0..=steps).rev() {
+                let x = x0 + (x1 - x0) * i as f32 / steps as f32;
+                let lift = (self.wave_lift(x) * 0.62).min(h * 0.5);
+                pts.push((x, b - lift));
+            }
+        } else {
+            pts.push((x0, b));
+        }
+        for i in 1..24 {
+            let a = std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / 24.0;
+            pts.push((x0 + rad * a.cos(), cy + rad * a.sin()));
+        }
+        unsafe {
+            let path = self.gfx.factory.CreatePathGeometry().ok()?;
+            let sink = path.Open().ok()?;
+            sink.BeginFigure(Vector2 { X: pts[0].0, Y: pts[0].1 }, D2D1_FIGURE_BEGIN_FILLED);
+            for p in &pts[1..] {
+                sink.AddLine(Vector2 { X: p.0, Y: p.1 });
+            }
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close().ok()?;
+            Some(path)
+        }
+    }
+
+    /// Lets clicks through the room above the glass, except around an active bump.
+    pub(super) fn bulge_region(&mut self, w: i32, h: i32) {
+        let head = self.head_px();
+        let active = self.bulge_a > 0.02 || self.bulge_av.abs() > 0.05;
+        let s = self.scale;
+        let half = ((self.bulge_half() + 6.0) * s).ceil() as i32;
+        let cx = (self.bulge_cx() * s).round() as i32;
+        // While the music wave is up, the room above the glass shows just under the wave's
+        // outline (so clicks still reach your windows everywhere else).
+        let mut wave_pts: Vec<POINT> = Vec::new();
+        let mut wave_key: i32 = 0;
+        if self.wave_a > 0.0 {
+            if let Some((mx, wh)) = self.wave_span() {
+                let (a, b) = (mx - wh, mx + wh);
+                wave_pts.push(POINT { x: (a * s).floor() as i32, y: head });
+                let mut x = a;
+                while x <= b {
+                    // a little roomier than the wave, since this is only redone 20 times a second
+                    let lift = (self.wave_lift(x) + 6.0).min(HEAD - 1.0);
+                    let y = head - ((lift + 5.0) * s).ceil() as i32;
+                    let yq = (y / 6) * 6;
+                    wave_pts.push(POINT { x: (x * s).round() as i32, y: yq.max(0) });
+                    wave_key = wave_key.wrapping_mul(31).wrapping_add(yq);
+                    x += 8.0;
+                }
+                wave_pts.push(POINT { x: (b * s).ceil() as i32, y: head });
+            }
+        }
+        let key = (w, h, head ^ wave_key.wrapping_shl(6), if active { cx / 2 } else { i32::MIN });
+        if self.region_key == Some(key) {
+            return;
+        }
+        // While the wave moves, its outline changes every frame: hand Windows a new one at
+        // most 20 times a second (a new window region costs the whole desktop a redraw).
+        if wave_pts.len() > 2 && self.region_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(50)) {
+            return;
+        }
+        self.region_at = Some(std::time::Instant::now());
+        self.region_key = Some(key);
+        unsafe {
+            // The glass (a pixel of room for its soft edge) ...
+            let rgn = CreateRectRgn(0, head - 1, w, h);
+            if active {
+                // ... and the bump above it.
+                let bump = CreateRectRgn(cx - half, 0, cx + half, head + 1);
+                CombineRgn(Some(rgn), Some(rgn), Some(bump), RGN_OR);
+                let _ = DeleteObject(bump.into());
+            }
+            if wave_pts.len() > 2 {
+                // ... and the music wave, following its shape.
+                let band = CreatePolygonRgn(&wave_pts, WINDING);
+                CombineRgn(Some(rgn), Some(rgn), Some(band), RGN_OR);
+                let _ = DeleteObject(band.into());
+            }
+            // The window owns the region from here on.
+            SetWindowRgn(self.hwnd, Some(rgn), false);
+        }
+    }
+}

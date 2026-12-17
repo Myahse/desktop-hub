@@ -1,0 +1,233 @@
+/* —— Library widgets: shared layout and parts. Widgets size themselves with container
+   queries (the widget frame is a size container): cqw/cqh, @container (max-height…). —— */
+.lw {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  gap: 6px;
+  font-family: system-ui, "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  color: rgba(255, 255, 255, 0.94);
+  font-variant-numeric: tabular-nums;
+}
+.lw-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.7);
+}
+.lw-head__icon {
+  font-size: 12px;
+}
+.lw-head__title {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lw-head__right {
+  font-weight: 500;
+  text-transform: none;
+  color: rgba(255, 255, 255, 0.6);
+}
+.lw-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.lw-big {
+  font-size: clamp(22px, 34cqh, 64px);
+  font-weight: 300;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+.lw-mid {
+  font-size: clamp(14px, 16cqh, 26px);
+  font-weight: 600;
+  line-height: 1.1;
+}
+.lw-sub {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.62);
+}
+.lw-muted {
+  color: rgba(255, 255, 255, 0.5);
+}
+.lw-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.lw-grow {
+  flex: 1;
+  min-width: 0;
+}
+.lw-center {
+  display: grid;
+  place-items: center;
+  flex: 1;
+  min-height: 0;
+  text-align: center;
+}
+.lw-ellipsis {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lw-ring {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+.lw-ring svg {
+  position: absolute;
+  inset: 0;
+}
+.lw-ring__in {
+  position: relative;
+  font-size: 12px;
+  font-weight: 650;
+  text-align: center;
+  line-height: 1.1;
+}
+.lw-bar {
+  display: block;
+  width: 100%;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+.lw-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.6s ease;
+}
+.lw-spark {
+  display: block;
+  width: 100%;
+}
+.lw-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.7);
+}
+.lw-field input {
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  outline: none;
+  background: rgba(0, 0, 0, 0.32);
+  color: #fff;
+  font: inherit;
+  font-size: 12px;
+}
+.lw-btn {
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: default;
+}
+.lw-btn:hover {
+  background: rgba(255, 255, 255, 0.26);
+}
+.lw-btn--accent {
+  background: #0a84ff;
+}
+.lw-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-y: auto;
+  min-height: 0;
+  scrollbar-width: none;
+}
+.lw-list::-webkit-scrollbar {
+  display: none;
+}
+.lw-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+/* —— time —— */
+.lw-analog__face {
+  width: min(100%, 100cqh);
+  height: min(100cqh, 100%);
+  max-height: 100%;
+}
+.lw-analog__rim {
+  fill: rgba(255, 255, 255, 0.06);
+  stroke: rgba(255, 255, 255, 0.25);
+  stroke-width: 1;
+}
+.lw-analog__tick {
+  stroke: rgba(255, 255, 255, 0.75);
+  stroke-linecap: round;
+}
+.lw-analog--neon .lw-analog__rim {
+  stroke: #7cf9ff;
+  filter: drop-shadow(0 0 3px #7cf9ff);
+}
+.lw-analog--neon .lw-analog__tick {
+  stroke: #ff4fd8;
+}
+.lw-world-dials {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(54px, 1fr));
+  gap: 6px;
+  flex: 1;
+  align-content: center;
+}
+.lw-world-dial {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+.lw-world-dial svg {
+  width: 44px;
+  height: 44px;
+}
+.lw-world-dial circle {
+  fill: rgba(255, 255, 255, 0.92);
+}
+.lw-world-dial line {
+  stroke: #111;
+  stroke-linecap: round;
+}
+.lw-world-dial svg.is-night circle {
+  fill: rgba(20, 20, 26, 0.85);
+  stroke: rgba(255, 255, 255, 0.3);
+}
+.lw-world-dial svg.is-night line {
+  stroke: #fff;
+}

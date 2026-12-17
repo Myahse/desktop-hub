@@ -1,0 +1,972 @@
+/* Dynamic Island — motion tokens (Apple-like spring) */
+.di-hub {
+  --di-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --di-duration: 0.48s;
+  contain: layout style;
+  transition:
+    min-height var(--di-duration) var(--di-ease),
+    min-width var(--di-duration) var(--di-ease),
+    padding var(--di-duration) var(--di-ease),
+    border-radius var(--di-duration) var(--di-ease),
+    max-width var(--di-duration) var(--di-ease);
+}
+
+.di-hub--idle {
+  transition:
+    min-height var(--di-duration) var(--di-ease),
+    min-width var(--di-duration) var(--di-ease),
+    padding var(--di-duration) var(--di-ease),
+    border-radius var(--di-duration) var(--di-ease);
+}
+
+.di-hub__layers {
+  position: relative;
+  display: inline-grid;
+  grid-template: auto / auto;
+  align-items: center;
+  justify-items: start;
+  min-width: 0;
+  flex: 1;
+}
+
+.di-hub__layer {
+  grid-area: 1 / 1;
+  min-width: 0;
+  transition:
+    opacity calc(var(--di-duration) * 0.72) var(--di-ease),
+    transform var(--di-duration) var(--di-ease),
+    filter calc(var(--di-duration) * 0.72) var(--di-ease),
+    visibility 0s linear calc(var(--di-duration) * 0.5);
+}
+
+/* Only the visible layer may size the pill — hidden layers are absolute.
+   Entering content resolves from a soft blur while the shape springs open. */
+.di-hub__layer.is-visible {
+  position: relative;
+  z-index: 1;
+  opacity: 1;
+  transform: scale(1) translateY(0);
+  filter: blur(0);
+  visibility: visible;
+  pointer-events: auto;
+  transition-delay: 0.08s;
+}
+
+.di-hub__layer.is-hidden {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  opacity: 0;
+  transform: scale(0.94) translateY(-3px);
+  filter: blur(6px);
+  visibility: hidden;
+  pointer-events: none;
+  transition-delay: 0s;
+  overflow: hidden;
+  max-height: 0;
+}
+
+.di-hub--expanded .di-hub__layer--expanded.is-visible {
+  transform: scale(1) translateY(0);
+}
+
+.di-hub__gear--idle,
+.di-hub__gear--media {
+  transition:
+    opacity calc(var(--di-duration) * 0.6) var(--di-ease),
+    transform var(--di-duration) var(--di-ease);
+}
+
+.di-hub--idle.is-expanded .di-hub__gear--idle.is-visible,
+.di-hub__gear--media.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.di-hub__gear:not(.is-visible) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.di-hub__gear.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.di-hub__media-stack,
+.di-hub__idle-stack {
+  animation: di-hub-content-in var(--di-duration) var(--di-ease) both;
+}
+
+@keyframes di-hub-content-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+    filter: blur(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+
+.di-media-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+
+.di-media-progress--compact {
+  flex: 0 1 72px;
+  max-width: 72px;
+}
+
+.di-media-progress__track {
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+/* Fills scale from the left instead of animating width: the media bar ticks every
+   100ms and a width change would relayout the island on each tick. */
+.di-media-progress__fill {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #60cdff, #ff8fa3);
+  transform-origin: left center;
+  transition: transform 0.35s linear;
+}
+
+.di-media-progress__fill.is-live {
+  transition: transform 0.1s linear;
+}
+
+.di-media-progress__times {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.52rem;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.55);
+  font-variant-numeric: tabular-nums;
+}
+
+.di-media-volume {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.di-media-volume__mute {
+  all: unset;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.di-media-volume__mute:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.di-media-volume__slider {
+  width: 100%;
+  accent-color: #60cdff;
+}
+
+.di-media-volume__pct {
+  font-size: 0.58rem;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.62);
+  min-width: 36px;
+  flex: 0 0 auto;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.di-hub__sub--compact {
+  display: block;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.di-hub__row--notif .di-hub__notif-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  object-fit: cover;
+}
+
+.di-hub__notif-glyph {
+  font-size: 0.9rem;
+  line-height: 1;
+}
+
+.di-hub__perf-chip,
+.di-hub__badge--gaming {
+  font-size: 0.58rem;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  white-space: nowrap;
+}
+
+.di-hub__perf-grid,
+.di-hub__gaming-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.di-hub__perf-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.62rem;
+}
+
+.di-hub__perf-label {
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.di-hub__perf-value {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.di-hub__gaming-title {
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.di-hub__gaming-stats {
+  display: flex;
+  gap: 10px;
+  font-size: 0.62rem;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.di-hub__badge--download {
+  font-size: 0.58rem;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(120, 180, 255, 0.18);
+  white-space: nowrap;
+}
+
+.di-hub--download .di-hub__layers {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.di-hub__row--download {
+  gap: 6px;
+  width: 100%;
+}
+
+.di-hub__row--download-tight {
+  align-items: center;
+}
+
+.di-hub__download-chip {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 0.54rem;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.72);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.di-download-ring {
+  position: relative;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+}
+
+.di-download-ring svg {
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+
+.di-download-ring__track {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.14);
+  stroke-width: 2.5;
+}
+
+.di-download-ring__fill {
+  fill: none;
+  stroke: #78b4ff;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.35s ease;
+}
+
+.di-download-ring__fill--indeterminate {
+  stroke-dasharray: 20 62;
+}
+
+@keyframes di-download-ring-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.di-download-ring--indeterminate svg {
+  animation: di-download-ring-spin 1.1s linear infinite;
+}
+
+.di-download-ring--sm .di-download-ring__track,
+.di-download-ring--sm .di-download-ring__fill {
+  stroke-width: 2.2;
+}
+
+.di-download-ring--xs .di-download-ring__track,
+.di-download-ring--xs .di-download-ring__fill {
+  stroke-width: 2;
+}
+
+.di-download-ring__label {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 0.48rem;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.88);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.di-download-ring--xs .di-download-ring__label {
+  font-size: 0.5rem;
+  letter-spacing: -0.02em;
+}
+
+.di-hub__download-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.di-hub__download-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.di-hub__download-label {
+  font-size: 0.55rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.di-hub__download-title {
+  font-size: 0.72rem;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.di-hub__download-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.di-hub__download-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #6fa58a, #c9a46a);
+  transform-origin: left center;
+  transition: transform 0.35s ease;
+}
+
+.di-hub__download-bar--indeterminate {
+  overflow: hidden;
+}
+
+.di-hub__download-fill--indeterminate {
+  width: 40% !important;
+  animation: di-download-indeterminate 1.2s ease-in-out infinite;
+}
+
+@keyframes di-download-indeterminate {
+  0% { transform: translateX(-120%); }
+  100% { transform: translateX(320%); }
+}
+
+.di-hub__download-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 10px;
+  font-size: 0.58rem;
+  color: rgba(255, 255, 255, 0.65);
+  font-variant-numeric: tabular-nums;
+}
+
+.di-hub__download-stat {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.di-hub__download-stat--pct {
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.di-hub__row--hardware-connected .di-hub__label {
+  color: #8fd4a8;
+}
+
+.di-hub__row--hardware-disconnected .di-hub__label {
+  color: #ffb07a;
+}
+
+.di-hub__row--alert-critical .di-hub__title {
+  color: #ff8a8a;
+}
+
+.di-hub__row--alert-warn .di-hub__title {
+  color: #ffd27a;
+}
+
+.di-hub__label--pulse {
+  animation: agentPulse 1.4s ease-in-out infinite;
+}
+
+.di-hub__idle-pin {
+  margin-left: 6px;
+  font-size: 0.62rem;
+}
+
+.di-hub__idle-perf {
+  font-variant-numeric: tabular-nums;
+}
+
+.di-island-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  margin-top: 6px;
+}
+
+.di-island-controls__row {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.62rem;
+}
+
+.di-island-controls__chip {
+  all: unset;
+  font-size: 0.58rem;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.65);
+  cursor: pointer;
+  white-space: nowrap;
+  min-width: 36px;
+  flex: 0 0 auto;
+  text-align: right;
+}
+
+.di-hub--gaming.di-hub--expanded,
+.di-hub--performance.di-hub--expanded,
+.di-hub--notification.di-hub--expanded {
+  min-width: 220px;
+  padding-right: 34px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .di-hub,
+  .di-hub__layer,
+  .di-hub__gear,
+  .di-hub__media-stack,
+  .di-hub__idle-stack {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* === Island morph: one persistent notch-shaped surface ===================
+   Attached to the top edge like a MacBook notch. The shape's width, height and
+   corners spring together to the measured size of whatever is inside, so state
+   changes morph instead of snapping. Content cross-fades within the shape. */
+.di-morph {
+  /* Damped spring, zeta 0.7 (about 4.6% overshoot), sampled for CSS. */
+  --di-spring: linear(0, 0.03 2.9%, 0.1057 5.9%, 0.2088 8.8%, 0.3251 11.8%, 0.4441 14.7%, 0.5581 17.6%, 0.6623 20.6%, 0.7537 23.5%, 0.8311 26.5%, 0.8944 29.4%, 0.9444 32.4%, 0.9822 35.3%, 1.0094 38.2%, 1.0278 41.2%, 1.0391 44.1%, 1.0446 47.1%, 1.046 50%, 1.0443 52.9%, 1.0406 55.9%, 1.0358 58.8%, 1.0304 61.8%, 1.025 64.7%, 1.0198 67.6%, 1.015 70.6%, 1.0109 73.5%, 1.0074 76.5%, 1.0046 79.4%, 1.0023 82.4%, 1.0007 85.3%, 1 100%);
+  --di-morph-ms: 620ms;
+  --di-radius: 14px;
+  --di-shoulder: 12px;
+  position: relative;
+  min-height: 32px;
+  pointer-events: auto;
+  transition:
+    width var(--di-morph-ms) var(--di-spring),
+    height var(--di-morph-ms) var(--di-spring);
+}
+
+/* Concave fillets where the notch meets the top edge of the screen. */
+.di-morph::before,
+.di-morph::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  width: var(--di-shoulder);
+  height: var(--di-shoulder);
+  pointer-events: none;
+}
+
+.di-morph::before {
+  right: 100%;
+  background: radial-gradient(circle at 0 100%, transparent calc(var(--di-shoulder) - 0.5px), #000 var(--di-shoulder));
+}
+
+.di-morph::after {
+  left: 100%;
+  background: radial-gradient(circle at 100% 100%, transparent calc(var(--di-shoulder) - 0.5px), #000 var(--di-shoulder));
+}
+
+.di-morph__clip {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: #000;
+  border-radius: 0 0 var(--di-radius) var(--di-radius);
+  box-shadow: 0 14px 34px -14px rgba(0, 0, 0, 0.6);
+  transition: border-radius var(--di-morph-ms) var(--di-spring);
+}
+
+/* Natural-size content, anchored top-centre so the island grows down and out. */
+.di-morph__content {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: max-content;
+  transform: translateX(-50%);
+}
+
+/* The shape owns the surface; scenes inside are just content. */
+.di-morph .di-hub {
+  background: transparent;
+  box-shadow: none;
+  border-radius: 0;
+  overflow: visible;
+  transition: none;
+}
+
+.di-morph .di-hub:not(.di-hub--expanded):not(.is-expanded) {
+  min-height: 32px;
+  max-height: none;
+  padding-block: 0;
+  padding-inline: 16px;
+}
+
+.di-morph .di-hub:not(.di-hub--expanded):not(.is-expanded):has(> .di-hub__gear.is-visible) {
+  padding-right: 40px;
+}
+
+/* Row: scene content, then small trailing indicators (notifications, mic). */
+.di-morph .macbar__island-row {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+}
+
+.di-morph .macbar__island-row.is-expanded {
+  align-items: flex-start;
+}
+
+.di-morph .macbar__notif-orbs {
+  order: 2;
+  gap: 2px;
+  padding-right: 12px;
+}
+
+.di-morph .macbar__island-row > .macbar__voice-wrap--island {
+  order: 3;
+  margin-right: 12px;
+}
+
+.di-morph .macbar__island-row.is-expanded .macbar__notif-orbs,
+.di-morph .macbar__island-row.is-expanded > .macbar__voice-wrap--island {
+  margin-top: 12px;
+}
+
+.di-morph .macbar__notif-orb {
+  width: 22px;
+  height: 22px;
+  background: transparent;
+  box-shadow: none;
+  transition: background-color 160ms ease;
+}
+
+.di-morph .macbar__notif-orb:hover {
+  transform: none;
+  box-shadow: none;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.di-morph .macbar__notif-orb-img {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+}
+
+.di-morph .macbar__notif-orb-count {
+  top: -2px;
+  right: -3px;
+  min-width: 13px;
+  height: 13px;
+  line-height: 13px;
+  background: #ff453a;
+  box-shadow: none;
+}
+
+.di-morph .macbar__voice-wrap--island .macbar__voice {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  color: rgba(255, 255, 255, 0.82);
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  transition: background-color 160ms ease, color 160ms ease;
+}
+
+.di-morph .macbar__voice-icon {
+  display: grid;
+  place-items: center;
+}
+
+/* Source label (e.g. the app downloading): quiet sentence case, not a kicker. */
+.di-morph .di-hub__download-label {
+  font-size: 0.72rem;
+  text-transform: none;
+  letter-spacing: 0;
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.di-morph .macbar__voice-wrap--island .macbar__voice:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+
+.di-morph .macbar__voice-wrap--island .macbar__voice.is-listening {
+  color: #fff;
+  background: #ff453a;
+  box-shadow: none;
+  animation: none;
+}
+
+/* Settings button: a quiet icon that rides the top-right corner when open. */
+.di-morph .di-hub__gear {
+  width: 26px;
+  height: 26px;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.di-morph .di-hub__gear:hover,
+.di-morph .di-hub__gear.is-open {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.12);
+  transform: translateY(-50%);
+}
+
+.di-morph .di-hub--expanded > .di-hub__gear,
+.di-morph .di-hub--idle.is-expanded > .di-hub__gear {
+  top: 12px;
+  transform: none;
+}
+
+/* Compact content ---------------------------------------------------------- */
+.di-morph .di-hub__idle-time {
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.di-morph .di-hub__idle-pin {
+  width: 5px;
+  height: 5px;
+  margin-left: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.di-morph .di-hub__row {
+  gap: 10px;
+}
+
+.di-morph .di-hub__row--media .di-hub__thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  box-shadow: none;
+}
+
+.di-morph .di-hub__title {
+  font-size: 0.76rem;
+  font-weight: 600;
+  max-width: 220px;
+}
+
+.di-hub__thumb--fallback {
+  color: rgba(255, 255, 255, 0.72);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.di-morph .taskbar-now-playing__bar,
+.di-morph .di-hub--music .taskbar-now-playing__bar {
+  background: rgba(255, 255, 255, 0.86);
+}
+
+.di-hub__live-dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.4);
+}
+
+.di-hub__live-dot.is-live {
+  background: #ff453a;
+}
+
+.di-morph .di-hub__glyph,
+.di-morph .di-hub__notif-glyph {
+  display: grid;
+  place-items: center;
+  color: rgba(255, 255, 255, 0.86);
+}
+
+/* Expanded content --------------------------------------------------------- */
+.di-morph .di-hub--idle.is-expanded {
+  min-width: 260px;
+  padding: 16px 48px 18px 20px;
+}
+
+.di-morph .di-hub__idle-time--hero {
+  font-size: 1.7rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.di-morph .di-hub__idle-stack {
+  gap: 10px;
+}
+
+.di-morph .di-hub__idle-date,
+.di-morph .di-hub__idle-stat {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.di-morph .di-hub--music.di-hub--expanded,
+.di-morph .di-hub--video.di-hub--expanded {
+  min-width: 300px;
+  padding: 16px 48px 16px 18px;
+}
+
+.di-morph .di-hub__media-stack {
+  gap: 12px;
+}
+
+.di-morph .di-hub--expanded .di-hub__thumb--lg {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  box-shadow: none;
+}
+
+.di-morph .di-hub__title--hero {
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.di-morph .di-hub--expanded .di-hub__sub {
+  font-size: 0.74rem;
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.di-morph .di-hub__row--media-expanded .taskbar-now-playing__bars {
+  margin-left: auto;
+}
+
+/* Transport: centred, solid glyphs, a larger play/pause, no button chrome. */
+.di-morph .di-hub__actions--bar {
+  align-self: center;
+  gap: 22px;
+}
+
+.di-morph .di-hub__actions--bar button {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  color: rgba(255, 255, 255, 0.92);
+  transition: background-color 160ms ease, transform 160ms ease;
+}
+
+.di-morph .di-hub__actions--bar button.di-hub__play {
+  width: 40px;
+  height: 40px;
+  color: #fff;
+}
+
+.di-morph .di-hub__actions--bar button:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.di-media-progress__fill {
+  background: rgba(255, 255, 255, 0.9);
+}
+
+.di-media-progress__track {
+  height: 4px;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.di-media-progress__times {
+  font-size: 0.66rem;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.5);
+}
+
+/* Native sliders in the island's single neutral colour. */
+.di-morph input[type="range"] {
+  accent-color: #f2f2f2;
+}
+
+.di-media-volume {
+  grid-template-columns: auto 1fr;
+  gap: 10px;
+}
+
+.di-media-volume__mute {
+  border-radius: 999px;
+  color: rgba(255, 255, 255, 0.8);
+  background: transparent;
+}
+
+.di-morph .di-island-controls__row {
+  font-size: 0.72rem;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.di-morph .di-island-controls__chip {
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.di-hub__download-fill {
+  background: rgba(255, 255, 255, 0.9);
+}
+
+/* At rest the island is an empty notch the width of a MacBook's. */
+.di-morph .di-hub--idle:not(.is-expanded) {
+  min-width: 180px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .di-morph,
+  .di-morph__clip {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* —— The top pill ——
+   No menu bar across the top any more: the island floats just below the screen
+   edge as a pill, in the same black glass as the taskbar. */
+.macbar--dynamic .macbar__float {
+  top: 8px;
+  margin-top: 0;
+  padding-top: 0;
+  transition:
+    opacity 220ms ease,
+    transform 320ms cubic-bezier(0.22, 1.18, 0.36, 1);
+}
+
+/* A fullscreen app is in front: the pill slips up out of the way. */
+.macbar--dynamic .macbar__float.is-hidden {
+  opacity: 0;
+  transform: translate(-50%, -140%);
+  pointer-events: none;
+  transition:
+    opacity 180ms ease-in,
+    transform 240ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+.macbar--dynamic.macbar--anchored .di-hub {
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: linear-gradient(180deg, #1c1c1f 0%, #0e0e10 52%, #09090a 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+    0 10px 30px rgba(0, 0, 0, 0.45);
+}
+
+.macbar--dynamic.macbar--anchored .di-hub--idle:not(.is-expanded) {
+  min-height: 32px;
+  max-height: 32px;
+  padding: 0 16px;
+}
+
+.di-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  color: #fff;
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.di-pill__battery {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 11px;
+  font-weight: 500;
+  color: rgba(235, 235, 245, 0.62);
+}

@@ -1,0 +1,952 @@
+/* —— System widgets. Everything sizes from the widget frame (a size container) so text
+   and gauges stay inside at every size. —— */
+.sy {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  gap: clamp(4px, 3cqh, 10px);
+  overflow: hidden;
+  font-family: system-ui, "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  color: rgba(255, 255, 255, 0.95);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+.sy svg text {
+  font-family: inherit;
+}
+.sy-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.7);
+}
+.sy-head__icon {
+  flex: none;
+  font-size: 12px;
+  line-height: 1;
+}
+.sy-head__title {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sy-head__right {
+  flex: none;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+  color: rgba(255, 255, 255, 0.75);
+}
+.sy-head__right b {
+  font-weight: 700;
+}
+.sy-fill {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+}
+.sy-fill--center {
+  display: grid;
+  place-items: center;
+}
+.sy-spacer {
+  flex: 1 1 0;
+  min-height: 0;
+}
+.sy-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  min-width: 0;
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.62);
+  white-space: nowrap;
+}
+.sy-foot > :first-child {
+  min-width: 0;
+}
+.sy-foot__right {
+  margin-left: auto;
+  flex: none;
+}
+.sy-foot--center {
+  justify-content: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sy-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 0;
+  text-align: center;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.6);
+}
+.sy-empty__icon {
+  font-size: clamp(18px, 18cqh, 30px);
+  opacity: 0.8;
+}
+
+/* —— Parts —— */
+.sy-dial {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  overflow: visible;
+}
+.sy-dial__value {
+  fill: #fff;
+  font-size: 21px;
+  font-weight: 650;
+  letter-spacing: -0.5px;
+  dominant-baseline: middle;
+}
+.sy-dial__label {
+  fill: rgba(255, 255, 255, 0.62);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+.sy-arc {
+  transition: stroke-dasharray 0.6s ease, y 0.6s ease, height 0.6s ease, width 0.6s ease;
+}
+.sy-area {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.sy-area__grid {
+  stroke: rgba(255, 255, 255, 0.09);
+  stroke-width: 1;
+}
+.sy-meter {
+  display: block;
+  flex: none;
+  width: 100%;
+  height: clamp(6px, 5cqh, 10px);
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+.sy-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  transition: width 0.6s ease, background-color 0.6s ease;
+}
+.sy-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  flex: none;
+}
+.sy-facts > span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+.sy-facts i {
+  font-style: normal;
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.55);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sy-facts b {
+  font-size: 13px;
+  font-weight: 650;
+}
+.sy-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.8);
+  max-height: 2.8em;
+  overflow: hidden;
+}
+.sy-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.sy-legend i {
+  width: 8px;
+  height: 8px;
+  border-radius: 3px;
+  flex: none;
+}
+.sy-btn {
+  height: 24px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  white-space: nowrap;
+  flex: none;
+}
+.sy-btn.is-on {
+  background: rgba(255, 255, 255, 0.9);
+  color: #111;
+}
+.sy-btn:disabled {
+  opacity: 0.55;
+}
+.sy-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.3);
+}
+.sy-seg button {
+  border: 0;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+}
+.sy-seg button.is-on {
+  background: rgba(255, 255, 255, 0.85);
+  color: #111;
+}
+
+/* —— Big number —— */
+.sy-number__value {
+  flex: none;
+  font-size: clamp(24px, min(30cqh, 24cqw), 64px);
+  font-weight: 300;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sy-number__value small {
+  font-size: 0.5em;
+  font-weight: 500;
+  margin-left: 2px;
+  color: rgba(255, 255, 255, 0.7);
+  letter-spacing: 0;
+}
+.sy-number__value--mid {
+  font-size: clamp(20px, min(22cqh, 15cqw), 40px);
+  font-weight: 400;
+}
+.sy-number__detail {
+  flex: none;
+  min-width: 0;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.62);
+}
+.sy-number .sy-meter {
+  margin-top: auto;
+}
+.sy-number.sy--large .sy-fill,
+.sy-number.sy--xlarge .sy-fill {
+  margin: 4px 0;
+}
+
+/* —— Graph —— */
+.sy-graph .sy-fill {
+  margin: 2px -2px 0;
+}
+
+/* —— Ring with info —— */
+.sy-ring__wide {
+  display: flex;
+  align-items: center;
+  gap: clamp(10px, 5cqw, 20px);
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.sy-ring__dial {
+  height: 100%;
+  aspect-ratio: 1;
+  max-width: 48%;
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-height: 0;
+}
+.sy-ring__info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  min-height: 0;
+  height: 100%;
+}
+.sy-ring__title {
+  font-size: 12px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  color: rgba(255, 255, 255, 0.72);
+}
+.sy-ring__detail {
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.66);
+}
+.sy-ring__spark {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 18px;
+  max-height: 64px;
+}
+.sy-ring__tall {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+}
+.sy-ring__tall .sy-ring__dial {
+  height: auto;
+  flex: 1 1 0;
+  max-width: 100%;
+  aspect-ratio: auto;
+  min-height: 0;
+}
+.sy-ring__tall .sy-ring__info {
+  flex: none;
+  height: auto;
+}
+.sy-ring__tall .sy-ring__spark {
+  flex: none;
+  height: clamp(20px, 12cqh, 48px);
+}
+.sy-ring__tall .sy-ring__detail {
+  text-align: center;
+}
+
+/* —— GPU dual —— */
+.sy-dual__rows {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+  gap: clamp(4px, 4cqh, 12px);
+  flex: 1;
+  min-height: 0;
+}
+.sy--large .sy-dual__rows,
+.sy--xlarge .sy-dual__rows {
+  flex: none;
+}
+.sy-dual__label {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.7);
+  white-space: nowrap;
+  min-width: 0;
+}
+.sy-dual__label b {
+  font-size: clamp(12px, 9cqh, 18px);
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* —— Temperature —— */
+.sy-gauge__svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.sy-gauge__value {
+  fill: #fff;
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.5px;
+}
+.sy-gauge__tick {
+  fill: rgba(255, 255, 255, 0.5);
+  font-size: 6.5px;
+  font-weight: 600;
+}
+.sy-needle {
+  transition: transform 0.6s ease;
+}
+.sy-foot--center span[style] {
+  font-weight: 650;
+}
+.sy-thermo__main {
+  display: flex;
+  align-items: stretch;
+  gap: clamp(8px, 5cqw, 18px);
+  flex: 1;
+  min-height: 0;
+}
+.sy-thermo__bulb {
+  height: 100%;
+  width: auto;
+  max-width: 30%;
+  flex: none;
+}
+.sy-thermo__text {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+.sy-thermo__text .sy-number__detail {
+  font-weight: 650;
+}
+.sy-thermo__spark {
+  position: relative;
+  height: clamp(18px, 20cqh, 52px);
+  margin-top: 4px;
+}
+
+/* —— Storage —— */
+.sy-stack {
+  display: flex;
+  flex: none;
+  height: clamp(8px, 9cqh, 16px);
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.18);
+  overflow: hidden;
+}
+.sy-stack > span {
+  display: block;
+  height: 100%;
+  transition: width 0.6s ease;
+}
+
+/* —— Battery —— */
+.sy-batt {
+  display: block;
+  height: clamp(18px, 20cqh, 40px);
+  width: auto;
+  flex: none;
+}
+.sy-battbar__main {
+  display: flex;
+  align-items: center;
+  gap: clamp(8px, 4cqw, 16px);
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.sy-battbar .sy-batt {
+  height: clamp(22px, 26cqh, 54px);
+  max-width: 55%;
+}
+.sy-ios {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: clamp(10px, 6cqw, 22px);
+}
+.sy-ios__cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  min-height: 0;
+  flex: none;
+  justify-content: center;
+}
+.sy--small .sy-ios__cell {
+  flex: 1;
+}
+.sy-ios__ring {
+  height: calc(100% - 28px);
+  aspect-ratio: 1;
+  max-width: 100%;
+  min-height: 0;
+}
+.sy-ios__glyph {
+  font-size: 34px;
+  dominant-baseline: auto;
+}
+.sy-ios__bolt {
+  font-size: 18px;
+}
+.sy-ios__pct {
+  flex: none;
+  font-size: clamp(14px, 12cqh, 20px);
+  font-weight: 650;
+  line-height: 1;
+}
+.sy-ios__side {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  justify-content: center;
+}
+
+/* —— Overview —— */
+.sy-rings__grid {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: clamp(6px, 3cqw, 14px);
+  flex: 1;
+  min-height: 0;
+}
+.sy--small .sy-rings__grid,
+.sy--large.sy-rings--n4 .sy-rings__grid {
+  grid-auto-flow: row;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+}
+.sy--large.sy-rings--n5 .sy-rings__grid,
+.sy--large.sy-rings--n3 .sy-rings__grid {
+  grid-auto-flow: row;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+}
+.sy-rings__cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 0;
+}
+.sy-rings__dial {
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  display: grid;
+  place-items: center;
+}
+.sy-rings__label {
+  flex: none;
+  max-width: 100%;
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.7);
+}
+.sy-rings .sy-dial__value {
+  font-size: 26px;
+}
+.sy-list__rows {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+  flex: 1;
+  min-height: 0;
+  gap: 4px;
+}
+.sy-list__row {
+  display: grid;
+  grid-template-columns: minmax(0, 34%) minmax(0, 1fr) 3.2em;
+  align-items: center;
+  column-gap: 8px;
+  font-size: 12px;
+}
+.sy--large .sy-list__row,
+.sy--xlarge .sy-list__row {
+  grid-template-columns: minmax(0, 30%) minmax(0, 1fr) 3.2em;
+  row-gap: 2px;
+}
+.sy-list__label {
+  color: rgba(255, 255, 255, 0.78);
+}
+.sy-list__value {
+  text-align: right;
+  font-weight: 650;
+}
+.sy-list__detail {
+  grid-column: 1 / -1;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.5);
+}
+.sy-list .sy-meter {
+  height: 6px;
+}
+
+/* —— Network —— */
+.sy-wifi {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.sy-net__top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex: none;
+}
+.sy-net__badge {
+  display: grid;
+  place-items: center;
+  width: clamp(34px, 30cqh, 54px);
+  height: clamp(34px, 30cqh, 54px);
+  padding: 18%;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16);
+  font-size: 20px;
+  flex: none;
+}
+.sy-net__badge.is-on {
+  background: #0a84ff;
+}
+.sy-net__name {
+  flex: none;
+  font-size: clamp(14px, 13cqh, 22px);
+  font-weight: 650;
+  line-height: 1.15;
+}
+.sy-net__signal {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: flex-end;
+}
+.sy-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 5px;
+  height: 100%;
+  max-height: 64px;
+  aspect-ratio: 1.1;
+}
+.sy-bars i {
+  flex: 1;
+  border-radius: 3px;
+  background: #fff;
+  transition: opacity 0.4s ease;
+}
+
+/* —— Sliders —— */
+.sy-slider {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: clamp(30px, 24cqh, 44px);
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+.sy-slider::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--sy-fill);
+  min-width: clamp(30px, 24cqh, 44px);
+  border-radius: 99px;
+  background: var(--sy-tint);
+  opacity: 0.9;
+  transition: width 0.15s ease;
+}
+.sy-slider__icon {
+  position: relative;
+  z-index: 1;
+  width: clamp(30px, 24cqh, 44px);
+  display: grid;
+  place-items: center;
+  font-size: 14px;
+  pointer-events: none;
+  filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.4));
+}
+.sy-slider input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: default;
+}
+.sy-vol__buttons {
+  display: flex;
+  gap: 6px;
+  flex: none;
+  min-width: 0;
+  overflow: hidden;
+}
+.sy-vol__ring {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(6px, 5cqw, 18px);
+  flex: 1;
+  min-height: 0;
+}
+.sy-vol__dial {
+  height: 100%;
+  aspect-ratio: 1;
+  max-width: 60%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  min-height: 0;
+}
+.sy-vol__dial .sy-dial__value {
+  font-size: 26px;
+}
+.sy-round {
+  flex: none;
+  width: clamp(24px, 18cqh, 34px);
+  height: clamp(24px, 18cqh, 34px);
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+  font: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1;
+}
+.sy-round:hover:not(:disabled),
+.sy-power__btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.26);
+}
+
+/* —— Health —— */
+.sy-health__words {
+  font-size: clamp(14px, 12cqh, 19px);
+  font-weight: 650;
+  line-height: 1.2;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.sy-health__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 28px;
+  overflow: hidden;
+}
+.sy-health__chip {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  font-size: 12px;
+  background: rgba(74, 222, 128, 0.22);
+  box-shadow: inset 0 0 0 1px rgba(74, 222, 128, 0.5);
+}
+.sy-health__chip.is-warn {
+  background: rgba(250, 204, 21, 0.22);
+  box-shadow: inset 0 0 0 1px rgba(250, 204, 21, 0.6);
+}
+.sy-health__chip.is-bad {
+  background: rgba(248, 113, 113, 0.25);
+  box-shadow: inset 0 0 0 1px rgba(248, 113, 113, 0.65);
+}
+.sy-check__rows {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+  gap: 3px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.sy-check__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+.sy-check__mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  font-size: 10px;
+  font-weight: 800;
+  color: #06210f;
+  background: #4ade80;
+}
+.sy-check__mark.is-warn {
+  background: #facc15;
+  color: #2b2000;
+}
+.sy-check__mark.is-bad {
+  background: #f87171;
+  color: #2b0505;
+}
+.sy-check__note {
+  flex: none;
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.6);
+}
+
+/* —— Power —— */
+.sy-power__items {
+  display: grid;
+  gap: clamp(6px, 4cqh, 10px);
+  flex: 1;
+  min-height: 0;
+}
+.sy-power--grid .sy-power__items {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+}
+.sy-power--grid.sy--medium .sy-power__items {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.sy-power--grid.sy--large .sy-power__items.sy-power__items--n5,
+.sy-power--grid.sy--xlarge .sy-power__items.sy-power__items--n5 {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+.sy-power--grid .sy-power__items--n5 .sy-power__btn {
+  grid-column: span 2;
+}
+.sy-power--grid .sy-power__items--n5 .sy-power__btn:nth-child(n + 4) {
+  grid-column: span 3;
+}
+.sy-power__btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 0;
+  padding: 4px;
+  border: 0;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font: inherit;
+  transition: background-color 0.2s ease, transform 0.12s ease;
+}
+.sy-power__btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+.sy-power__btn:disabled {
+  opacity: 0.7;
+}
+.sy-power__icon {
+  font-size: clamp(14px, 12cqh, 24px);
+  line-height: 1;
+}
+.sy-power__label {
+  max-width: 100%;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.sy-power__btn.is-armed {
+  background: rgba(255, 159, 10, 0.85);
+}
+.sy-power__btn.is-danger.is-armed {
+  background: rgba(255, 69, 58, 0.9);
+}
+.sy-power--pills .sy-power__items {
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  align-items: center;
+}
+.sy-power--pills.sy--small .sy-power__items {
+  grid-auto-flow: row;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-columns: auto;
+}
+.sy-power--pills .sy-power__btn {
+  border-radius: 50%;
+  aspect-ratio: 1;
+  max-height: 100%;
+  width: min(100%, 64px);
+  justify-self: center;
+  background: rgba(255, 255, 255, 0.16);
+}
+.sy-power--pills .sy-power__label {
+  display: none;
+}
+.sy-power--pills .sy-power__icon {
+  font-size: clamp(16px, 14cqh, 26px);
+}
+
+/* —— Tight frames: drop the extras before anything gets cut —— */
+@container (max-height: 150px) {
+  .sy {
+    gap: 4px;
+  }
+  .sy-facts,
+  .sy-legend {
+    display: none;
+  }
+  .sy-number .sy-number__detail {
+    font-size: 11px;
+  }
+  .sy-health__chips {
+    display: none;
+  }
+  .sy-vol__buttons .sy-btn {
+    height: 22px;
+  }
+  .sy-power__label {
+    font-size: 10.5px;
+  }
+}
+@container (max-height: 120px) {
+  .sy-foot,
+  .sy-ring__spark,
+  .sy-thermo__spark,
+  .sy-vol__buttons {
+    display: none;
+  }
+  .sy-power__label {
+    display: none;
+  }
+}
+@container (max-width: 140px) {
+  .sy-head {
+    font-size: 10.5px;
+  }
+  .sy-ring__wide {
+    gap: 8px;
+  }
+  .sy-foot__right {
+    display: none;
+  }
+}

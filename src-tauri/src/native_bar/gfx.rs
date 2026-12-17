@@ -1,0 +1,846 @@
+//! GPU drawing for the native taskbar: Direct3D 11 → Direct2D for drawing,
+//! DirectComposition to put the result on screen with per-pixel transparency, and
+//! DirectWrite for text. The window has no redirection bitmap, so DWM composes our
+//! visual directly: no GDI, no WebView.
+
+use std::collections::HashMap;
+use windows::core::{w, Interface, Result};
+use windows::Win32::Foundation::{HMODULE, HWND, POINT};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END,
+    D2D1_FIGURE_END_CLOSED,
+    D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1CreateFactory, ID2D1Bitmap1, ID2D1Brush, ID2D1Device, ID2D1DeviceContext, ID2D1DeviceContext5,
+    ID2D1Factory1, ID2D1StrokeStyle, ID2D1SvgDocument, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID,
+    D2D1_LINE_JOIN_ROUND, D2D1_STROKE_STYLE_PROPERTIES1, D2D1_STROKE_TRANSFORM_TYPE_NORMAL,
+    ID2D1Geometry, ID2D1LinearGradientBrush, ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_OPTIONS,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FACTORY_TYPE_MULTI_THREADED, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_BUFFER_PRECISION_8BPC_UNORM,
+    D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT, D2D1_COLOR_SPACE_SRGB,
+    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+};
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+};
+use windows::Win32::Graphics::DirectComposition::{
+    DCompositionCreateDevice2, IDCompositionDesktopDevice, IDCompositionSurface, IDCompositionTarget,
+    IDCompositionVisual2, IDCompositionVisual3,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout, DWRITE_FACTORY_TYPE_SHARED,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM};
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Direct2D::{
+    CLSID_D2D1GaussianBlur, D2D1_BITMAP_OPTIONS_TARGET, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, D2D1_INTERPOLATION_MODE_LINEAR,
+    D2D1_PROPERTY_TYPE_ENUM, D2D1_PROPERTY_TYPE_FLOAT, ID2D1Image, ID2D1RadialGradientBrush,
+    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
+};
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_BORDER_MODE_HARD, D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D_SIZE_U};
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, GUID_WICPixelFormat32bppPBGRA, IWICBitmapSource,
+    IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeMedianCut,
+    WICDecodeMetadataCacheOnDemand,
+};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::UI::Shell::SHCreateMemStream;
+use windows_numerics::{Matrix3x2, Vector2};
+
+pub fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a }
+}
+
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
+    D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h }
+}
+
+pub fn rounded(r: D2D_RECT_F, radius: f32) -> D2D1_ROUNDED_RECT {
+    D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }
+}
+
+/// Devices and factories, shared by every window of the bar (the bar and its popovers).
+/// Pass as the weight to get handwriting (Segoe Script) instead of the UI font.
+pub const SCRIPT: u32 = 9999;
+
+pub struct Gfx {
+    pub factory: ID2D1Factory1,
+    pub dc: ID2D1DeviceContext,
+    pub dwrite: IDWriteFactory,
+    wic: IWICImagingFactory,
+    dcomp: IDCompositionDesktopDevice,
+    formats: HashMap<(u32, u32, bool), IDWriteTextFormat>,
+    svgs: HashMap<(&'static str, u32), Option<ID2D1SvgDocument>>,
+    svg_docs: HashMap<u64, Option<ID2D1SvgDocument>>,
+    /// Text laid out already: shaping text is the costliest part of a frame, and the
+    /// same labels are drawn every frame. Keyed by (text, format, box size).
+    layouts: std::cell::RefCell<HashMap<(String, usize, u32, u32), IDWriteTextLayout>>,
+    /// Brushes are made once per colour (and gradient colour sets once per set of stops):
+    /// creating them anew for every shape of every frame was a large part of a frame.
+    solids: std::cell::RefCell<HashMap<[u32; 4], ID2D1SolidColorBrush>>,
+    stop_sets: std::cell::RefCell<HashMap<Vec<u32>, windows::Win32::Graphics::Direct2D::ID2D1GradientStopCollection1>>,
+    round: Option<ID2D1StrokeStyle>,
+}
+
+/// One window's picture: a composition target, its root visual and a surface.
+pub struct Layer {
+    _target: IDCompositionTarget,
+    pub root: IDCompositionVisual2,
+    surface: Option<(IDCompositionSurface, u32, u32)>,
+}
+
+impl Layer {
+    pub fn new(gfx: &Gfx, hwnd: HWND) -> Result<Self> {
+        unsafe {
+            let target = gfx.dcomp.CreateTargetForHwnd(hwnd, true)?;
+            let root = gfx.dcomp.CreateVisual()?;
+            target.SetRoot(&root)?;
+            Ok(Self { _target: target, root, surface: None })
+        }
+    }
+
+    /// Opacity of everything in the window (used while it slides or fades).
+    pub fn set_opacity(&self, opacity: f32) {
+        unsafe {
+            if let Ok(v3) = self.root.cast::<IDCompositionVisual3>() {
+                let _ = v3.SetOpacity2(opacity.clamp(0.0, 1.0));
+            }
+        }
+    }
+
+    /// Starts a frame of `width`×`height` physical pixels and returns the device
+    /// context, set up in DIPs (`scale` = DPI / 96) with the surface cleared. Draw,
+    /// then call `end`.
+    pub fn begin(&mut self, gfx: &Gfx, width: u32, height: u32, scale: f32) -> Result<ID2D1DeviceContext> {
+        let width = width.max(1);
+        let height = height.max(1);
+        unsafe {
+            let needs_new = !matches!(&self.surface, Some((_, w, h)) if *w == width && *h == height);
+            if needs_new {
+                let surface =
+                    gfx.dcomp.CreateSurface(width, height, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED)?;
+                self.root.SetContent(&surface)?;
+                self.surface = Some((surface, width, height));
+            }
+            let Some((surface, _, _)) = &self.surface else {
+                return Err(windows::core::Error::empty());
+            };
+            let mut offset = POINT::default();
+            let dc: ID2D1DeviceContext = surface.BeginDraw(None, &mut offset)?;
+            dc.SetDpi(96.0 * scale, 96.0 * scale);
+            dc.SetTransform(&Matrix3x2::translation(offset.x as f32 / scale, offset.y as f32 / scale));
+            dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            // Transparent surfaces cannot use ClearType.
+            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            dc.Clear(Some(&rgba(0, 0, 0, 0.0)));
+            Ok(dc)
+        }
+    }
+
+    pub fn end(&self, gfx: &Gfx) -> Result<()> {
+        unsafe {
+            if let Some((surface, _, _)) = &self.surface {
+                surface.EndDraw()?;
+            }
+            gfx.dcomp.Commit()
+        }
+    }
+}
+
+fn d3d_device() -> Result<ID3D11Device> {
+    let mut last = None;
+    for driver in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
+        let mut device = None;
+        let made = unsafe {
+            D3D11CreateDevice(
+                None,
+                driver,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                None,
+            )
+        };
+        match made {
+            Ok(()) => {
+                if let Some(device) = device {
+                    return Ok(device);
+                }
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(windows::core::Error::empty))
+}
+
+/// One GPU device for the whole app. Every native window (bar, notch, widgets, Hub,
+/// mascots) used to make its own Direct3D + Direct2D device, and each one costs the
+/// graphics driver tens of MB. Now they share one, each thread with its own context.
+struct Shared {
+    _d3d: ID3D11Device,
+    factory: ID2D1Factory1,
+    device: ID2D1Device,
+}
+// Direct3D 11 devices are free-threaded and the Direct2D factory is created
+// multithreaded, so the device may be used from every window thread.
+unsafe impl Send for Shared {}
+unsafe impl Sync for Shared {}
+
+static SHARED: std::sync::Mutex<Option<std::sync::Arc<Shared>>> = std::sync::Mutex::new(None);
+
+fn shared() -> Result<std::sync::Arc<Shared>> {
+    let mut slot = SHARED.lock().map_err(|_| windows::core::Error::empty())?;
+    if let Some(s) = slot.as_ref() {
+        return Ok(s.clone());
+    }
+    unsafe {
+        let d3d = d3d_device()?;
+        let dxgi: IDXGIDevice = d3d.cast()?;
+        let factory: ID2D1Factory1 =
+            D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, Some(&D2D1_FACTORY_OPTIONS::default()))?;
+        let device: ID2D1Device = factory.CreateDevice(&dxgi)?;
+        let s = std::sync::Arc::new(Shared { _d3d: d3d, factory, device });
+        *slot = Some(s.clone());
+        Ok(s)
+    }
+}
+
+impl Gfx {
+    pub fn new() -> Result<Self> {
+        unsafe {
+            let shared = shared()?;
+            let factory = shared.factory.clone();
+            let device = shared.device.clone();
+            let dc = device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let dcomp: IDCompositionDesktopDevice = DCompositionCreateDevice2(&device)?;
+            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let round = factory
+                .CreateStrokeStyle(
+                    &D2D1_STROKE_STYLE_PROPERTIES1 {
+                        startCap: D2D1_CAP_STYLE_ROUND,
+                        endCap: D2D1_CAP_STYLE_ROUND,
+                        dashCap: D2D1_CAP_STYLE_ROUND,
+                        lineJoin: D2D1_LINE_JOIN_ROUND,
+                        miterLimit: 10.0,
+                        dashStyle: D2D1_DASH_STYLE_SOLID,
+                        dashOffset: 0.0,
+                        transformType: D2D1_STROKE_TRANSFORM_TYPE_NORMAL,
+                    },
+                    None,
+                )
+                .ok()
+                .map(|style| style.into());
+            Ok(Self { factory, dc, dwrite, wic, dcomp, formats: HashMap::new(), svgs: HashMap::new(), svg_docs: HashMap::new(), layouts: Default::default(), solids: Default::default(), stop_sets: Default::default(), round })
+        }
+    }
+
+    /// Round line ends, for clock hands.
+    pub fn round_caps(&self) -> Option<ID2D1StrokeStyle> {
+        self.round.clone()
+    }
+
+    /// Draws one of the shell's line icons (24×24 SVG body) at `x, y`, `size` DIPs.
+    pub fn icon(&mut self, dc: &ID2D1DeviceContext, name: &'static str, x: f32, y: f32, size: f32, color: (u8, u8, u8, f32)) {
+        let key = (name, u32::from_be_bytes([color.0, color.1, color.2, (color.3 * 255.0) as u8]));
+        if !self.svgs.contains_key(&key) {
+            let doc = super::icons::markup(name, color).and_then(|svg| unsafe {
+                let stream = SHCreateMemStream(Some(svg.as_bytes()))?;
+                let dc5: ID2D1DeviceContext5 = self.dc.cast().ok()?;
+                dc5.CreateSvgDocument(&stream, D2D_SIZE_F { width: 24.0, height: 24.0 }).ok()
+            });
+            self.svgs.insert(key, doc);
+        }
+        let Some(Some(doc)) = self.svgs.get(&key) else { return };
+        unsafe {
+            let Ok(dc5) = dc.cast::<ID2D1DeviceContext5>() else { return };
+            let _ = doc.SetViewportSize(D2D_SIZE_F { width: size, height: size });
+            let mut base = Matrix3x2::identity();
+            dc.GetTransform(&mut base);
+            dc.SetTransform(&(Matrix3x2::translation(x, y) * base));
+            dc5.DrawSvgDocument(doc);
+            dc.SetTransform(&base);
+        }
+    }
+
+    /// Draws any SVG markup (with its own viewBox) into `w`×`h` DIPs at `x, y`. Documents are
+    /// cached by their text (kept small: widgets redraw the same few shapes).
+    pub fn svg(&mut self, dc: &ID2D1DeviceContext, markup: &str, x: f32, y: f32, w: f32, h: f32) {
+        use std::hash::{Hash, Hasher};
+        let mut hs = std::collections::hash_map::DefaultHasher::new();
+        markup.hash(&mut hs);
+        let key = hs.finish();
+        if !self.svg_docs.contains_key(&key) {
+            if self.svg_docs.len() > 600 {
+                self.svg_docs.clear();
+            }
+            let doc = unsafe {
+                SHCreateMemStream(Some(markup.as_bytes())).and_then(|stream| {
+                    let dc5: ID2D1DeviceContext5 = self.dc.cast().ok()?;
+                    dc5.CreateSvgDocument(&stream, D2D_SIZE_F { width: w.max(1.0), height: h.max(1.0) }).ok()
+                })
+            };
+            self.svg_docs.insert(key, doc);
+        }
+        let Some(Some(doc)) = self.svg_docs.get(&key) else { return };
+        unsafe {
+            let Ok(dc5) = dc.cast::<ID2D1DeviceContext5>() else { return };
+            let _ = doc.SetViewportSize(D2D_SIZE_F { width: w.max(1.0), height: h.max(1.0) });
+            let mut base = Matrix3x2::identity();
+            dc.GetTransform(&mut base);
+            dc.SetTransform(&(Matrix3x2::translation(x, y) * base));
+            dc5.DrawSvgDocument(doc);
+            dc.SetTransform(&base);
+        }
+    }
+
+    /// A shape processed once ("realized"), so it can be filled or outlined many times in
+    /// a frame without Direct2D working it out again each time.
+    pub fn realize(dc: &ID2D1DeviceContext, shape: &windows::Win32::Graphics::Direct2D::ID2D1PathGeometry, stroke: Option<f32>) -> Option<windows::Win32::Graphics::Direct2D::ID2D1GeometryRealization> {
+        use windows::core::Interface;
+        use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext1;
+        unsafe {
+            let dc1: ID2D1DeviceContext1 = dc.cast().ok()?;
+            let (mut dx, mut dy) = (96.0f32, 96.0f32);
+            dc.GetDpi(&mut dx, &mut dy);
+            // the default flattening (0.25 px), measured in screen pixels
+            let tol = 0.25 * 96.0 / dx.max(1.0);
+            match stroke {
+                None => dc1.CreateFilledGeometryRealization(shape, tol).ok(),
+                Some(w) => dc1.CreateStrokedGeometryRealization(shape, tol, w, None).ok(),
+            }
+        }
+    }
+
+    pub fn draw_realized(dc: &ID2D1DeviceContext, r: &windows::Win32::Graphics::Direct2D::ID2D1GeometryRealization, brush: &ID2D1Brush) {
+        use windows::core::Interface;
+        use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext1;
+        unsafe {
+            if let Ok(dc1) = dc.cast::<ID2D1DeviceContext1>() {
+                dc1.DrawGeometryRealization(r, brush);
+            }
+        }
+    }
+
+    pub fn solid(&self, color: D2D1_COLOR_F) -> Option<ID2D1SolidColorBrush> {
+        let key = [color.r.to_bits(), color.g.to_bits(), color.b.to_bits(), color.a.to_bits()];
+        if let Some(b) = self.solids.borrow().get(&key) {
+            return Some(b.clone());
+        }
+        let made = unsafe { self.dc.CreateSolidColorBrush(&color, None).ok() }?;
+        let mut cache = self.solids.borrow_mut();
+        if cache.len() > 800 {
+            cache.clear();
+        }
+        cache.insert(key, made.clone());
+        Some(made)
+    }
+
+    /// A vertical (or any direction) gradient from `from` to `to` with the given stops.
+    pub fn gradient(&self, from: (f32, f32), to: (f32, f32), stops: &[(f32, D2D1_COLOR_F)]) -> Option<ID2D1LinearGradientBrush> {
+        unsafe {
+            let key: Vec<u32> = stops.iter().flat_map(|(p, c)| [p.to_bits(), c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()]).collect();
+            let cached = self.stop_sets.borrow().get(&key).cloned();
+            let collection = match cached {
+                Some(c) => c,
+                None => {
+                    let list: Vec<D2D1_GRADIENT_STOP> =
+                        stops.iter().map(|(p, c)| D2D1_GRADIENT_STOP { position: *p, color: *c }).collect();
+                    let c = self
+                        .dc
+                        .CreateGradientStopCollection(
+                            &list,
+                            D2D1_COLOR_SPACE_SRGB,
+                            D2D1_COLOR_SPACE_SRGB,
+                            D2D1_BUFFER_PRECISION_8BPC_UNORM,
+                            D2D1_EXTEND_MODE_CLAMP,
+                            D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
+                        )
+                        .ok()?;
+                    let mut cache = self.stop_sets.borrow_mut();
+                    if cache.len() > 400 {
+                        cache.clear();
+                    }
+                    cache.insert(key, c.clone());
+                    c
+                }
+            };
+            self.dc
+                .CreateLinearGradientBrush(
+                    &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: Vector2 { X: from.0, Y: from.1 },
+                        endPoint: Vector2 { X: to.0, Y: to.1 },
+                    },
+                    None,
+                    &collection,
+                )
+                .ok()
+        }
+    }
+
+    /// A radial gradient (soft glows); move it with SetCenter / SetRadiusX / SetRadiusY.
+    pub fn radial(&self, center: (f32, f32), rx: f32, ry: f32, stops: &[(f32, D2D1_COLOR_F)]) -> Option<ID2D1RadialGradientBrush> {
+        unsafe {
+            let stops: Vec<D2D1_GRADIENT_STOP> =
+                stops.iter().map(|(p, c)| D2D1_GRADIENT_STOP { position: *p, color: *c }).collect();
+            let collection = self
+                .dc
+                .CreateGradientStopCollection(
+                    &stops,
+                    D2D1_COLOR_SPACE_SRGB,
+                    D2D1_COLOR_SPACE_SRGB,
+                    D2D1_BUFFER_PRECISION_8BPC_UNORM,
+                    D2D1_EXTEND_MODE_CLAMP,
+                    D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
+                )
+                .ok()?;
+            self.dc
+                .CreateRadialGradientBrush(
+                    &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                        center: Vector2 { X: center.0, Y: center.1 },
+                        gradientOriginOffset: Vector2 { X: 0.0, Y: 0.0 },
+                        radiusX: rx,
+                        radiusY: ry,
+                    },
+                    None,
+                    &collection,
+                )
+                .ok()
+        }
+    }
+
+    pub fn text_format(&mut self, size: f32, weight: u32, center: bool) -> Option<IDWriteTextFormat> {
+        let key = ((size * 10.0) as u32, weight, center);
+        if let Some(f) = self.formats.get(&key) {
+            return Some(f.clone());
+        }
+        // `SCRIPT` as the weight asks for handwriting (the island's "hello").
+        let script = weight == SCRIPT;
+        let weight = if script { 700 } else { weight };
+        unsafe {
+            let format = self
+                .dwrite
+                .CreateTextFormat(
+                    if script { w!("Segoe Script") } else { w!("Segoe UI Variable Text") },
+                    None,
+                    DWRITE_FONT_WEIGHT(weight as i32),
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    size,
+                    w!("en-us"),
+                )
+                .or_else(|_| {
+                    self.dwrite.CreateTextFormat(
+                        w!("Segoe UI"),
+                        None,
+                        DWRITE_FONT_WEIGHT(weight as i32),
+                        DWRITE_FONT_STYLE_NORMAL,
+                        DWRITE_FONT_STRETCH_NORMAL,
+                        size,
+                        w!("en-us"),
+                    )
+                })
+                .ok()?;
+            let _ = format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            let _ = format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            let _ = format.SetTextAlignment(if center { DWRITE_TEXT_ALIGNMENT_CENTER } else { DWRITE_TEXT_ALIGNMENT_LEADING });
+            if let Ok(sign) = self.dwrite.CreateEllipsisTrimmingSign(&format) {
+                let trimming = DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    delimiter: 0,
+                    delimiterCount: 0,
+                };
+                let _ = format.SetTrimming(&trimming, &sign);
+            }
+            self.formats.insert(key, format.clone());
+            Some(format)
+        }
+    }
+
+    /// A wrapping, top-aligned format for paragraphs (cached apart from the one-line ones).
+    #[allow(dead_code)]
+    const _SCRIPT: u32 = SCRIPT;
+    pub fn paragraph_format(&mut self, size: f32, weight: u32) -> Option<IDWriteTextFormat> {
+        let key = ((size * 10.0) as u32 + 1_000_000, weight, false);
+        if let Some(f) = self.formats.get(&key) {
+            return Some(f.clone());
+        }
+        unsafe {
+            let format = self
+                .dwrite
+                .CreateTextFormat(
+                    w!("Segoe UI Variable Text"),
+                    None,
+                    DWRITE_FONT_WEIGHT(weight as i32),
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    size,
+                    w!("en-us"),
+                )
+                .ok()?;
+            let _ = format.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            let _ = format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            let _ = format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            self.formats.insert(key, format.clone());
+            Some(format)
+        }
+    }
+
+    /// Height of `text` wrapped to `width` DIPs.
+    pub fn wrapped_height(&mut self, text: &str, size: f32, weight: u32, width: f32) -> f32 {
+        let Some(format) = self.paragraph_format(size, weight) else { return 0.0 };
+        let Some(layout) = self.layout(text, &format, width, 100_000.0) else { return 0.0 };
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        unsafe {
+            let _ = layout.GetMetrics(&mut metrics);
+        }
+        metrics.height
+    }
+
+    /// Draws `text` wrapped inside `area` (clipped to it).
+    pub fn draw_wrapped(&mut self, dc: &ID2D1DeviceContext, text: &str, area: D2D_RECT_F, size: f32, weight: u32, brush: &ID2D1Brush) {
+        let Some(format) = self.paragraph_format(size, weight) else { return };
+        let Some(layout) = self.layout(text, &format, area.right - area.left, area.bottom - area.top) else { return };
+        unsafe {
+            dc.DrawTextLayout(Vector2 { X: area.left, Y: area.top }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+    }
+
+    pub fn layout(&self, text: &str, format: &IDWriteTextFormat, max_w: f32, max_h: f32) -> Option<IDWriteTextLayout> {
+        use windows::core::Interface;
+        let key = (text.to_string(), format.as_raw() as usize, max_w.max(1.0).to_bits(), max_h.max(1.0).to_bits());
+        if let Some(found) = self.layouts.borrow().get(&key) {
+            return Some(found.clone());
+        }
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let made = unsafe { self.dwrite.CreateTextLayout(&wide, format, max_w.max(1.0), max_h.max(1.0)).ok() }?;
+        let mut cache = self.layouts.borrow_mut();
+        if cache.len() > 600 {
+            // texts change (the clock, titles): start over rather than grow forever
+            cache.clear();
+        }
+        cache.insert(key, made.clone());
+        Some(made)
+    }
+
+    /// Natural width of `text` in DIPs.
+    pub fn text_width(&mut self, text: &str, size: f32, weight: u32) -> f32 {
+        let Some(format) = self.text_format(size, weight, false) else { return 0.0 };
+        let Some(layout) = self.layout(text, &format, 4000.0, 100.0) else { return 0.0 };
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        unsafe {
+            let _ = layout.GetMetrics(&mut metrics);
+        }
+        metrics.widthIncludingTrailingWhitespace
+    }
+
+    pub fn draw_text(
+        &mut self,
+        dc: &ID2D1DeviceContext,
+        text: &str,
+        area: D2D_RECT_F,
+        size: f32,
+        weight: u32,
+        center: bool,
+        brush: &ID2D1Brush,
+    ) {
+        let Some(format) = self.text_format(size, weight, center) else { return };
+        let Some(layout) = self.layout(text, &format, area.right - area.left, area.bottom - area.top) else { return };
+        unsafe {
+            dc.DrawTextLayout(Vector2 { X: area.left, Y: area.top }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+    }
+
+    /// Draws centred text with colour fonts on (emoji keep their colours).
+    pub fn draw_text_color(&mut self, dc: &ID2D1DeviceContext, text: &str, area: D2D_RECT_F, size: f32, brush: &ID2D1Brush) {
+        use windows::Win32::Graphics::Direct2D::{D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT};
+        let Some(format) = self.text_format(size, 400, true) else { return };
+        let Some(layout) = self.layout(text, &format, area.right - area.left, area.bottom - area.top) else { return };
+        unsafe {
+            dc.DrawTextLayout(
+                Vector2 { X: area.left, Y: area.top },
+                &layout,
+                brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+            );
+        }
+    }
+
+    /// Decodes an image no wider than `max_w` pixels: big pictures (a 4K wallpaper) are
+    /// scaled down while decoding, so the full-size copy (tens of MB) never exists.
+    pub fn decode_max(&self, bytes: &[u8], max_w: u32) -> Option<ID2D1Bitmap1> {
+        unsafe {
+            let stream = self.wic.CreateStream().ok()?;
+            stream.InitializeFromMemory(bytes).ok()?;
+            let decoder = self.wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
+            let frame = decoder.GetFrame(0).ok()?;
+            let (mut w, mut h) = (0u32, 0u32);
+            frame.GetSize(&mut w, &mut h).ok()?;
+            let source: IWICBitmapSource = if w > max_w && w > 0 {
+                let nh = ((h as u64 * max_w as u64) / w as u64).max(1) as u32;
+                let scaler = self.wic.CreateBitmapScaler().ok()?;
+                scaler.Initialize(&frame, max_w, nh, WICBitmapInterpolationModeFant).ok()?;
+                scaler.cast().ok()?
+            } else {
+                frame.cast().ok()?
+            };
+            let converter = self.wic.CreateFormatConverter().ok()?;
+            converter
+                .Initialize(&source, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut)
+                .ok()?;
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                colorContext: std::mem::ManuallyDrop::new(None),
+            };
+            self.dc.CreateBitmapFromWicBitmap(&converter, Some(&props)).ok()
+        }
+    }
+
+    /// Decodes an image (PNG, JPEG…) into a bitmap the bar can draw.
+    pub fn decode(&self, bytes: &[u8]) -> Option<ID2D1Bitmap1> {
+        unsafe {
+            let stream = self.wic.CreateStream().ok()?;
+            stream.InitializeFromMemory(bytes).ok()?;
+            let decoder = self
+                .wic
+                .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+                .ok()?;
+            let frame = decoder.GetFrame(0).ok()?;
+            let converter = self.wic.CreateFormatConverter().ok()?;
+            converter
+                .Initialize(
+                    &frame,
+                    &GUID_WICPixelFormat32bppPBGRA,
+                    WICBitmapDitherTypeNone,
+                    None,
+                    0.0,
+                    WICBitmapPaletteTypeMedianCut,
+                )
+                .ok()?;
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                colorContext: std::mem::ManuallyDrop::new(None),
+            };
+            self.dc.CreateBitmapFromWicBitmap(&converter, Some(&props)).ok()
+        }
+    }
+
+    /// The colour an image is "about": a saturation-weighted average of a small copy,
+    /// ignoring near-black and near-white pixels, brightened enough to glow.
+    pub fn accent_of(&self, bytes: &[u8]) -> Option<(u8, u8, u8)> {
+        const N: u32 = 16;
+        unsafe {
+            let stream = self.wic.CreateStream().ok()?;
+            stream.InitializeFromMemory(bytes).ok()?;
+            let decoder = self.wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
+            let frame = decoder.GetFrame(0).ok()?;
+            let scaler = self.wic.CreateBitmapScaler().ok()?;
+            scaler.Initialize(&frame, N, N, WICBitmapInterpolationModeFant).ok()?;
+            let converter = self.wic.CreateFormatConverter().ok()?;
+            let source: IWICBitmapSource = scaler.cast().ok()?;
+            converter
+                .Initialize(&source, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut)
+                .ok()?;
+            let mut px = vec![0u8; (N * N * 4) as usize];
+            converter.CopyPixels(std::ptr::null(), N * 4, &mut px).ok()?;
+            accent_from_pixels(&px)
+        }
+    }
+
+    /// A softly blurred copy of `bitmap` at `w`×`h` DIPs (the expanded player's backdrop).
+    pub fn blurred(&self, bitmap: &ID2D1Bitmap1, w: f32, h: f32, sigma: f32) -> Option<ID2D1Bitmap1> {
+        unsafe {
+            let size = bitmap.GetSize();
+            if size.width < 1.0 || size.height < 1.0 {
+                return None;
+            }
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+                colorContext: std::mem::ManuallyDrop::new(None),
+            };
+            let target = self
+                .dc
+                .CreateBitmap(D2D_SIZE_U { width: w.ceil() as u32, height: h.ceil() as u32 }, None, 0, &props)
+                .ok()?;
+            let effect = self.dc.CreateEffect(&CLSID_D2D1GaussianBlur).ok()?;
+            effect.SetInput(0, bitmap, true);
+            effect.SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &sigma.to_le_bytes()).ok()?;
+            effect
+                .SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &(D2D1_BORDER_MODE_HARD.0 as u32).to_le_bytes())
+                .ok()?;
+            let output: ID2D1Image = effect.GetOutput().ok()?;
+            let previous = self.dc.GetTarget().ok();
+            self.dc.SetTarget(&target);
+            self.dc.BeginDraw();
+            self.dc.Clear(Some(&rgba(0, 0, 0, 0.0)));
+            // Scale the cover to fill the backdrop, then blur it.
+            let fill = (w / size.width).max(h / size.height);
+            self.dc.SetTransform(&(Matrix3x2::translation(-(size.width) / 2.0, -(size.height) / 2.0)
+                * Matrix3x2 { M11: fill, M12: 0.0, M21: 0.0, M22: fill, M31: 0.0, M32: 0.0 }
+                * Matrix3x2::translation(w / 2.0, h / 2.0)));
+            self.dc.DrawImage(&output, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+            self.dc.SetTransform(&Matrix3x2::identity());
+            let done = self.dc.EndDraw(None, None);
+            self.dc.SetTarget(previous.as_ref());
+            done.ok()?;
+            Some(target)
+        }
+    }
+
+    pub fn draw_bitmap(dc: &ID2D1DeviceContext, bitmap: &ID2D1Bitmap1, dest: D2D_RECT_F, opacity: f32, src: Option<D2D_RECT_F>) {
+        unsafe {
+            dc.DrawBitmap(
+                bitmap,
+                Some(&dest),
+                opacity,
+                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                src.as_ref().map(|r| r as *const D2D_RECT_F),
+                None,
+            );
+        }
+    }
+
+    /// Clips what follows to a rounded rectangle until `pop_clip`.
+    pub fn push_rounded_clip(&self, dc: &ID2D1DeviceContext, area: D2D1_ROUNDED_RECT) -> bool {
+        unsafe {
+            let Ok(geometry) = self.factory.CreateRoundedRectangleGeometry(&area) else { return false };
+            let geometry: ID2D1Geometry = match geometry.cast() {
+                Ok(g) => g,
+                Err(_) => return false,
+            };
+            let params = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: area.rect,
+                geometricMask: std::mem::ManuallyDrop::new(Some(geometry)),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: std::mem::ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            dc.PushLayer(&params, None);
+            // The layer holds its own reference to the mask.
+            let _ = std::mem::ManuallyDrop::into_inner(params.geometricMask);
+            true
+        }
+    }
+
+    pub fn pop_clip(dc: &ID2D1DeviceContext) {
+        unsafe { dc.PopLayer() };
+    }
+
+    /// Strokes a line through `points` (charts).
+    pub fn stroke_path(
+        &self,
+        dc: &ID2D1DeviceContext,
+        points: &[(f32, f32)],
+        color: D2D1_COLOR_F,
+        width: f32,
+        begin: D2D1_FIGURE_BEGIN,
+        end: D2D1_FIGURE_END,
+    ) {
+        if points.len() < 2 {
+            return;
+        }
+        unsafe {
+            let Ok(path) = self.factory.CreatePathGeometry() else { return };
+            let Ok(sink) = path.Open() else { return };
+            sink.BeginFigure(Vector2 { X: points[0].0, Y: points[0].1 }, begin);
+            for p in &points[1..] {
+                sink.AddLine(Vector2 { X: p.0, Y: p.1 });
+            }
+            sink.EndFigure(end);
+            if sink.Close().is_err() {
+                return;
+            }
+            let Some(brush) = self.solid(color) else { return };
+            dc.DrawGeometry(&path, &brush, width, self.round.as_ref());
+        }
+    }
+
+    /// Fills a closed polygon (media glyphs).
+    pub fn fill_polygon(&self, dc: &ID2D1DeviceContext, points: &[(f32, f32)], brush: &ID2D1Brush) {
+        if points.len() < 3 {
+            return;
+        }
+        unsafe {
+            let Ok(path) = self.factory.CreatePathGeometry() else { return };
+            let Ok(sink) = path.Open() else { return };
+            sink.BeginFigure(Vector2 { X: points[0].0, Y: points[0].1 }, D2D1_FIGURE_BEGIN_FILLED);
+            for p in &points[1..] {
+                sink.AddLine(Vector2 { X: p.0, Y: p.1 });
+            }
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            if sink.Close().is_err() {
+                return;
+            }
+            dc.FillGeometry(&path, brush, None);
+        }
+    }
+}
+
+/// Picks the colour a cover is "about" from BGRA pixels (see `Gfx::accent_of`).
+pub fn accent_from_pixels(px: &[u8]) -> Option<(u8, u8, u8)> {
+    let (mut r, mut g, mut b, mut weight) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for p in px.chunks_exact(4) {
+        let (pb, pg, pr) = (p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0);
+        let max = pr.max(pg).max(pb);
+        let min = pr.min(pg).min(pb);
+        if max < 0.12 || min > 0.92 {
+            continue;
+        }
+        let sat = if max > 0.0 { (max - min) / max } else { 0.0 };
+        let w = 0.08 + sat * sat * max;
+        r += pr * w;
+        g += pg * w;
+        b += pb * w;
+        weight += w;
+    }
+    if weight <= 0.0 {
+        return None;
+    }
+    let (mut r, mut g, mut b) = (r / weight, g / weight, b / weight);
+    // Bright enough to read as light on black glass.
+    let max = r.max(g).max(b).max(0.001);
+    let lift = (0.82 / max).min(2.6);
+    r = (r * lift).min(1.0);
+    g = (g * lift).min(1.0);
+    b = (b * lift).min(1.0);
+    Some(((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::accent_from_pixels;
+
+    #[test]
+    fn accent_prefers_colour_over_grey() {
+        // 3 grey pixels, 1 saturated red one (BGRA).
+        let px = [128, 128, 128, 255, 128, 128, 128, 255, 128, 128, 128, 255, 20, 20, 220, 255];
+        let (r, g, b) = accent_from_pixels(&px).unwrap();
+        assert!(r > g && r > b, "{r} {g} {b}");
+        // Black and white only: nothing to pick.
+        assert!(accent_from_pixels(&[0, 0, 0, 255, 255, 255, 255, 255]).is_none());
+    }
+}

@@ -1,0 +1,1367 @@
+/* —— Time widgets (tw-*). The widget frame is a size container: sizes use cqw / cqh and
+   @container rules. Frames are ~122px tall (small/medium) or ~188px (large/xlarge), with
+   ~28px of padding, so compact rules kick in under 150px of height. —— */
+
+/* —— Shared bits —— */
+.tw-settings {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  overflow-y: auto;
+  border-radius: 10px;
+  background: rgba(18, 18, 26, 0.78);
+  backdrop-filter: blur(10px);
+  text-shadow: none;
+  scrollbar-width: none;
+}
+.tw-settings::-webkit-scrollbar {
+  display: none;
+}
+.tw-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.tw-choice__chip,
+.tw-chipbtn {
+  border: 0;
+  color: rgba(255, 255, 255, 0.85);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: default;
+}
+.tw-choice__chip.is-on,
+.tw-chipbtn.is-on {
+  background: rgba(255, 255, 255, 0.9);
+  color: #111;
+  text-shadow: none;
+}
+.tw-chipbtn:hover:not(.is-on) {
+  background: rgba(255, 255, 255, 0.24);
+}
+.tw-hint {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.45);
+  white-space: nowrap;
+}
+.tw-dial {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 100%;
+  max-height: 100%;
+  aspect-ratio: 1;
+  flex: none;
+  min-width: 0;
+}
+.tw-dial > svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.tw-dial__in {
+  position: relative;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  line-height: 1;
+}
+.tw-dial__big {
+  font-size: clamp(11px, 13cqh, 30px);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.tw-bar {
+  display: block;
+  width: 100%;
+  height: 5px;
+  flex: none;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+.tw-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.6s ease;
+}
+.tw-bar--thick {
+  height: 8px;
+}
+.tw-ctrl {
+  display: flex;
+  gap: 5px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.tw-ctrl .lw-btn {
+  height: 24px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  white-space: nowrap;
+  text-shadow: none;
+}
+.tw-btn--go {
+  background: rgba(74, 222, 128, 0.85);
+  color: #08240f;
+}
+.tw-btn--stop {
+  background: rgba(248, 113, 113, 0.9);
+}
+.tw-presets {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+.tw-presets .lw-chip {
+  padding: 2px 7px;
+}
+.tw-mini {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 20px;
+  cursor: default;
+}
+.tw-mini:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+.tw-mini--wide {
+  min-width: 42px;
+}
+.tw-mini.is-on {
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.7);
+}
+.tw-bit {
+  display: block;
+  width: var(--bit, 12px);
+  height: var(--bit, 12px);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.14);
+  transition: background 0.25s ease, box-shadow 0.25s ease;
+}
+.tw-bit.is-on {
+  background: #ffb340;
+  box-shadow: 0 0 8px rgba(255, 179, 64, 0.7);
+}
+.tw-bit.is-blank {
+  visibility: hidden;
+}
+
+/* —— Digital clock —— */
+.tw-digital .lw-body {
+  justify-content: center;
+}
+.tw-digital__stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 0;
+  height: 100%;
+  text-align: center;
+}
+.tw-digital__time {
+  font-size: min(52cqh, 24cqw, 150px);
+  font-weight: 250;
+  line-height: 0.95;
+  letter-spacing: -0.03em;
+  white-space: nowrap;
+}
+.tw-digital--seconds .tw-digital__time {
+  font-size: min(50cqh, 18cqw, 130px);
+}
+.tw-digital__sec {
+  font-size: 0.55em;
+  opacity: 0.6;
+  letter-spacing: -0.01em;
+}
+.tw-digital__ampm {
+  margin-left: 0.15em;
+  font-size: 0.3em;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  opacity: 0.7;
+}
+.tw-digital__date {
+  max-width: 100%;
+  font-size: clamp(10px, 9cqh, 16px);
+}
+.tw-digital__split {
+  display: flex;
+  align-items: center;
+  gap: 4cqw;
+  height: 100%;
+  min-width: 0;
+}
+.tw-digital--date .tw-digital__time {
+  font-size: min(50cqh, 17cqw, 120px);
+}
+.tw-digital__side {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding-left: 4cqw;
+  border-left: 1px solid rgba(255, 255, 255, 0.25);
+}
+.tw-digital__wd {
+  font-size: clamp(12px, 13cqh, 26px);
+  font-weight: 650;
+  color: #ff9f0a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tw-digital__side .lw-sub {
+  font-size: clamp(10px, 9cqh, 15px);
+}
+@container (max-width: 300px) {
+  .tw-digital__split {
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+  }
+  .tw-digital--date .tw-digital__time {
+    font-size: min(42cqh, 24cqw);
+  }
+  .tw-digital__side {
+    align-items: center;
+    padding-left: 0;
+    border-left: 0;
+  }
+  .tw-digital__side .lw-sub {
+    display: none;
+  }
+  .tw-digital__wd {
+    font-size: clamp(11px, 10cqh, 16px);
+  }
+}
+
+/* —— Flip clock —— */
+.tw-flip .lw-body {
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.tw-flip {
+  --f: min(48cqh, 15cqw, 120px);
+}
+.tw-flip__row {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--f) * 0.1);
+  font-size: var(--f);
+  line-height: 1;
+}
+.tw-flip__group {
+  display: flex;
+  gap: calc(var(--f) * 0.06);
+}
+.tw-flip__card {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 0.72em;
+  height: 1.12em;
+  border-radius: 0.12em;
+  background: linear-gradient(#26262c 0 49.5%, #1b1b20 50.5% 100%);
+  box-shadow: 0 0.04em 0.12em rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  perspective: 3em;
+  text-shadow: none;
+}
+.tw-flip__card::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+  background: rgba(0, 0, 0, 0.55);
+}
+.tw-flip--glass .tw-flip__card {
+  background: linear-gradient(rgba(255, 255, 255, 0.2) 0 49.5%, rgba(255, 255, 255, 0.13) 50.5% 100%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(6px);
+}
+.tw-flip--glass .tw-flip__card::after {
+  background: rgba(255, 255, 255, 0.22);
+}
+.tw-flip__digit {
+  display: block;
+  font-weight: 650;
+  font-size: 0.86em;
+  color: #f4f4f6;
+  animation: tw-flip-in 0.42s cubic-bezier(0.3, 0.7, 0.3, 1);
+  transform-origin: 50% 50%;
+}
+@keyframes tw-flip-in {
+  from {
+    transform: rotateX(-80deg);
+    opacity: 0.2;
+  }
+  to {
+    transform: rotateX(0);
+    opacity: 1;
+  }
+}
+.tw-flip__colon {
+  font-size: 0.7em;
+  font-weight: 700;
+  opacity: 0.7;
+  margin-top: -0.1em;
+}
+.tw-flip__sec {
+  font-size: 0.55em;
+  align-self: flex-end;
+  margin-left: calc(var(--f) * 0.04);
+}
+.tw-flip__date {
+  font-size: clamp(10px, 8cqh, 15px);
+  max-width: 100%;
+}
+@container (max-width: 400px) {
+  .tw-flip__sec {
+    display: none;
+  }
+  .tw-flip {
+    --f: min(48cqh, 20cqw, 120px);
+  }
+}
+@container (max-height: 150px) {
+  .tw-flip {
+    --f: min(50cqh, 15cqw);
+  }
+  .tw-flip__date {
+    display: none;
+  }
+}
+@container (max-height: 150px) and (max-width: 400px) {
+  .tw-flip {
+    --f: min(56cqh, 20cqw);
+  }
+}
+
+/* —— Word clock —— */
+.tw-word .lw-body {
+  justify-content: center;
+}
+.tw-word__sentence {
+  font-size: min(18cqh, 8cqw, 40px);
+  font-weight: 300;
+  line-height: 1.15;
+  text-align: center;
+  text-wrap: balance;
+}
+.tw-word__sentence b {
+  display: block;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 1.15em;
+}
+.tw-word__grid {
+  display: grid;
+  grid-template-columns: repeat(11, 1fr);
+  grid-template-rows: repeat(10, 1fr);
+  width: 100%;
+  height: 100%;
+  font-size: min(7cqh, 5cqw);
+  font-weight: 600;
+  text-align: center;
+  align-items: center;
+  letter-spacing: 0.02em;
+}
+.tw-word__grid span {
+  color: rgba(255, 255, 255, 0.16);
+  text-shadow: none;
+  transition: color 0.5s ease, text-shadow 0.5s ease;
+}
+.tw-word__grid span.is-lit {
+  color: #fff;
+  text-shadow: 0 0 8px rgba(255, 255, 255, 0.55);
+}
+.tw-word--grid .tw-word__sentence {
+  display: none;
+}
+@container (max-height: 150px) {
+  .tw-word--grid .tw-word__grid {
+    display: none;
+  }
+  .tw-word--grid .tw-word__sentence {
+    display: block;
+  }
+  .tw-word__sentence {
+    font-size: min(21cqh, 8cqw);
+  }
+}
+
+/* —— Binary clock —— */
+.tw-binary .lw-body {
+  justify-content: center;
+  align-items: center;
+}
+.tw-binary__cols {
+  --bit: min(12cqh, 6cqw, 26px);
+  display: flex;
+  align-items: flex-end;
+  gap: calc(var(--bit) * 0.45);
+}
+.tw-binary__col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: calc(var(--bit) * 0.35);
+}
+.tw-binary__col.is-gap {
+  margin-right: calc(var(--bit) * 0.55);
+}
+.tw-binary__digit {
+  font-size: calc(var(--bit) * 0.9);
+  font-weight: 600;
+  line-height: 1;
+  color: rgba(255, 255, 255, 0.7);
+}
+.tw-binary__rows {
+  --bit: min(17cqh, 7cqw, 28px);
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--bit) * 0.38);
+}
+.tw-binary__row {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--bit) * 0.4);
+}
+.tw-binary__k,
+.tw-binary__v {
+  width: 1.6em;
+  font-size: max(10px, calc(var(--bit) * 0.72));
+  font-weight: 650;
+  color: rgba(255, 255, 255, 0.6);
+}
+.tw-binary__v {
+  width: 1.4em;
+  margin-left: 0.3em;
+  color: #fff;
+}
+@container (max-height: 150px) {
+  .tw-binary__cols {
+    --bit: min(13cqh, 6cqw);
+  }
+  .tw-binary__digit {
+    display: none;
+  }
+}
+
+/* —— Timer / pomodoro —— */
+.tw-timer__ringlay {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 100%;
+  min-width: 0;
+}
+.tw-timer__side {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+.tw-timer__name {
+  font-size: clamp(12px, 10cqh, 17px);
+  font-weight: 650;
+}
+.tw-timer__big {
+  font-size: min(38cqh, 17cqw, 72px);
+  font-weight: 300;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+}
+.tw-timer__barlay,
+.tw-pomo__plain {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 4px;
+  height: 100%;
+  min-width: 0;
+}
+.tw-timer__foot {
+  justify-content: space-between;
+}
+.tw-timer.is-done .tw-dial,
+.tw-timer.is-done .tw-timer__big {
+  animation: tw-pulse 1s ease-in-out infinite;
+}
+@keyframes tw-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+.tw-pomo__phase {
+  font-size: clamp(12px, 10cqh, 17px);
+  font-weight: 700;
+}
+.tw-pomo__dots {
+  display: flex;
+  gap: 4px;
+  flex: none;
+}
+.tw-pomo__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.18);
+}
+.tw-pomo__dot.is-done {
+  background: #ff6b5e;
+}
+.tw-pomo__dot.is-now {
+  box-shadow: inset 0 0 0 1.5px #ff6b5e;
+}
+@container (max-height: 150px) {
+  .tw-timer__side > .lw-sub,
+  .tw-timer__side .tw-presets {
+    display: none;
+  }
+  .tw-timer--bar .tw-timer__big,
+  .tw-pomo__plain .tw-timer__big {
+    font-size: min(30cqh, 15cqw);
+  }
+  .tw-timer__side .tw-pomo__dots {
+    display: none;
+  }
+}
+@container (max-width: 330px) {
+  .tw-ctrl__extra,
+  .tw-timer--bar .tw-presets {
+    display: none;
+  }
+  .tw-timer__ringlay {
+    gap: 8px;
+  }
+  .tw-ctrl .lw-btn {
+    padding: 0 8px;
+  }
+  .tw-timer__side {
+    overflow: hidden;
+  }
+}
+
+/* —— Stopwatch —— */
+.tw-sw__lay {
+  display: flex;
+  gap: 14px;
+  height: 100%;
+  min-width: 0;
+}
+.tw-sw__main {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
+}
+.tw-sw--simple .tw-sw__main {
+  flex: 1;
+  align-items: center;
+}
+.tw-sw__time {
+  font-size: min(36cqh, 11cqw, 64px);
+  font-weight: 300;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+}
+.tw-sw--simple .tw-sw__time {
+  font-size: min(40cqh, 17cqw, 90px);
+}
+.tw-sw__laps {
+  flex: 1;
+  min-width: 0;
+  padding-left: 12px;
+  border-left: 1px solid rgba(255, 255, 255, 0.18);
+  font-size: 12px;
+}
+.tw-sw__lap {
+  display: flex;
+  gap: 6px;
+  padding: 1px 0;
+  white-space: nowrap;
+}
+.tw-sw__lap.is-best span:last-child {
+  color: #4ade80;
+}
+.tw-sw__lap.is-worst span:last-child {
+  color: #f87171;
+}
+@container (max-width: 330px) {
+  .tw-sw--laps .tw-sw__laps {
+    display: none;
+  }
+  .tw-sw--laps .tw-sw__main {
+    flex: 1;
+    align-items: center;
+  }
+  .tw-sw--laps .tw-sw__time {
+    font-size: min(36cqh, 16cqw);
+  }
+}
+@container (min-height: 151px) and (max-width: 470px) {
+  .tw-sw--laps .tw-sw__lay {
+    flex-direction: column;
+    gap: 8px;
+  }
+  .tw-sw--laps .tw-sw__main {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .tw-sw--laps .tw-sw__time {
+    font-size: min(24cqh, 12cqw);
+  }
+  .tw-sw--laps .tw-sw__laps {
+    padding: 6px 0 0;
+    border-left: 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.18);
+  }
+}
+
+/* —— Countdown —— */
+.tw-count__days {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 100%;
+  min-width: 0;
+}
+.tw-count__big {
+  font-size: min(62cqh, 22cqw, 130px);
+  font-weight: 250;
+  line-height: 0.9;
+  letter-spacing: -0.04em;
+  color: #fff;
+}
+.tw-count__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.tw-count__unit {
+  font-size: clamp(10px, 8cqh, 14px);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: rgba(255, 255, 255, 0.6);
+}
+.tw-count__title {
+  font-size: clamp(13px, 12cqh, 24px);
+  font-weight: 650;
+}
+.tw-count__full {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  height: 100%;
+  min-width: 0;
+}
+.tw-count__full .tw-count__title {
+  font-size: clamp(12px, 10cqh, 18px);
+}
+.tw-count__boxes {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  flex: 1;
+  min-height: 0;
+}
+.tw-count__box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.1);
+}
+.tw-count__num {
+  font-size: min(24cqh, 9cqw, 54px);
+  font-weight: 400;
+  line-height: 1;
+}
+.tw-count__box .tw-count__unit {
+  font-size: clamp(9px, 6cqh, 12px);
+}
+@container (max-width: 300px) {
+  .tw-count__box .tw-count__unit {
+    display: none;
+  }
+}
+
+/* —— Alarms —— */
+.tw-alarm__next {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 100%;
+  min-width: 0;
+}
+.tw-alarm__bell {
+  font-size: min(40cqh, 14cqw, 64px);
+  line-height: 1;
+}
+.tw-alarm__info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.tw-alarm__big {
+  font-size: min(32cqh, 14cqw, 60px);
+  font-weight: 300;
+  line-height: 1;
+  white-space: nowrap;
+}
+.tw-alarm__label {
+  font-size: clamp(12px, 10cqh, 17px);
+  font-weight: 600;
+}
+.tw-alarm.is-ringing .tw-alarm__bell {
+  animation: tw-ring 0.5s ease-in-out infinite;
+}
+@keyframes tw-ring {
+  25% {
+    transform: rotate(-14deg);
+  }
+  75% {
+    transform: rotate(14deg);
+  }
+}
+.tw-alarm__row {
+  min-height: 22px;
+}
+.tw-alarm__row.is-off .tw-alarm__time {
+  opacity: 0.4;
+}
+.tw-alarm__time {
+  font-size: 16px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.tw-switch {
+  position: relative;
+  flex: none;
+  width: 30px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.2);
+  cursor: default;
+  transition: background 0.2s ease;
+}
+.tw-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.2s ease;
+}
+.tw-switch.is-on {
+  background: #34c759;
+}
+.tw-switch.is-on::after {
+  transform: translateX(12px);
+}
+@container (max-height: 150px) {
+  .tw-alarm__list {
+    gap: 1px;
+  }
+  .tw-alarm__row {
+    min-height: 19px;
+  }
+  .tw-alarm__time {
+    font-size: 14px;
+  }
+}
+
+/* —— Sunrise & sunset —— */
+.tw-sun .lw-head__right {
+  white-space: nowrap;
+}
+.tw-sun__arclay {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  height: 100%;
+  min-height: 0;
+}
+.tw-sun__arc {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+}
+.tw-sun__ends {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.tw-sun__len {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tw-sun__list {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  height: 100%;
+  align-items: center;
+}
+.tw-sun__item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  min-width: 0;
+  text-align: center;
+  white-space: nowrap;
+}
+.tw-sun__item .lw-sub {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+}
+.tw-sun__ico {
+  font-size: clamp(14px, 14cqh, 30px);
+  line-height: 1;
+}
+.tw-sun__val {
+  font-size: clamp(13px, 12cqh, 24px);
+  font-weight: 600;
+}
+@container (max-width: 330px) {
+  .tw-sun .lw-head__right,
+  .tw-sun__len {
+    display: none;
+  }
+}
+@container (max-height: 150px) {
+  .tw-sun__ico {
+    display: none;
+  }
+}
+
+/* —— Moon —— */
+.tw-moon__lay {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 100%;
+  min-width: 0;
+}
+.tw-moon__disc {
+  height: 100%;
+  max-height: 100%;
+  aspect-ratio: 1;
+  flex: none;
+  filter: drop-shadow(0 0 10px rgba(255, 250, 220, 0.25));
+}
+.tw-moon__info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.tw-moon__name {
+  font-size: clamp(13px, 12cqh, 22px);
+  font-weight: 650;
+  line-height: 1.1;
+}
+.tw-moon__pct {
+  font-size: clamp(12px, 10cqh, 17px);
+  color: rgba(255, 255, 255, 0.8);
+}
+.tw-moon__ev {
+  font-size: 12px;
+  white-space: nowrap;
+}
+@container (max-height: 150px) {
+  .tw-moon__extra {
+    display: none;
+  }
+  .tw-moon--next .tw-moon__info {
+    gap: 0;
+  }
+  .tw-moon__ev {
+    font-size: 11.5px;
+  }
+}
+@container (max-width: 260px) {
+  .tw-moon--next .tw-moon__disc {
+    display: none;
+  }
+}
+
+/* —— Progress —— */
+.tw-prog__bars {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+  gap: 4px;
+  height: 100%;
+}
+.tw-prog__row {
+  display: grid;
+  grid-template-columns: 3.4em 1fr 2.8em auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.tw-prog__k {
+  font-weight: 600;
+}
+.tw-prog__v {
+  text-align: right;
+  font-weight: 600;
+}
+.tw-prog__left {
+  min-width: 5.5em;
+  text-align: right;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.tw-prog__rings {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  height: 100%;
+  min-height: 0;
+}
+.tw-prog__ring {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-height: 0;
+  min-width: 0;
+}
+.tw-prog__ring .tw-dial {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+  max-width: 100%;
+}
+.tw-prog__ringpct {
+  font-size: clamp(10px, 10cqh, 18px);
+  font-weight: 650;
+}
+.tw-prog__ring .lw-sub {
+  font-size: 11px;
+  line-height: 1;
+}
+.tw-prog__year {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  height: 100%;
+}
+.tw-prog__yr {
+  font-size: min(30cqh, 14cqw, 56px);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+.tw-prog__pct {
+  font-size: min(30cqh, 12cqw, 56px);
+  font-weight: 250;
+  line-height: 1;
+}
+@container (max-width: 380px) {
+  .tw-prog__left {
+    display: none;
+  }
+  .tw-prog__row {
+    grid-template-columns: 3.4em 1fr 2.8em;
+  }
+}
+@container (max-height: 150px) {
+  .tw-prog__bars {
+    gap: 2px;
+  }
+  .tw-prog__row {
+    font-size: 11.5px;
+  }
+  .tw-prog__ring .lw-sub {
+    display: none;
+  }
+  .tw-prog__year {
+    gap: 5px;
+  }
+}
+
+/* —— Calendar —— */
+.tw-cal__strip {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 3px;
+  flex: 1;
+  min-height: 0;
+  align-items: stretch;
+}
+.tw-cal__day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  border-radius: 10px;
+}
+.tw-cal__dname {
+  font-size: clamp(9px, 7.5cqh, 12px);
+  font-weight: 600;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.55);
+}
+.tw-cal__dnum {
+  font-size: clamp(13px, 15cqh, 26px);
+  font-weight: 500;
+  line-height: 1;
+}
+.tw-cal__day.is-past {
+  opacity: 0.45;
+}
+.tw-cal__day.is-wkend .tw-cal__dname {
+  color: #ff8a80;
+}
+.tw-cal__day.is-today {
+  background: #ff453a;
+  text-shadow: none;
+}
+.tw-cal__day.is-today .tw-cal__dname {
+  color: rgba(255, 255, 255, 0.9);
+}
+.tw-cal__event {
+  flex: none;
+  margin-top: 5px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.tw-cal__evdot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 3px;
+  border-radius: 50%;
+  background: #ff9f0a;
+  vertical-align: 1px;
+}
+.tw-cal__monthlay {
+  display: flex;
+  gap: 12px;
+  height: 100%;
+  min-width: 0;
+}
+.tw-cal__today {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  flex: 0 1 34%;
+}
+.tw-cal__wd {
+  font-size: clamp(11px, 9cqh, 15px);
+  font-weight: 700;
+  text-transform: uppercase;
+  color: #ff453a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tw-cal__num {
+  font-size: min(44cqh, 15cqw, 90px);
+  font-weight: 300;
+  line-height: 1;
+}
+.tw-cal__grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  flex: 1;
+  min-width: 0;
+  font-size: clamp(8px, 7.4cqh, 13px);
+  text-align: center;
+  align-items: center;
+}
+.tw-cal__head {
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.5);
+}
+.tw-cal__cell {
+  line-height: 1;
+}
+.tw-cal__cell.is-wkend {
+  color: rgba(255, 255, 255, 0.55);
+}
+.tw-cal__cell.is-today {
+  justify-self: center;
+  display: grid;
+  place-items: center;
+  width: 1.9em;
+  height: 1.9em;
+  max-height: 100%;
+  border-radius: 50%;
+  background: #ff453a;
+  color: #fff;
+  font-weight: 700;
+  text-shadow: none;
+}
+@container (max-height: 150px) {
+  .tw-cal__event {
+    display: none;
+  }
+  .tw-cal__cell.is-today {
+    width: 1.7em;
+    height: 1.5em;
+    border-radius: 0.6em;
+  }
+}
+@container (max-width: 300px) {
+  .tw-cal__today {
+    display: none;
+  }
+}
+
+/* —— Converter —— */
+.tw-conv__ctrl {
+  display: inline-flex;
+  gap: 3px;
+}
+.tw-conv__list {
+  flex: 1;
+  justify-content: space-evenly;
+}
+.tw-conv__row {
+  gap: 7px;
+  font-size: 12.5px;
+}
+.tw-conv__dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+}
+.tw-conv__t {
+  font-size: clamp(13px, 12cqh, 20px);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.tw-conv__t small {
+  font-size: 0.6em;
+  opacity: 0.7;
+}
+.tw-conv .lw-head__right .tw-mini {
+  text-shadow: none;
+}
+@container (max-height: 150px) {
+  .tw-conv__list {
+    gap: 0;
+  }
+  .tw-conv__row {
+    font-size: 11.5px;
+  }
+  .tw-conv__t {
+    font-size: 13px;
+  }
+}
+@container (max-width: 300px) {
+  .tw-conv .lw-head__title {
+    display: none;
+  }
+}
+
+/* —— Weekend —— */
+.tw-wkend__count {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 100%;
+  min-width: 0;
+}
+.tw-wkend__emoji {
+  font-size: min(42cqh, 14cqw, 64px);
+  line-height: 1;
+}
+.tw-wkend__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.tw-wkend__big {
+  font-size: min(34cqh, 13cqw, 64px);
+  font-weight: 300;
+  line-height: 1;
+  white-space: nowrap;
+}
+.tw-wkend__head {
+  font-size: clamp(12px, 10cqh, 17px);
+  font-weight: 600;
+}
+.tw-wkend__left {
+  font-size: clamp(13px, 12cqh, 22px);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.tw-wkend.is-weekend .tw-wkend__big,
+.tw-wkend.is-weekend .tw-wkend__left {
+  color: #4ade80;
+}
+.tw-wkend__dotslay {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 5px;
+  height: 100%;
+}
+.tw-wkend__days {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 5px;
+}
+.tw-wkend__day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+.tw-wkend__day .lw-sub {
+  font-size: 10.5px;
+}
+
+/* —— Birthday —— */
+.tw-bday__next {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 100%;
+  min-width: 0;
+}
+.tw-bday__icon {
+  font-size: clamp(16px, 20cqh, 40px);
+}
+.tw-bday__text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: clamp(12px, 10cqh, 17px);
+  font-weight: 600;
+}
+.tw-bday__big {
+  font-size: min(28cqh, 12cqw, 52px);
+  font-weight: 300;
+  line-height: 1;
+  white-space: nowrap;
+}
+.tw-bday__text .lw-sub {
+  font-weight: 400;
+}
+.tw-bday__age {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  height: 100%;
+  min-width: 0;
+}
+.tw-bday__years {
+  font-size: min(40cqh, 14cqw, 80px);
+  font-weight: 650;
+  line-height: 1;
+  white-space: nowrap;
+}
+.tw-bday__dec {
+  font-weight: 300;
+  font-size: 0.6em;
+  opacity: 0.75;
+}
+.tw-bday.is-today .tw-bday__big,
+.tw-bday.is-today .tw-bday__years {
+  color: #f472b6;
+}
+@container (max-width: 260px) {
+  .tw-bday__next .tw-dial {
+    display: none;
+  }
+}
+
+/* —— Day of year —— */
+.tw-doy__lay {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  height: 100%;
+}
+.tw-doy__top {
+  gap: 10px;
+  align-items: flex-end;
+}
+.tw-doy__big {
+  font-size: min(46cqh, 20cqw, 96px);
+  font-weight: 250;
+  line-height: 0.85;
+  letter-spacing: -0.03em;
+}
+.tw-doy__of {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-size: clamp(12px, 10cqh, 17px);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.tw-doy__dots {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+}
+@container (max-height: 150px) {
+  .tw-doy__lay > .lw-sub {
+    display: none;
+  }
+}

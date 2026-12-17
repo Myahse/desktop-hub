@@ -1,0 +1,306 @@
+//! What's playing, read straight from Windows (Global System Media Transport
+//! Controls) instead of through a PowerShell process per read. Same rules as the old
+//! script: the best session wins (playing over paused, browsers and titled sessions
+//! first), the position moves on since Windows last reported it, and the cover is
+//! shrunk to a small PNG — only when the track changes.
+
+use crate::system_control::MediaSessionInfo;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use std::sync::Mutex;
+use windows::core::{Interface, HSTRING};
+use windows::Media::Control::{
+    GlobalSystemMediaTransportControlsSession as Session,
+    GlobalSystemMediaTransportControlsSessionManager as Manager,
+    GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
+};
+use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICBitmapSource, IWICImagingFactory, WICBitmapDitherTypeNone,
+    WICBitmapInterpolationModeFant, WICBitmapPaletteTypeMedianCut, WICDecodeMetadataCacheOnDemand,
+};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+
+/// The last cover: (track key, data URI).
+static COVER: Mutex<Option<(String, Option<String>)>> = Mutex::new(None);
+
+/// Reads the media session on its own thread (Windows' async calls want a
+/// multithreaded apartment, and must not block the app's main thread).
+/// `Err` means the native read failed and the caller should fall back.
+pub fn fetch() -> Result<Option<MediaSessionInfo>, String> {
+    std::thread::spawn(|| {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        read().map_err(|e| e.to_string())
+    })
+    .join()
+    .map_err(|_| "media thread panicked".to_string())?
+}
+
+/// Whatever is actually playing always wins: the browser and title bonuses (at most
+/// 65) only break ties between sessions in the same state. (A paused browser tab used
+/// to outrank music playing in an app, so the bar showed the tab, lost its pulse, and
+/// its play button paused the wrong thing.)
+fn status_score(status: Status) -> Option<i32> {
+    match status {
+        Status::Closed => None,
+        Status::Playing => Some(1000),
+        Status::Paused => Some(500),
+        _ => Some(100),
+    }
+}
+
+/// Play/pause, next or previous on the same session the bar shows.
+pub fn transport(action: &str) -> Result<(), String> {
+    let action = action.to_string();
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let run = || -> windows::core::Result<bool> {
+            let manager = Manager::RequestAsync()?.get()?;
+            let Some(session) = pick(&manager)? else { return Ok(false) };
+            let op = match action.as_str() {
+                "next" => session.TrySkipNextAsync()?,
+                "previous" | "prev" => session.TrySkipPreviousAsync()?,
+                "play" => session.TryPlayAsync()?,
+                "pause" => session.TryPauseAsync()?,
+                _ => session.TryTogglePlayPauseAsync()?,
+            };
+            op.get()
+        };
+        match run() {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("The player didn't accept it".to_string()),
+            Err(e) => Err(e.to_string()),
+        }
+    })
+    .join()
+    .map_err(|_| "media thread panicked".to_string())?
+}
+
+fn read() -> windows::core::Result<Option<MediaSessionInfo>> {
+    let manager = Manager::RequestAsync()?.get()?;
+    match pick(&manager)? {
+        Some(session) => describe(&session, true),
+        None => Ok(None),
+    }
+}
+
+/// One app's own session (its app id contains `needle`, e.g. "spotify"), whatever else
+/// is playing. No cover (the shared cover cache follows the main session). Call it off
+/// the UI thread.
+pub fn fetch_for(needle: &str) -> Option<MediaSessionInfo> {
+    let needle = needle.to_lowercase();
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let manager = Manager::RequestAsync().ok()?.get().ok()?;
+        let session = find_app(&manager, &needle)?;
+        describe(&session, false).ok().flatten()
+    })
+    .join()
+    .ok()
+    .flatten()
+}
+
+/// Play/pause, next or previous on one app's own session.
+pub fn transport_for(needle: &str, action: &str) -> Result<(), String> {
+    let (needle, action) = (needle.to_lowercase(), action.to_string());
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let manager = Manager::RequestAsync().and_then(|o| o.get()).map_err(|e| e.to_string())?;
+        let session = find_app(&manager, &needle).ok_or("The app isn't playing")?;
+        let op = match action.as_str() {
+            "next" => session.TrySkipNextAsync(),
+            "previous" | "prev" => session.TrySkipPreviousAsync(),
+            _ => session.TryTogglePlayPauseAsync(),
+        };
+        match op.and_then(|o| o.get()) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("The player didn't accept it".to_string()),
+            Err(e) => Err(e.to_string()),
+        }
+    })
+    .join()
+    .map_err(|_| "media thread panicked".to_string())?
+}
+
+fn find_app(manager: &Manager, needle: &str) -> Option<Session> {
+    let sessions = manager.GetSessions().ok()?;
+    (0..sessions.Size().ok()?).filter_map(|i| sessions.GetAt(i).ok()).find(|s| s.SourceAppUserModelId().map(|a| a.to_string().to_lowercase().contains(needle)).unwrap_or(false))
+}
+
+/// The session to show and control.
+fn pick(manager: &Manager) -> windows::core::Result<Option<Session>> {
+    let sessions = manager.GetSessions()?;
+    let mut best: Option<(i32, Session)> = None;
+    for i in 0..sessions.Size()? {
+        let Ok(session) = sessions.GetAt(i) else { continue };
+        let Ok(info) = session.GetPlaybackInfo() else { continue };
+        let Some(mut score) = info.PlaybackStatus().ok().and_then(status_score) else { continue };
+        let app = session.SourceAppUserModelId().map(|s| s.to_string()).unwrap_or_default();
+        let lower = app.to_lowercase();
+        if lower.contains("brave") {
+            score += 40;
+        } else if ["chrome", "chromium", "edge", "opera", "vivaldi", "firefox"].iter().any(|b| lower.contains(b)) {
+            score += 25;
+        }
+        if let Ok(props) = session.TryGetMediaPropertiesAsync().and_then(|op| op.get()) {
+            if !props.Title().map(|t| t.to_string()).unwrap_or_default().trim().is_empty() {
+                score += 25;
+            } else if !props.Subtitle().map(|t| t.to_string()).unwrap_or_default().trim().is_empty() {
+                score += 15;
+            }
+        }
+        if best.as_ref().map_or(true, |(s, _)| score > *s) {
+            best = Some((score, session));
+        }
+    }
+    Ok(match best {
+        Some((_, s)) => Some(s),
+        None => manager.GetCurrentSession().ok(),
+    })
+}
+
+fn describe(session: &Session, with_cover: bool) -> windows::core::Result<Option<MediaSessionInfo>> {
+    let status = session.GetPlaybackInfo()?.PlaybackStatus()?;
+    if status == Status::Closed {
+        return Ok(None);
+    }
+    let playing = status == Status::Playing;
+    let props = session.TryGetMediaPropertiesAsync()?.get()?;
+    let text = |h: windows::core::Result<HSTRING>| h.map(|s| s.to_string().trim().to_string()).unwrap_or_default();
+    let mut title = text(props.Title());
+    let mut artist = text(props.Artist());
+    let subtitle = text(props.Subtitle());
+    let album_artist = text(props.AlbumArtist());
+    if title.is_empty() && !subtitle.is_empty() {
+        title = subtitle.clone();
+    }
+    if artist.is_empty() && !album_artist.is_empty() {
+        artist = album_artist;
+    }
+    if artist.is_empty() && !subtitle.is_empty() && subtitle != title {
+        artist = subtitle;
+    }
+    let app = session.SourceAppUserModelId().map(|s| s.to_string()).unwrap_or_default();
+    if title.is_empty() {
+        title = if app.to_lowercase().contains("brave") {
+            "Brave".into()
+        } else if !app.is_empty() {
+            app.clone()
+        } else {
+            "Now playing".into()
+        };
+    }
+
+    let (mut position_ms, mut duration_ms) = (None, None);
+    if let Ok(timeline) = session.GetTimelineProperties() {
+        let dur = timeline.EndTime().map(|t| t.Duration / 10_000).unwrap_or(0);
+        if dur > 0 {
+            let mut pos = timeline.Position().map(|t| t.Duration / 10_000).unwrap_or(0);
+            // Many players only report the position when playback changes: add the
+            // time since that report while it plays.
+            if playing {
+                if let Ok(updated) = timeline.LastUpdatedTime() {
+                    let now = now_universal();
+                    let age = (now - updated.UniversalTime) / 10_000;
+                    if age > 0 && age < 86_400_000 {
+                        pos += age;
+                    }
+                }
+            }
+            position_ms = Some(pos.clamp(0, dur));
+            duration_ms = Some(dur);
+        }
+    }
+
+    let key = format!("{app}\u{1}{title}\u{1}{artist}");
+    let artwork = if with_cover { cover_for(&key, props.Thumbnail().ok()) } else { None };
+
+    Ok(Some(MediaSessionInfo {
+        title,
+        artist: (!artist.is_empty()).then_some(artist),
+        playing,
+        app: (!app.is_empty()).then_some(app),
+        artwork,
+        position_ms,
+        duration_ms,
+    }))
+}
+
+/// Windows' DateTime clock: 100 ns ticks since 1601.
+fn now_universal() -> i64 {
+    let unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as i64 / 100)
+        .unwrap_or(0);
+    unix + 116_444_736_000_000_000
+}
+
+/// The cover as a small PNG data URI, read again only when the track changes.
+fn cover_for(key: &str, thumb: Option<IRandomAccessStreamReference>) -> Option<String> {
+    if let Ok(cache) = COVER.lock() {
+        if let Some((k, uri)) = cache.as_ref() {
+            if k == key {
+                return uri.clone();
+            }
+        }
+    }
+    let uri = thumb.and_then(|t| read_stream(&t).ok()).and_then(|bytes| shrink(&bytes));
+    if let Ok(mut cache) = COVER.lock() {
+        *cache = Some((key.to_string(), uri.clone()));
+    }
+    uri
+}
+
+fn read_stream(thumb: &IRandomAccessStreamReference) -> windows::core::Result<Vec<u8>> {
+    let stream = thumb.OpenReadAsync()?.get()?;
+    let size = stream.Size()? as u32;
+    let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0)?)?;
+    reader.LoadAsync(size)?.get()?;
+    let mut buf = vec![0u8; size as usize];
+    reader.ReadBytes(&mut buf)?;
+    Ok(buf)
+}
+
+/// Decodes any image Windows can read and re-encodes it as a PNG at most 256 px wide.
+fn shrink(bytes: &[u8]) -> Option<String> {
+    const MAX: u32 = 256;
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let stream = wic.CreateStream().ok()?;
+        stream.InitializeFromMemory(bytes).ok()?;
+        let decoder = wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
+        let (mut w, mut h) = (0u32, 0u32);
+        frame.GetSize(&mut w, &mut h).ok()?;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let k = (MAX as f32 / w.max(h) as f32).min(1.0);
+        let (tw, th) = (((w as f32) * k).round().max(1.0) as u32, ((h as f32) * k).round().max(1.0) as u32);
+        let scaler = wic.CreateBitmapScaler().ok()?;
+        scaler.Initialize(&frame, tw, th, WICBitmapInterpolationModeFant).ok()?;
+        let converter = wic.CreateFormatConverter().ok()?;
+        let source: IWICBitmapSource = scaler.cast().ok()?;
+        converter
+            .Initialize(&source, &GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut)
+            .ok()?;
+        let mut pixels = vec![0u8; (tw * th * 4) as usize];
+        converter.CopyPixels(std::ptr::null(), tw * 4, &mut pixels).ok()?;
+        let mut out = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut out, tw, th);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().ok()?;
+            writer.write_image_data(&pixels).ok()?;
+        }
+        Some(format!("data:image/png;base64,{}", STANDARD.encode(out)))
+    }
+}
