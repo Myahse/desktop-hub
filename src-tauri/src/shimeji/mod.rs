@@ -53,11 +53,31 @@ fn setting(app: &AppHandle, key: &str) -> Option<String> {
     crate::db::get_setting(&conn, key).ok()
 }
 
-/// Mascots switched on (names of folders in the mascots folder).
+/// Mascots switched on: the ones chosen in "shimeji_mascots", or else every mascot folder
+/// in the mascots folder (so dropping a Shimeji-ee mascot in there is enough).
 pub fn chosen(app: &AppHandle) -> Vec<String> {
-    setting(app, "shimeji_mascots")
-        .map(|s| s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())
-        .unwrap_or_else(|| vec!["Momo".into()])
+    if let Some(list) = setting(app, "shimeji_mascots") {
+        let picked: Vec<String> = list.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+        if !picked.is_empty() {
+            return picked;
+        }
+    }
+    let mut all: Vec<String> = mascots_dir(app)
+        .and_then(|d| std::fs::read_dir(d).ok())
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                // a mascot folder has its config
+                .filter(|e| e.path().join("conf").join("actions.xml").is_file() || e.path().join("actions.xml").is_file())
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    all.sort();
+    if all.is_empty() {
+        all.push("Momo".into());
+    }
+    all
 }
 
 /// Off until you switch the mascots on (from the Shijima widget).

@@ -2920,8 +2920,9 @@ impl Widget for Shijima {
         }
     }
     fn interval_ms(&self) -> u32 {
-        if self.on {
-            60
+        // only its words change (on/off, names): no need to redraw the desktop often
+        if self.read_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(3)) {
+            250
         } else {
             4000
         }

@@ -1,88 +1,102 @@
 # Desktop Hub
 
-A lightweight always-on Windows desktop companion built with **Tauri 2 + React**.
+A macOS-style desktop for Windows, written in Rust. A taskbar with live chips, a notch
+"island" at the top of the screen, desktop widgets and little desktop mascots: all drawn
+natively with Direct2D and DirectComposition (no web views), so it stays light.
 
-Landscape **TV-style** window: News / Topics / Morning Brief play as an image-first channel (hero stage + thumbnail strip + auto-rotate).
+![The taskbar, the island and the desktop](docs/screenshots/desktop.png)
 
-Modules:
+## What's in it
 
-- **Morning Brief** — today’s birthdays/events, overnight topic digests, pinned notes
-- **News** — RSS feeds with background refresh
-- **Topic Watch** — set subjects overnight; continuous Google News RSS polling
-- **YouTube** — connected liked/popular videos with embedded player
-- **Mail** — Gmail + Outlook inbox preview
-- **Notes** — quick notes, checklists, pin-to-brief
-- **Music** — Spotify remote control + local folder player
-- **Events & Reminders** — birthdays, events, reminders with OS notifications
-- **Connect** — OAuth links for Spotify, YouTube, Gmail, Outlook
-- **Ambient** — once activated, reacts on the desktop (wallpaper wash) and keyboard RGB via OpenRGB
+- **Taskbar**: your apps, a Start menu with folders and search, a music chip, and live chips
+  (CPU, weather, world clocks, Spotify, WhatsApp, Telegram, Snapchat, Messenger, Instagram,
+  Claude usage and more than 100 others). Themes include a frosted **Glass** theme.
+- **Music that moves**: while something plays, the bar ripples with the song and glows in
+  the cover's colours. Pull the music chip off the bar to get a floating player.
+- **The island**: a notch at the top showing what's playing (with live lyrics), messages,
+  downloads and devices you plug in.
+- **Desktop widgets**: more than 200, from clocks and calendars to system stats, notes and
+  app widgets. Right-click a widget to edit: move, resize, remove, and turn its glass
+  background on or off (**BG**), one widget at a time.
+- **Windows that grow out of the taskbar**: minimizing shrinks a window into its icon;
+  restoring grows it back out.
+- **Drag an app off the taskbar** to put it on the desktop.
+- **Shijima**: desktop mascots (Momo the red panda comes with it), compatible with
+  Shimeji-ee and Shijima-Qt mascots. See [Shijima](#shijima-desktop-mascots) below.
 
-## Desktop pin widget
+| | |
+|---|---|
+| ![Taskbar](docs/screenshots/taskbar.png) | ![Island](docs/screenshots/island.png) |
 
-1. In the main Hub top bar, pick **News / Mail / YouTube / Spotify**.
-2. Toggle **Notify** if you want Windows notifications.
-3. Click **Pin to desktop** — a compact always-on-top widget opens (also via tray → **Pin widget**).
-4. On the pin itself you can switch the displayed source anytime.
+## Install
 
-The pin shows live content for the selected source and can alert you on new mail, news, or track changes.
+1. Download `Desktop Hub_0.1.0_x64-setup.exe` from the
+   [Releases page](https://github.com/Myahse/desktop-hub/releases) and run it.
+2. Open **Desktop Hub** and click **Enable widgets** (or start it with `--desktop`, below).
 
-## Ambient desktop + keyboard lighting
+Windows 10/11, 64-bit. Your wallpaper stays as it is; the Windows taskbar comes back when you
+leave desktop mode.
 
-1. Install [OpenRGB](https://openrgb.org/) and enable **SDK Server** (default `127.0.0.1:6742`).
-2. Close conflicting vendor RGB software if devices don’t appear.
-3. Open the **Ambient** channel → **Activate**.
-4. Keep **Keyboard lighting** / **Desktop wallpaper wash** on as you like.
+### Start it with Windows
 
-While Ambient is ON:
-- Spotify album art tints keyboard + wallpaper
-- Unread mail pulses a warm alert color
-- Reminders / channel switches trigger short color reactions
+The `scripts/startup.ps1` script adds a shortcut to your Startup folder that opens Desktop Hub
+straight into desktop mode when you sign in (no admin rights, nothing else changed):
 
-## Connect accounts (OAuth)
+```powershell
+.\scripts\startup.ps1           # turn it on
+.\scripts\startup.ps1 -Status   # is it on?
+.\scripts\startup.ps1 -Remove   # turn it off
+```
 
-1. Open the **Connect** channel.
-2. Copy the shown Redirect URI: `http://127.0.0.1:17843/callback`
-3. Create developer apps and paste Client IDs (and secrets if required):
-   - **Spotify** → [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard)
-   - **YouTube / Gmail** → Google Cloud Console (Desktop OAuth client; enable YouTube Data API and/or Gmail API)
-   - **Outlook** → Azure App registration (public client / mobile & desktop redirect), permission `Mail.Read`
-4. Click **Connect** — browser login opens; tokens stay on this PC (PKCE).
+If PowerShell refuses to run scripts, run it once like this instead:
 
-Spotify playback control needs an active Spotify device (desktop/mobile app already playing or open).
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\startup.ps1
+```
 
-## Requirements
+## Shijima (desktop mascots)
 
-- Node.js 18+
-- Rust (stable) + Visual Studio C++ Build Tools (Windows)
+Momo, a small red panda, walks along your windows and the taskbar, sits, climbs and naps.
 
-## Run
+**Turn it on**
 
-```bash
+1. Be in desktop mode.
+2. Click the taskbar's Start button and choose **Add widgets** (or right-click any widget,
+   then **＋ Add widgets**).
+3. Open the **Fun** category and add the **Shijima** widget.
+4. Click **Let them out** on the widget. Click **Put away** to send them back.
+
+**Add other mascots**
+
+Any Shimeji-ee or Shijima-Qt mascot works:
+
+1. Open `%APPDATA%\com.widgetdesktop.app\shimeji` (paste it in File Explorer's address bar).
+2. Copy the mascot's folder there. It must contain its pictures (`shime1.png`, `shime2.png`, …,
+   in the folder or in an `img` subfolder) and a `conf` folder with `actions.xml` and
+   `behaviors.xml`.
+3. Click **Put away**, then **Let them out** on the Shijima widget: every mascot in the folder
+   comes out.
+
+Want to draw your own? `assets/shimeji/template` has a guide and a frame-by-frame template.
+
+## Build from source
+
+You need Node.js 18+, Rust (stable) and the Visual Studio C++ Build Tools.
+
+```powershell
 npm install
-npm run tauri dev
+npm run tauri build -- --bundles nsis
 ```
 
-Build a release installer:
+The installer ends up in `src-tauri/target/release/bundle/nsis/`. For development,
+`npm run tauri dev` runs it straight from the source.
 
-```bash
-npm run tauri build
-```
+## Layout
 
-## Usage tips
+- `src-tauri/src/native_bar`: the taskbar, its popovers, the island, the music glow and wave
+- `src-tauri/src/native_desk`: desktop widgets and the widget gallery
+- `src-tauri/src/native_hub`: the Hub window
+- `src-tauri/src/shimeji`: the mascot engine
+- `archive/web-ui`: the old React interface (no longer used)
 
-- Closing the window hides to the **system tray** (left-click tray icon to show/hide).
-- Tray menu: Show, Hide, Pause polling, Quit.
-- First open each day defaults to **Morning Brief**; press **Got it** to dismiss until tomorrow.
-- Add Topic Watch subjects at night; digests appear in the morning brief after overnight polls.
-- Music needs a local folder — Spotify/YouTube can be plugged in later via the player interface.
-
-## Project layout
-
-```
-src/                 React UI (modules + shell)
-src-tauri/src/       Rust: SQLite, RSS poller, tray, reminders
-```
-
-## Extending
-
-Add a new module under `src/modules`, register it in `ModuleSwitcher` + `WidgetShell`, and expose any Rust commands from `src-tauri/src/commands.rs`.
+Everything is stored on your PC (`%APPDATA%\com.widgetdesktop.app`).

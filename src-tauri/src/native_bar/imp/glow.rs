@@ -280,8 +280,9 @@ impl Bar {
     pub(super) fn paint_tint(
         &mut self,
         dc: &ID2D1DeviceContext,
-        fill_r: &windows::Win32::Graphics::Direct2D::ID2D1GeometryRealization,
-        edge_r: &windows::Win32::Graphics::Direct2D::ID2D1GeometryRealization,
+        shape: &ID2D1PathGeometry,
+        fill_r: Option<&windows::Win32::Graphics::Direct2D::ID2D1GeometryRealization>,
+        edge_r: Option<&windows::Win32::Graphics::Direct2D::ID2D1GeometryRealization>,
     ) {
         let h = self.m.h;
         let ambient = self.prefs.ambient;
@@ -293,10 +294,16 @@ impl Bar {
         }
         let (fill, rim_top, rim) = (g.color(0.4 * g.on), g.color(0.75 * g.on), g.color(0.45 * g.on));
         if let Some(b) = self.gfx.solid(fill) {
-            Gfx::draw_realized(dc, fill_r, &b.into());
+            match fill_r {
+                Some(r) => Gfx::draw_realized(dc, r, &b.into()),
+                None => unsafe { dc.FillGeometry(shape, &b, None) },
+            }
         }
         if let Some(b) = self.gfx.gradient((0.0, -6.0), (0.0, h), &[(0.0, rim_top), (0.5, rim), (1.0, rim_top)]) {
-            Gfx::draw_realized(dc, edge_r, &b.into());
+            match edge_r {
+                Some(r) => Gfx::draw_realized(dc, r, &b.into()),
+                None => unsafe { dc.DrawGeometry(shape, &b, 1.2, None) },
+            }
         }
     }
 }

@@ -181,8 +181,9 @@ pub fn run() {
 
             // The Hub is native (src/native_hub); the old web Hub window is no longer created.
             native_hub::open(app.handle());
-            // memory probes: start straight in desktop mode (only when the variable is set)
-            if std::env::var_os("LUCENT_PROBE_DESKTOP").is_some() {
+            // `--desktop` (the startup shortcut, see scripts/startup.ps1) or the test variable:
+            // go straight into desktop mode, with the Hub window put away.
+            if std::env::args().any(|a| a == "--desktop") || std::env::var_os("LUCENT_PROBE_DESKTOP").is_some() {
                 let probe = app.handle().clone();
                 thread::spawn(move || {
                     thread::sleep(std::time::Duration::from_secs(3));

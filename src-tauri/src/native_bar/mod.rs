@@ -2089,15 +2089,22 @@ mod imp {
             // The glass as one outline, so it can rise in the bulge under the pointer.
             let shape = self.tube_path(0.5);
             let rim = self.tube_path(1.5);
-            // The outline is worked out once and reused for every fill and line below.
-            let fill_r = shape.as_ref().and_then(|s| Gfx::realize(dc, s, None));
-            let edge_r = shape.as_ref().and_then(|s| Gfx::realize(dc, s, Some(1.0)));
-            let rim_r = rim.as_ref().and_then(|s| Gfx::realize(dc, s, Some(1.0)));
+            // Still bar: the outline is worked out once and reused for every fill and line.
+            // While the wave or the bump moves it changes every frame, so it's drawn directly.
+            let still = self.wave_a <= 0.0 && self.wave_beats.is_empty() && self.bulge_a.abs() < 0.002;
+            let fill_r = if still { shape.as_ref().and_then(|s| Gfx::realize(dc, s, None)) } else { None };
+            let edge_r = if still { shape.as_ref().and_then(|s| Gfx::realize(dc, s, Some(1.0))) } else { None };
+            let rim_r = if still { rim.as_ref().and_then(|s| Gfx::realize(dc, s, Some(1.0))) } else { None };
             let g = &self.gfx;
-            let fill = |b: &ID2D1Brush| {
-                if let Some(r) = &fill_r {
-                    Gfx::draw_realized(dc, r, b);
-                }
+            let fill = |b: &ID2D1Brush| match (&fill_r, &shape) {
+                (Some(r), _) => Gfx::draw_realized(dc, r, b),
+                (None, Some(s)) => unsafe { dc.FillGeometry(s, b, None) },
+                _ => {}
+            };
+            let line = |r: &Option<windows::Win32::Graphics::Direct2D::ID2D1GeometryRealization>, s: &Option<windows::Win32::Graphics::Direct2D::ID2D1PathGeometry1>, b: &ID2D1Brush, w: f32| match (r, s) {
+                (Some(r), _) => Gfx::draw_realized(dc, r, b),
+                (None, Some(s)) => unsafe { dc.DrawGeometry(s, b, w, None) },
+                _ => {}
             };
             // The tube: theme-coloured glass, a bright upper rim, a faint lower one.
             // Glass: the wallpaper behind the bar, frosted, under a light veil.
@@ -2117,22 +2124,19 @@ mod imp {
             ]) {
                 fill(&b.into());
             }
-            if let (Some(b), Some(r)) = (g.solid(col(th.edge)), &edge_r) {
-                Gfx::draw_realized(dc, r, &b.into());
+            if let Some(b) = g.solid(col(th.edge)) {
+                line(&edge_r, &shape, &b.into(), 1.0);
             }
-            if let (Some(b), Some(r)) = (
-                g.gradient((0.0, -6.0), (0.0, self.m.h - 1.0), &[
-                    (0.0, rgba(255, 255, 255, 0.3)),
-                    (0.32, rgba(255, 255, 255, 0.0)),
-                    (0.86, rgba(255, 255, 255, 0.0)),
-                    (1.0, rgba(255, 255, 255, 0.06)),
-                ]),
-                &rim_r,
-            ) {
-                Gfx::draw_realized(dc, r, &b.into());
+            if let Some(b) = g.gradient((0.0, -6.0), (0.0, self.m.h - 1.0), &[
+                (0.0, rgba(255, 255, 255, 0.3)),
+                (0.32, rgba(255, 255, 255, 0.0)),
+                (0.86, rgba(255, 255, 255, 0.0)),
+                (1.0, rgba(255, 255, 255, 0.06)),
+            ]) {
+                line(&rim_r, &rim, &b.into(), 1.0);
             }
-            if let (Some(f), Some(e)) = (&fill_r, &edge_r) {
-                self.paint_tint(dc, f, e);
+            if let Some(s) = &shape {
+                self.paint_tint(dc, s, fill_r.as_ref(), edge_r.as_ref());
             }
             self.paint_wave_colour(dc);
             self.paint_start(dc);
