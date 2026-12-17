@@ -1839,6 +1839,7 @@ mod imp {
                 Action::FreeRam => self.free_ram(),
                 Action::SetTheme(_)
                 | Action::SetStart(_)
+                | Action::SetIsland(_)
                 | Action::SetSize(_)
                 | Action::SetAlways(_)
                 | Action::ToggleChip(_)
@@ -2122,7 +2123,7 @@ mod imp {
             if let Some(b) = g.solid(col(th.surface)) {
                 fill(&b.into());
             }
-            let (gloss, shade) = if th.glass { (0.22, 0.12) } else if th.light { (0.45, 0.06) } else { (0.08, 0.18) };
+            let (gloss, shade) = if th.glass { (0.28, 0.08) } else if th.light { (0.45, 0.06) } else { (0.08, 0.18) };
             if let Some(b) = g.gradient((0.0, -6.0), (0.0, self.m.h), &[
                 (0.0, rgba(255, 255, 255, gloss)),
                 (0.46, rgba(255, 255, 255, gloss * 0.2)),
@@ -2130,7 +2131,8 @@ mod imp {
             ]) {
                 fill(&b.into());
             }
-            if let Some(b) = g.solid(col(th.edge)) {
+            let edge = if th.glass { rgba(255, 255, 255, 0.42) } else { col(th.edge) };
+            if let Some(b) = g.solid(edge) {
                 line(&edge_r, &shape, &b.into(), 1.0);
             }
             if let Some(b) = g.gradient((0.0, -6.0), (0.0, self.m.h - 1.0), &[

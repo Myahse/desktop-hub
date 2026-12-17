@@ -98,7 +98,7 @@ pub fn theme(id: &str) -> Theme {
         "rose" => ("#d35077", false, "#ffffff"),
         "orange" => ("#e46731", false, "#ffffff"),
         "cerulean" => ("#137fa8", false, "#ffffff"),
-        "glass" => ("#14161c", false, BLUE),
+        "glass" => ("#101218", false, BLUE),
         _ => ("#0c0c0e", false, BLUE),
     };
     let s = hex(surface);
@@ -110,8 +110,8 @@ pub fn theme(id: &str) -> Theme {
     let on_accent = if accent == BLUE || light { (255, 255, 255) } else { s };
     let surface_a = match id {
         "smoke" => 0.84,
-        // a light smoky veil over the frosted wallpaper
-        "glass" => 0.26,
+        // clear glass: only a whisper of tint over the frosted wallpaper
+        "glass" => 0.12,
         _ => 0.97,
     };
     Theme {
@@ -183,6 +183,8 @@ pub struct Prefs {
     /// Live chips, in order (ids from native_bar::live), and the city for weather chips.
     pub live: Vec<String>,
     pub live_city: String,
+    /// The island's colour: "black", "cover", "theme", "glass" or a colour id (see ISLANDS).
+    pub island: String,
 }
 
 impl Default for Prefs {
@@ -198,6 +200,7 @@ impl Default for Prefs {
             ambient: true,
             live: Vec::new(),
             live_city: String::new(),
+            island: "black".into(),
         }
     }
 }
@@ -214,6 +217,9 @@ pub fn parse_prefs(always: Option<String>, json: Option<String>) -> Prefs {
         }
         if let Some(c) = s("startColor") {
             p.start_color = c;
+        }
+        if let Some(c) = s("island") {
+            p.island = c;
         }
         if let Some(l) = v.get("lyrics").and_then(|x| x.as_bool()) {
             p.lyrics = l;

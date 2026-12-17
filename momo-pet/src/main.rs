@@ -1,0 +1,556 @@
+//! Momo, the red panda, living on the Windows desktop.
+//!
+//! One see-through, always-on-top window that follows him around. It is a layered window
+//! updated with per-pixel alpha (UpdateLayeredWindow), so clicks go through everywhere except
+//! on Momo himself. Left-drag to carry and throw him, right-click for a little menu.
+//! Other apps can talk to him over ws://127.0.0.1:47321 (see ws.rs and README.md).
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod anim;
+mod draw;
+mod pet;
+mod senses;
+mod ws;
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Media::timeBeginPeriod;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount};
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// how tall a frame is at 100 % display scale (72 px pixel-art frames shown x2, also at 150 %)
+const HEIGHT_AT_96DPI: f32 = 108.0;
+
+enum Input {
+    Down,
+    Up,
+    Menu,
+}
+
+thread_local! {
+    static INPUT: RefCell<Vec<Input>> = const { RefCell::new(Vec::new()) };
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let push = |i| INPUT.with(|q| q.borrow_mut().push(i));
+    match msg {
+        WM_LBUTTONDOWN => {
+            let _ = SetCapture(hwnd);
+            push(Input::Down);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let _ = ReleaseCapture();
+            push(Input::Up);
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            push(Input::Menu);
+            LRESULT(0)
+        }
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+fn cursor() -> (f32, f32) {
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    (p.x as f32, p.y as f32)
+}
+
+fn work_area_at(x: f32, y: f32) -> RECT {
+    unsafe {
+        let mon = MonitorFromPoint(POINT { x: x as i32, y: y as i32 }, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(mon, &mut mi);
+        mi.rcWork
+    }
+}
+
+/// seconds since the user last used the mouse or keyboard
+fn user_idle() -> f32 {
+    unsafe {
+        let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+        if GetLastInputInfo(&mut li).as_bool() {
+            GetTickCount().wrapping_sub(li.dwTime) as f32 / 1000.0
+        } else {
+            0.0
+        }
+    }
+}
+
+fn is_night() -> bool {
+    let h = unsafe { GetLocalTime() }.wHour;
+    !(7..22).contains(&h)
+}
+
+fn class_of(h: HWND) -> String {
+    let mut b = [0u16; 80];
+    let n = unsafe { GetClassNameW(h, &mut b) };
+    String::from_utf16_lossy(&b[..n.max(0) as usize])
+}
+
+fn title_of(h: HWND) -> String {
+    let mut b = [0u16; 256];
+    let n = unsafe { GetWindowTextW(h, &mut b) };
+    String::from_utf16_lossy(&b[..n.max(0) as usize])
+}
+
+fn menu(hwnd: HWND, opens_folders: bool) -> u32 {
+    unsafe {
+        let Ok(m) = CreatePopupMenu() else { return 0 };
+        let _ = AppendMenuW(m, MF_STRING, 1, w!("Wave"));
+        let _ = AppendMenuW(m, MF_STRING, 2, w!("Jump"));
+        let _ = AppendMenuW(m, MF_STRING, 3, w!("Dance"));
+        let _ = AppendMenuW(m, MF_STRING, 10, w!("Play guitar"));
+        let _ = AppendMenuW(m, MF_STRING, 11, w!("Glasses on"));
+        let _ = AppendMenuW(m, MF_STRING, 12, w!("Headphones"));
+        let _ = AppendMenuW(m, MF_STRING, 13, w!("Bamboo snack"));
+        let _ = AppendMenuW(m, MF_STRING, 14, w!("Coffee break"));
+        let _ = AppendMenuW(m, MF_STRING, 5, w!("Hide and seek"));
+        let _ = AppendMenuW(m, MF_STRING, 4, w!("Nap time"));
+        let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(m, MF_STRING | if opens_folders { MF_CHECKED } else { MF_UNCHECKED }, 7, w!("Momo may open folders"));
+        let _ = AppendMenuW(m, MF_STRING, 6, w!("About Momo..."));
+        let _ = AppendMenuW(m, MF_STRING, 9, w!("Bye Momo (quit)"));
+        let (x, y) = cursor();
+        let _ = SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, x as i32, y as i32, Some(0), hwnd, None);
+        let _ = DestroyMenu(m);
+        cmd.0 as u32
+    }
+}
+
+/// where Momo's personality and memories are kept between runs
+fn soul_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("MomoPet").join("soul.json"))
+}
+
+fn load_soul() -> pet::Soul {
+    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7);
+    soul_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| pet::Soul::roll(seed))
+}
+
+fn save_soul(s: &pet::Soul) {
+    if let (Some(p), Ok(t)) = (soul_path(), serde_json::to_string_pretty(s)) {
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(p, t);
+    }
+}
+
+fn about(s: &pet::Soul) {
+    let bar = |v: f32| {
+        let n = (v * 5.0).round().clamp(0.0, 5.0) as usize;
+        format!("{}{}", "\u{25CF}".repeat(n), "\u{25CB}".repeat(5 - n))
+    };
+    let text = format!(
+        "Momo, baby red panda\n\n\
+         Curious\t{}\nPlayful\t{}\nShy\t{}\nLazy\t{}\nCuddly\t{}\n\n\
+         Loves you\t{}\n\n\
+         Petted {} times, danced to {} songs, hid {} times,\nclimbed {} windows, ran to {} messages.",
+        bar(s.curious),
+        bar(s.playful),
+        bar(s.shy),
+        bar(s.lazy),
+        bar(s.cuddly),
+        bar(s.affection),
+        s.pets,
+        s.songs,
+        s.hides,
+        s.climbs,
+        s.messages
+    );
+    std::thread::spawn(move || unsafe {
+        let t: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        MessageBoxW(None, PCWSTR(t.as_ptr()), w!("About Momo"), MB_ICONINFORMATION);
+    });
+}
+
+fn main() {
+    // only one Momo at a time
+    unsafe {
+        let _m = CreateMutexW(None, true, w!("Local\\MomoPetSingleInstance"));
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            return;
+        }
+    }
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        timeBeginPeriod(1);
+    }
+    let dpi = unsafe { GetDpiForSystem() } as f32 / 96.0;
+    let (anims, zoom) = match anim::load_all(HEIGHT_AT_96DPI * dpi) {
+        Ok(a) if !a.0.is_empty() => a,
+        Ok(_) => fail("No animations found. Run art/make_frames.py first."),
+        Err(e) => fail(&e),
+    };
+
+    // canvas big enough for any frame, swung around, with room for the shadow below
+    // how tall he really stands (pixel art rounds the zoom to a whole number)
+    let height = anims.iter().find(|a| a.name == "idle").map(|a| a.anchor.1).unwrap_or(HEIGHT_AT_96DPI * dpi);
+    let pixel = anims.iter().any(|a| a.pixel);
+    let maxdim = anims.iter().flat_map(|a| a.frames.iter()).map(|f| f.w.max(f.h)).max().unwrap_or(200) as f32;
+    let cw = (maxdim * 2.0).ceil() as usize;
+    // room above his feet for any pose, below for the shadow and his tail when he climbs
+    let ch = (maxdim * 1.75).ceil() as usize;
+    let feet_in_canvas = ((cw as f32 / 2.0).round(), (ch as f32 - maxdim * 0.6).round());
+
+    let (events_tx, events) = mpsc::channel();
+    ws::start(events_tx);
+
+    unsafe {
+        let hinst: HINSTANCE = GetModuleHandleW(None).unwrap().into();
+        let class = w!("MomoPet");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinst,
+            lpszClassName: class,
+            hCursor: LoadCursorW(None, IDC_HAND).unwrap_or_default(),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+        let hwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class,
+            w!("Momo"),
+            WS_POPUP,
+            0,
+            0,
+            cw as i32,
+            ch as i32,
+            None,
+            None,
+            Some(hinst),
+            None,
+        )
+        .unwrap();
+
+        // the pixels: a top-down 32-bit DIB we draw into, then hand to UpdateLayeredWindow
+        let screen = GetDC(None);
+        let mem = CreateCompatibleDC(Some(screen));
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: cw as i32,
+                biHeight: -(ch as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let dib = CreateDIBSection(Some(mem), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+        SelectObject(mem, dib.into());
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+
+        // start: drop in from the top of the screen, somewhere above the middle
+        let wa = work_area_at(cursor().0, cursor().1);
+        let start_x = (wa.left + wa.right) as f32 / 2.0 + (wa.right - wa.left) as f32 * 0.15;
+        let mut momo = pet::Pet::new(&anims, height, zoom, start_x, wa.top as f32 - 20.0, load_soul());
+        let mut senses = senses::Senses::new();
+        let mut last_save = Instant::now();
+        let mut tucked_under: Option<isize> = None;
+        let mut gaming = false;
+        // a folder Momo opened himself: (when asked, window in front before) then (window, its title)
+        let mut opening: Option<(Instant, HWND)> = None;
+        let mut opened: Option<(isize, String)> = None;
+        // Explorer puts a new window back where it last was: keep setting it down for a moment
+        let mut placing: Option<(Instant, HWND, RECT)> = None;
+        let debug = std::env::var_os("MOMO_DEBUG").is_some();
+        let mut last_log = Instant::now();
+        let mut beats = 0u32;
+        let mut canvas = draw::Canvas::new(cw, ch);
+
+        let mut last = Instant::now();
+        let mut down_at: Option<(Instant, (f32, f32))> = None;
+        let mut last_top = Instant::now();
+        let frame = Duration::from_micros(16_667);
+        let mut msg = MSG::default();
+        'run: loop {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    break 'run;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            let now = Instant::now();
+            let dt = (now - last).as_secs_f32().min(0.05);
+            last = now;
+
+            let cur = cursor();
+            let wa = work_area_at(momo.x, momo.y.max(0.0)); // above the screen counts as the screen below
+            let s = senses.tick(hwnd, dt);
+            // the line being typed: a little spot just right of the text cursor
+            let caret = s.caret.map(|(x, _top, bottom)| {
+                let x0 = x + maxdim * 0.3;
+                pet::Ground { y: bottom, x0, x1: x0 + maxdim * 0.6, id: -1, kind: pet::Spot::Caret, bottom, wall_l: None, wall_r: None }
+            });
+            let world = pet::World {
+                floor: pet::Ground::floor(wa.bottom as f32, wa.left as f32, wa.right as f32),
+                ledges: s.ledges,
+                caret,
+                cursor: cur,
+                user_idle: user_idle(),
+                night: is_night(),
+                music: s.music,
+                beat: s.beat,
+                music_at: s.music_at,
+                video: s.video,
+                typing: s.typing,
+                typing_in: s.typing_in,
+                sent: s.sent,
+                message: s.message,
+                fg: s.fg,
+                fg_changed: s.fg_changed,
+                page_changed: s.page_changed,
+                music_app: s.music_app,
+            };
+
+            // mouse: press = pick up once it moves a little; a click without moving = a poke
+            for inp in INPUT.with(|q| std::mem::take(&mut *q.borrow_mut())) {
+                match inp {
+                    Input::Down => down_at = Some((now, cur)),
+                    Input::Up => {
+                        if momo.is_held() {
+                            momo.release();
+                        } else if down_at.is_some() {
+                            momo.poke();
+                        }
+                        down_at = None;
+                    }
+                    Input::Menu => match menu(hwnd, momo.soul.opens_folders) {
+                        1 => momo.command("wave", None),
+                        2 => momo.command("jump", None),
+                        3 => momo.command("dance", None),
+                        4 => momo.command("sleep", None),
+                        5 => momo.command("hide", None),
+                        10 => momo.command("guitar", None),
+                        11 => momo.command("glasses", None),
+                        12 => momo.command("music", None),
+                        13 => momo.command("eat", None),
+                        14 => momo.command("coffee", None),
+                        6 => about(&momo.soul),
+                        7 => {
+                            momo.soul.opens_folders = !momo.soul.opens_folders;
+                            save_soul(&momo.soul);
+                        }
+                        9 => break 'run,
+                        _ => {}
+                    },
+                }
+            }
+            if let Some((_, p)) = down_at {
+                if !momo.is_held() && ((cur.0 - p.0).abs() > 5.0 || (cur.1 - p.1).abs() > 5.0) {
+                    momo.pick_up(&anims, p);
+                }
+                if momo.is_held() {
+                    momo.drag(&anims, cur);
+                }
+            }
+
+            while let Ok(ev) = events.try_recv() {
+                match ev.event.as_str() {
+                    "quit" => break 'run,
+                    // a game in full screen: get out of the way completely until it ends
+                    "game_start" => {
+                        gaming = true;
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                    }
+                    "game_over" => {
+                        if gaming {
+                            gaming = false;
+                            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                            momo.command("game_over", None);
+                        }
+                    }
+                    _ if gaming => {}
+                    _ => momo.command(&ev.event, ev.x),
+                }
+            }
+            if gaming {
+                std::thread::sleep(Duration::from_millis(100));
+                last = Instant::now();
+                continue;
+            }
+
+            beats += world.beat as u32;
+            momo.update(&anims, &world, dt);
+            if debug && (last_log.elapsed() > Duration::from_secs(1) || world.message.is_some() || world.sent || world.fg_changed || world.music_app.is_some()) {
+                last_log = Instant::now();
+                let kinds: Vec<String> = world
+                    .ledges
+                    .iter()
+                    .map(|l| format!("{:?} y{:.0} x{:.0}-{:.0} bot{:.0} walls{:?}/{:?}", l.kind, l.y, l.x0, l.x1, l.bottom, l.wall_l, l.wall_r))
+                    .collect();
+                eprintln!(
+                    "[momo] spotify_opened={:?} ledges={} {:?} music={:.2} beats/s={} at={:?} video={} typing={:.1} caret={} sent={} msg={:?} fg_changed={} page={}\n        {}",
+                    world.music_app,
+                    world.ledges.len(),
+                    kinds,
+                    world.music,
+                    std::mem::take(&mut beats),
+                    world.music_at,
+                    world.video,
+                    world.typing,
+                    world.caret.is_some(),
+                    world.sent,
+                    world.message,
+                    world.fg_changed,
+                    world.page_changed,
+                    momo.status()
+                );
+            }
+
+            // Momo wants a folder to hide in: open one, set it down low next to him
+            if momo.take_open_request() && opening.is_none() && opened.is_none() {
+                let place = ["shell:My Pictures", "shell:Desktop", "shell:Downloads"][(now.elapsed().subsec_nanos() as usize + cur.0 as usize) % 3];
+                if std::process::Command::new("explorer.exe").arg(place).spawn().is_ok() {
+                    opening = Some((now, GetForegroundWindow()));
+                }
+            }
+            if let Some((t0, before)) = opening {
+                let fg = GetForegroundWindow();
+                if fg != before && fg != hwnd && class_of(fg) == "CabinetWClass" {
+                    opening = None;
+                    let _ = ShowWindow(fg, SW_RESTORE);
+                    let wa = work_area_at(momo.x, momo.y.max(0.0));
+                    let (fw, fh) = ((maxdim * 4.6) as i32, (maxdim * 1.9) as i32);
+                    let side = if momo.x > ((wa.left + wa.right) / 2) as f32 { -1 } else { 1 };
+                    let x = (momo.x as i32 + side * (maxdim as i32) - fw / 2).clamp(wa.left, wa.right - fw);
+                    let y = wa.bottom - fh - (maxdim * 0.3) as i32;
+                    let _ = SetWindowPos(fg, None, x, y, fw, fh, SWP_NOZORDER | SWP_NOACTIVATE);
+                    placing = Some((now, fg, RECT { left: x, top: y, right: x + fw, bottom: y + fh }));
+                    opened = Some((fg.0 as isize, title_of(fg)));
+                    momo.hide_in(fg.0 as isize);
+                } else if t0.elapsed() > Duration::from_secs(8) {
+                    opening = None;
+                }
+            }
+            if let Some((t0, h, r)) = placing {
+                let mut now_r = RECT::default();
+                let _ = GetWindowRect(h, &mut now_r);
+                if (now_r.left - r.left).abs() > 20 || (now_r.top - r.top).abs() > 20 {
+                    let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                if t0.elapsed() > Duration::from_millis(1500) {
+                    placing = None;
+                }
+            }
+            if let Some(id) = momo.take_left_hide() {
+                if let Some((oid, title)) = &opened {
+                    if *oid == id {
+                        // done with it: close it again, unless you started using it
+                        let h = HWND(id as *mut _);
+                        if IsWindow(Some(h)).as_bool() && title_of(h) == *title && (GetForegroundWindow() != h || user_idle() > 10.0) {
+                            let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+                        }
+                        opened = None;
+                    }
+                }
+            }
+            if let Some((oid, _)) = &opened {
+                if !IsWindow(Some(HWND(*oid as *mut _))).as_bool() {
+                    opened = None;
+                }
+            }
+
+            // draw
+            let look = momo.look(&anims, &world);
+            let mut origin = (momo.x - feet_in_canvas.0, momo.y - feet_in_canvas.1);
+            if pixel {
+                origin = (origin.0.round(), origin.1.round());
+            }
+            canvas.clear();
+            let sw = 46.0 * (height / 150.0) * (0.5 + 0.5 * look.shadow);
+            canvas.shadow(momo.x - origin.0, look.shadow_y - origin.1 - 2.0, sw, sw * 0.22, look.shadow * 0.9, if pixel { zoom } else { 0.0 });
+            let a = &anims[look.anim];
+            canvas.draw(
+                a.frame_at(look.t),
+                &draw::Place {
+                    pivot: look.pivot,
+                    // pixel art: whole canvas pixels, so each art pixel is an exact block
+                    at: if pixel {
+                        ((look.at.0 - origin.0).round(), (look.at.1 - origin.1).round())
+                    } else {
+                        (look.at.0 - origin.0, look.at.1 - origin.1)
+                    },
+                    sx: look.sx,
+                    sy: look.sy,
+                    rot: look.rot,
+                    nearest: pixel,
+                },
+            );
+            std::ptr::copy_nonoverlapping(canvas.px.as_ptr(), bits as *mut u32, cw * ch);
+            let pos = POINT { x: origin.0.round() as i32, y: origin.1.round() as i32 };
+            let size = SIZE { cx: cw as i32, cy: ch as i32 };
+            let src = POINT::default();
+            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+            let _ = UpdateLayeredWindow(hwnd, Some(screen), Some(&pos), Some(&size), Some(mem), Some(&src), COLORREF(0), Some(&blend), ULW_ALPHA);
+
+            // hiding in a folder: slip in just behind that window. Otherwise stay above
+            // everything, other always-on-top windows (the taskbar...) included.
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            match momo.behind() {
+                Some(id) if tucked_under != Some(id) || last_top.elapsed() > Duration::from_secs(1) => {
+                    last_top = Instant::now();
+                    if tucked_under.is_none() {
+                        let _ = SetWindowPos(hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
+                    }
+                    tucked_under = Some(id);
+                    let _ = SetWindowPos(hwnd, Some(HWND(id as *mut _)), 0, 0, 0, 0, flags);
+                }
+                None if tucked_under.is_some() || last_top.elapsed() > Duration::from_secs(2) => {
+                    tucked_under = None;
+                    last_top = Instant::now();
+                    let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+                }
+                _ => {}
+            }
+            if last_save.elapsed() > Duration::from_secs(60) {
+                last_save = Instant::now();
+                save_soul(&momo.soul);
+            }
+
+            let spent = now.elapsed();
+            if spent < frame {
+                std::thread::sleep(frame - spent);
+            }
+        }
+        save_soul(&momo.soul);
+        let _ = DestroyWindow(hwnd);
+    }
+}
+
+fn fail(msg: &str) -> ! {
+    unsafe {
+        let text: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
+        MessageBoxW(None, PCWSTR(text.as_ptr()), w!("Momo"), MB_ICONERROR);
+    }
+    std::process::exit(1)
+}

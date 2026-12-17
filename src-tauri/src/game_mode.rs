@@ -29,11 +29,8 @@ pub fn enter(app: &AppHandle) {
         return;
     }
     WAS_PAUSED.store(crate::scheduler::POLLING_PAUSED.swap(true, Ordering::SeqCst), Ordering::SeqCst);
-    let mascots = crate::shimeji::is_running();
-    HAD_MASCOTS.store(mascots, Ordering::SeqCst);
-    if mascots {
-        crate::shimeji::stop();
-    }
+    // Momo stays: he tucks himself away during games (the island tells him, momo_link).
+    HAD_MASCOTS.store(false, Ordering::SeqCst);
     if let Ok(mut h) = HELD.lock() {
         h.clear();
     }
@@ -53,7 +50,7 @@ pub fn leave(app: &AppHandle) -> Vec<String> {
         crate::scheduler::POLLING_PAUSED.store(false, Ordering::SeqCst);
     }
     if HAD_MASCOTS.swap(false, Ordering::SeqCst) && crate::native::desktop_active() {
-        crate::shimeji::start(app);
+        crate::pet::start(app);
     }
     HELD.lock().map(|mut h| std::mem::take(&mut *h)).unwrap_or_default()
 }

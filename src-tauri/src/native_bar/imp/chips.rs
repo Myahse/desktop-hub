@@ -488,6 +488,7 @@ impl Bar {
         SettingsView {
             theme: self.prefs.theme.clone(),
             start: self.prefs.start_color.clone(),
+            island: self.prefs.island.clone(),
             size: self.prefs.size.clone(),
             chips,
             always: !self.prefs.auto_hide,
@@ -530,6 +531,16 @@ impl Bar {
                     self.edit_prefs(|m| {
                         m.insert("theme".into(), Value::String((*id).into()));
                     });
+                }
+            }
+            Action::SetIsland(i) => {
+                if let Some((id, _, _)) = crate::native_bar::imp::popover::SETTINGS_ISLANDS.get(i) {
+                    self.edit_prefs(|m| {
+                        m.insert("island".into(), Value::String((*id).into()));
+                    });
+                    if let Some(isl) = self.island.as_mut() {
+                        isl.busy = true;
+                    }
                 }
             }
             Action::SetStart(i) => {

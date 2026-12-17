@@ -39,6 +39,22 @@ pub const STARTS: [(&str, &str, (u8, u8, u8)); 9] = [
     ("white", "White", (244, 244, 245)),
 ];
 
+/// The island's colour: (id, label, swatch). "cover" follows the album playing, "theme"
+/// the bar's theme, "glass" is clear frosted glass.
+pub const ISLANDS: [(&str, &str, (u8, u8, u8)); 11] = [
+    ("black", "Black", (0, 0, 0)),
+    ("cover", "Cover colours", (226, 110, 70)),
+    ("theme", "Match the bar", (120, 130, 150)),
+    ("glass", "Glass", (168, 182, 205)),
+    ("graphite", "Graphite", (44, 44, 50)),
+    ("cobalt", "Cobalt", (35, 60, 150)),
+    ("purple", "Purple", (69, 27, 113)),
+    ("teal", "Teal", (44, 109, 108)),
+    ("rose", "Rose", (211, 80, 119)),
+    ("orange", "Orange", (228, 103, 49)),
+    ("cerulean", "Cerulean", (19, 127, 168)),
+];
+
 pub const SIZES: [(&str, &str); 3] = [("small", "Small"), ("medium", "Medium"), ("large", "Large")];
 
 /// (json key, label)
@@ -65,6 +81,7 @@ pub const TOGGLES: [(&str, &str, &str); 3] = [
 pub struct SettingsView {
     pub theme: String,
     pub start: String,
+    pub island: String,
     pub size: String,
     pub chips: Vec<bool>,
     pub always: bool,
@@ -127,6 +144,48 @@ impl Popover {
             self.push_visible(rect(cx - 16.0, cy - 16.0, 32.0, 32.0), action, view);
         }
         y += 42.0;
+
+        // the island's colour (cover, bar, glass: a small mark on their swatch)
+        label(gfx, y, "ISLAND");
+        y += 22.0;
+        for (i, (id, _, col)) in ISLANDS.iter().enumerate() {
+            let (cx, cy) = (PAD + 14.0 + (i % 9) as f32 * 38.0, y + 14.0 + (i / 9) as f32 * 36.0);
+            let action = Action::SetIsland(i);
+            let on = s.island == *id;
+            unsafe {
+                let pill = rounded(rect(cx - 13.0, cy - 9.0, 26.0, 18.0), 9.0);
+                if *id == "cover" {
+                    // a little rainbow: it takes whatever the cover is
+                    if let Some(b) = gfx.gradient((cx - 13.0, 0.0), (cx + 13.0, 0.0), &[
+                        (0.0, rgba(236, 92, 80, 1.0)),
+                        (0.5, rgba(240, 190, 70, 1.0)),
+                        (1.0, rgba(90, 140, 255, 1.0)),
+                    ]) {
+                        dc.FillRoundedRectangle(&pill, &b);
+                    }
+                } else if let Some(b) = gfx.solid(rgba(col.0, col.1, col.2, if *id == "glass" { 0.45 } else { 1.0 })) {
+                    dc.FillRoundedRectangle(&pill, &b);
+                }
+                if *id == "glass" || *id == "black" {
+                    if let Some(b) = gfx.solid(rgba(255, 255, 255, 0.45)) {
+                        dc.DrawRoundedRectangle(&pill, &b, 1.0, None);
+                    }
+                }
+                if *id == "theme" {
+                    // "same as the bar": the bar's own colour inside
+                    if let Some(b) = gfx.solid(rgba(th.surface.0, th.surface.1, th.surface.2, 1.0)) {
+                        dc.FillRoundedRectangle(&rounded(rect(cx - 7.0, cy - 4.0, 14.0, 8.0), 4.0), &b);
+                    }
+                }
+                if on || self.is_hover(action) {
+                    if let Some(b) = gfx.solid(if on { rgba(th.accent.0, th.accent.1, th.accent.2, 1.0) } else { rgba(255, 255, 255, 0.5) }) {
+                        dc.DrawRoundedRectangle(&rounded(rect(cx - 16.0, cy - 12.0, 32.0, 24.0), 12.0), &b, 2.0, None);
+                    }
+                }
+            }
+            self.push_visible(rect(cx - 16.0, cy - 13.0, 32.0, 26.0), action, view);
+        }
+        y += 36.0 * ((ISLANDS.len() + 8) / 9) as f32 + 6.0;
 
         // size and visibility: segmented rows
         label(gfx, y, "SIZE");

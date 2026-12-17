@@ -352,7 +352,7 @@ pub fn activate_desktop_shell(app: &AppHandle) {
     crate::menubar::on_shell_activated(app);
     crate::native_bar::start(app);
     crate::native_desk::start(app);
-    crate::shimeji::start(app);
+    crate::pet::start(app);
 }
 
 /// Restore Windows taskbar and desktop icons without needing a full app context.
@@ -383,7 +383,7 @@ pub fn release_desktop_shell(app: &AppHandle) {
     }
     crate::native_bar::stop();
     crate::native_desk::stop();
-    crate::shimeji::stop();
+    crate::pet::stop();
     crate::menubar::on_shell_released(app);
     #[cfg(windows)]
     windows_impl::show_taskbar();

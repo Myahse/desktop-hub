@@ -1081,6 +1081,23 @@ impl Bar {
             isl.backdrop = cover.as_ref().and_then(|c| self.gfx.blurred(c, 440.0, 300.0, 18.0)).map(|b| (isl.cover_key, b));
         }
 
+        // Its colour (taskbar settings → Island): black, the cover's colours (easing from
+        // song to song), the bar's theme, clear glass, or a colour of your choice.
+        let pick = self.prefs.island.clone();
+        let glass = pick == "glass" || (pick == "theme" && self.th.glass);
+        if glass {
+            self.ensure_wall();
+        }
+        let body_rgb: (u8, u8, u8) = match pick.as_str() {
+            "cover" if self.media.is_some() => ((ac.0 * 150.0) as u8, (ac.1 * 150.0) as u8, (ac.2 * 150.0) as u8),
+            "theme" => (self.th.surface.0, self.th.surface.1, self.th.surface.2),
+            id => super::popover::SETTINGS_ISLANDS
+                .iter()
+                .find(|(k, _, _)| *k == id && !matches!(*k, "cover" | "theme" | "glass"))
+                .map(|(_, _, c)| *c)
+                .unwrap_or((0, 0, 0)),
+        };
+        let wall_brush = if glass { self.island_wall_brush(dc, isl.hwnd) } else { None };
         let g = &self.gfx;
         let dark = |a: f32| rgba(14, 14, 19, a);
         unsafe {
@@ -1110,7 +1127,7 @@ impl Bar {
             }
             // The notch: matte black, square top flush with the screen, round bottom
             // corners, and concave ears curving out into the top edge.
-            if let Some(b) = g.solid(rgba(0, 0, 0, 1.0)) {
+            if let Some(b) = g.solid(rgba(body_rgb.0, body_rgb.1, body_rgb.2, 1.0)) {
                 if let Ok(path) = g.factory.CreatePathGeometry() {
                     if let Ok(sink) = path.Open() {
                         use windows::Win32::Graphics::Direct2D::Common::{D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D_SIZE_F};
@@ -1138,7 +1155,19 @@ impl Bar {
                         arc(&sink, (l - e, y0), e, false);
                         sink.EndFigure(D2D1_FIGURE_END_CLOSED);
                         if sink.Close().is_ok() {
-                            dc.FillGeometry(&path, &b, None);
+                            match &wall_brush {
+                                // clear glass: the wallpaper behind, frosted, a light veil, a bright rim
+                                Some(wb) => {
+                                    dc.FillGeometry(&path, wb, None);
+                                    if let Some(v) = g.solid(rgba(16, 18, 24, 0.3)) {
+                                        dc.FillGeometry(&path, &v, None);
+                                    }
+                                    if let Some(rim) = g.solid(rgba(255, 255, 255, 0.38)) {
+                                        dc.DrawGeometry(&path, &rim, 1.0, None);
+                                    }
+                                }
+                                None => dc.FillGeometry(&path, &b, None),
+                            }
                         }
                     }
                 }
@@ -2222,3 +2251,34 @@ impl Island {
     }
 }
 
+
+impl Bar {
+    /// The frosted wallpaper lined up with the screen behind the island's window.
+    fn island_wall_brush(&self, dc: &ID2D1DeviceContext, hwnd: HWND) -> Option<windows::Win32::Graphics::Direct2D::ID2D1BitmapBrush1> {
+        use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_BRUSH_PROPERTIES1, D2D1_EXTEND_MODE_CLAMP, D2D1_INTERPOLATION_MODE_LINEAR};
+        let bmp = self.wall.as_ref().and_then(|(_, b)| b.as_ref())?;
+        unsafe {
+            let mut win = RECT::default();
+            GetWindowRect(hwnd, &mut win).ok()?;
+            let size = bmp.GetPixelSize();
+            let (mw, mh) = ((self.mon.right - self.mon.left) as f32, (self.mon.bottom - self.mon.top) as f32);
+            if size.width == 0 || mw <= 0.0 {
+                return None;
+            }
+            let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+            };
+            let brush = dc.CreateBitmapBrush(bmp, Some(&props), None).ok()?;
+            let s = self.scale.max(0.5);
+            let kx = mw / size.width as f32 / s;
+            let ky = mh / size.height as f32 / s;
+            let ox = (win.left - self.mon.left) as f32 / s;
+            let oy = (win.top - self.mon.top) as f32 / s;
+            brush.SetTransform(&(windows_numerics::Matrix3x2 { M11: kx, M12: 0.0, M21: 0.0, M22: ky, M31: 0.0, M32: 0.0 }
+                * windows_numerics::Matrix3x2::translation(-ox, -oy)));
+            Some(brush)
+        }
+    }
+}

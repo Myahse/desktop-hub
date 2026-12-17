@@ -1,7 +1,7 @@
 # Desktop Hub
 
 A macOS-style desktop for Windows, written in Rust. A taskbar with live chips, a notch
-"island" at the top of the screen, desktop widgets and little desktop mascots: all drawn
+"island" at the top of the screen, desktop widgets and Momo, a little red panda: all drawn
 natively with Direct2D and DirectComposition (no web views), so it stays light.
 
 ![The taskbar, the island and the desktop](docs/screenshots/desktop.png)
@@ -14,19 +14,22 @@ shrinking into their icon.
 
 - **Taskbar**: your apps, a Start menu with folders and search, a music chip, and live chips
   (CPU, weather, world clocks, Spotify, WhatsApp, Telegram, Snapchat, Messenger, Instagram,
-  Claude usage and more than 100 others). Themes include a frosted **Glass** theme.
+  Claude usage and more than 100 others). Twelve themes, including a clear **Glass** theme:
+  the bar, the island and the menus turn see-through and show your wallpaper, frosted.
 - **Music that moves**: while something plays, the bar ripples with the song and glows in
   the cover's colours. Pull the music chip off the bar to get a floating player.
 - **The island**: a notch at the top showing what's playing (with live lyrics), messages,
-  downloads and devices you plug in.
+  downloads and devices you plug in. Its colour is yours to pick: black, the colours of the
+  album that's playing (changing with each song), the same as the bar, clear glass, or one of
+  several colours (taskbar settings → **Island**).
 - **Desktop widgets**: more than 200, from clocks and calendars to system stats, notes and
   app widgets. Right-click a widget to edit: move, resize, remove, and turn its glass
   background on or off (**BG**), one widget at a time.
 - **Windows that grow out of the taskbar**: minimizing shrinks a window into its icon;
   restoring grows it back out.
 - **Drag an app off the taskbar** to put it on the desktop.
-- **Shijima**: desktop mascots (Momo the red panda comes with it), compatible with
-  Shimeji-ee and Shijima-Qt mascots. See [Shijima](#shijima-desktop-mascots) below.
+- **Momo**: a pixel-art red panda who lives on your desktop and reacts to what you do. See
+  [Momo](#momo-the-desktop-pet) below.
 
 | | |
 |---|---|
@@ -58,36 +61,33 @@ If PowerShell refuses to run scripts, run it once like this instead:
 powershell -ExecutionPolicy Bypass -File .\scripts\startup.ps1
 ```
 
-## Shijima (desktop mascots)
+## Momo, the desktop pet
 
-Momo, a small red panda, walks along your windows and the taskbar, sits, climbs and naps.
+Momo is a small red panda who lives on your desktop: he walks along the taskbar and your
+windows, naps when you're away, dances to your music, runs over when a message comes in,
+hides in folder windows, and lets you pick him up and throw him. He's his own little app
+(`momo-pet/`, installed next to Desktop Hub), and Desktop Hub tells him what's going on.
 
-**Turn it on**
+**Let him out**
 
 1. Be in desktop mode.
 2. Click the taskbar's Start button and choose **Add widgets** (or right-click any widget,
    then **＋ Add widgets**).
 3. Open the **Fun** category and add the **Shijima** widget.
-4. Click **Let them out** on the widget. Click **Put away** to send them back.
+4. Click **Let them out** on the widget. Click **Put away** to send him back.
 
-**Add other mascots**
+Once out, he comes back by himself whenever desktop mode starts. Right-click him for his
+menu (wave, jump, dance, hide and seek, nap, guitar, about him…). While you play a game he
+tucks himself away.
 
-Any Shimeji-ee or Shijima-Qt mascot works:
-
-1. Open `%APPDATA%\com.widgetdesktop.app\shimeji` (paste it in File Explorer's address bar).
-2. Copy the mascot's folder there. It must contain its pictures (`shime1.png`, `shime2.png`, …,
-   in the folder or in an `img` subfolder) and a `conf` folder with `actions.xml` and
-   `behaviors.xml`.
-3. Click **Put away**, then **Let them out** on the Shijima widget: every mascot in the folder
-   comes out.
-
-Want to draw your own? `assets/shimeji/template` has a guide and a frame-by-frame template.
+More about how he's made and what he notices: [`momo-pet/README.md`](momo-pet/README.md).
 
 ## Build from source
 
 You need Node.js 18+, Rust (stable) and the Visual Studio C++ Build Tools.
 
 ```powershell
+cd momo-pet; cargo build --release; cd ..    # Momo, bundled into the installer
 npm install
 npm run tauri build -- --bundles nsis
 ```
@@ -100,7 +100,8 @@ The installer ends up in `src-tauri/target/release/bundle/nsis/`. For developmen
 - `src-tauri/src/native_bar`: the taskbar, its popovers, the island, the music glow and wave
 - `src-tauri/src/native_desk`: desktop widgets and the widget gallery
 - `src-tauri/src/native_hub`: the Hub window
-- `src-tauri/src/shimeji`: the mascot engine
+- `momo-pet`: Momo, the desktop pet (his own Rust app); `src-tauri/src/pet.rs` and
+  `src-tauri/src/momo_link.rs` start him and talk to him
 - `archive/web-ui`: the old React interface (no longer used)
 
 Everything is stored on your PC (`%APPDATA%\com.widgetdesktop.app`).

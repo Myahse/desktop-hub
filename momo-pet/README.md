@@ -1,0 +1,133 @@
+# Momo pet
+
+Momo, the red panda, living on the Windows desktop. A small native Rust app (no web page
+inside): one see-through, always-on-top window that walks around with him.
+
+- **Your Momo**: the red panda from your own pixel art (`art/reference/momo_ref.gif` and
+  `momo_sheet.webp`), rebuilt on a clean pixel grid (80 × 72 frames, one colour per pixel), shown
+  at a whole-number zoom (×2) so every pixel stays sharp.
+- **Lives on the desktop**: walks along the taskbar, idles and breathes, blinks, waves when your
+  pointer comes close, chases it when it zooms by low, loves being petted (pointer resting on
+  him), hops, dances, naps when you are away (click to wake him).
+- **Has a personality**: curious, playful, shy, lazy and cuddly, rolled once and then kept in
+  `%APPDATA%\MomoPet\soul.json`, plus moods (energy, boredom, how much he loves you) and
+  memories (pets, songs, hides, climbs). Right-click > *About Momo...* shows them.
+- **Grab him**: left-drag to carry him, let go to throw him (he tumbles, bonks the screen edges,
+  goes dizzy after a big fall). Right-click: Wave / Jump / Dance / Hide and seek / Nap / About / Quit.
+
+### What he notices (`src/senses.rs`)
+
+Only *looks*: never touches other apps, never reads what you type (only that keys go down).
+
+| What happens | What Momo does |
+|---|---|
+| Windows that are not maximized | every visible window top is a place to go: he jumps up to low ones, climbs up the side of high ones, plans a way through several windows, hops down, rides along when you drag one, falls with a fright when it closes |
+| A folder window (File Explorer) | his hiding place: goes *inside* (behind it), creeps around in there, peeks out from different spots; the shy ones duck when the pointer comes close; comes out over the top or drops out from under the window; click him to find him |
+| No folder around, he is bored, you are taking a short break | now and then (at most every 15 min) **opens a folder himself** (Pictures, Desktop or Downloads), sets it down low next to him, hides in it, and closes it again when he leaves (unless you used it). Right-click > *Momo may open folders* turns this off |
+| You open Spotify (or another music app) | gets excited: surprised, happy, a little dance; runs over to dance on its window when it is not maximized |
+| Music playing | hears it, bops on the beats, dances (on top of the music app's window when it is visible) |
+| A video (YouTube, Netflix, Twitch, VLC...) | goes to sit on top of it and watches |
+| You type | comes to sit on the line you are typing (apps that show their text cursor, like Notepad), else on the window or under the pointer; cheers when you press Enter |
+| A new message (unread count going up in WhatsApp, Telegram, Discord, Gmail tabs... even minimized) or a Windows notification | gets a surprise and rushes over to it |
+| You switch app / the page changes | comes to sniff the new window / looks around |
+| You go away, night | gets sleepy, naps; wakes up when you come back |
+
+Debug: set `MOMO_DEBUG=1` and run the debug exe to print what he senses and what he is doing,
+once a second, to the console.
+
+## Run
+
+```powershell
+.\run.cmd            # build (debug) and start
+.\run.cmd release    # small optimized exe: target\release\momo-pet.exe (and start it)
+.\run.cmd build-release   # only build it
+```
+
+`run.cmd` loads the Visual Studio C++ build tools first (cargo does not find them on its own on
+this PC). Only one Momo runs at a time.
+
+## How he is made
+
+| What | File |
+|---|---|
+| Your reference art | `art/reference/` |
+| Rebuild a reference frame on a clean pixel grid (shared palette, one colour per pixel) | `art/pixel/trace.py` |
+| Cut the sprite sheet into single sprites (background removed) | `art/pixel/sheet_cut.py` |
+| Build every animation + `anim.json` (and the names the behaviour uses) | `art/pixel/build_anims.py` |
+| Frames per animation | `art/anims/<name>/` |
+| The app: window, mouse, drawing | `src/main.rs`, `src/draw.rs` |
+| What he notices on the computer | `src/senses.rs` |
+| His brain: personality, moods, goals, route through windows, physics | `src/pet.rs` |
+
+Rebuild the frames (Python 3 with Pillow and NumPy):
+
+```powershell
+python art\pixel\build_anims.py     # also writes art/pixel/anims_preview.png
+```
+
+Animations: idle, blink, happy, walk, run, crouch / air / land (jump), sit, lie_down, sleep,
+wave, play (paw), hurt. Extras drawn on top of your frames (never redrawing him, `art/pixel/extras.py`, eyes found
+automatically in each frame): *bop* / *bop_cool* (nodding his head to the music, with or without
+sunglasses), *guitar* / *guitar_cool* (strumming, nodding, notes coming out), *read* (round
+glasses: when you type or watch a video), *dance* (your happy frames + nodding + notes),
+*surprised* (head jerks up, a "!"), *love* (hearts, when petted), *dizzy* (stars going round),
+*think* (a "?"), *teeter* (a drop of sweat at a window edge), *listen* (headphones, nodding),
+*eat* (a bamboo snack), *coffee* (a steaming mug, keeping you company while you type).
+Right-click > *Play guitar* / *Glasses on* / *Headphones* / *Bamboo snack* / *Coffee break*.
+Transitions keep him coherent: *settle* (the landing frames: crouched
+sideways -> sitting facing you) after every walk, *rise* (the same, backwards) before every
+walk, *wake* (lying down, backwards), so he never snaps between side view and front view. Older experiments (code-drawn Momo) are in `art/pixel/momo.py`,
+`hand.py`, `momo2.py`, unused.
+
+## Talking to Momo (for widget_desktop)
+
+Momo listens on a **local WebSocket: `ws://127.0.0.1:47321`** (this computer only).
+Send one JSON object per text message; he answers `{"ok":true}` (or `{"ok":false,"error":...}`).
+
+| Message | What he does |
+|---|---|
+| `{"event":"ping"}` | answers `{"ok":true,"pet":"momo"}` (is he running?) |
+| `{"event":"wave"}` / `"hello"` / `"notify"` | waves |
+| `{"event":"jump"}` | jumps |
+| `{"event":"dance"}` | dances |
+| `{"event":"hide"}` | goes to hide in a folder window (if one is open) |
+| `{"event":"open_folder"}` | opens a folder and hides in it |
+| `{"event":"guitar"}` / `"glasses"` / `"music"` / `"eat"` / `"coffee"` | guitar / glasses / headphones / bamboo snack / coffee |
+| `{"event":"walk_to","x":1200}` | walks to that screen x (physical pixels) |
+| `{"event":"drop"}` | falls from above (fun for "look here") |
+| `{"event":"quit"}` | closes the pet |
+
+Sent by **widget_desktop** (`src-tauri/src/momo_link.rs`, hooked in `native_bar/imp/island.rs`):
+
+| widget_desktop sees | Message | Momo |
+|---|---|---|
+| a new notification (badge going up, feed note) | `notify` | surprise "!", waves |
+| a USB device plugged in | `usb` | "!", "?", sniffs |
+| a download finished | `download_done` | happy, hearts |
+| the track changed | `new_song` | sits down, headphones, nods |
+| a game started / ended | `game_start` / `game_over` | disappears completely while you play (never over your game) / comes back, wakes, waves |
+
+The link never blocks widget_desktop: a background thread sends, and if Momo is not running
+the events are dropped (it tries again every 5 s). No extra dependency (tiny WebSocket client).
+
+Quick test from PowerShell 7:
+
+```powershell
+$ws=[System.Net.WebSockets.ClientWebSocket]::new(); $ws.ConnectAsync([uri]"ws://127.0.0.1:47321",[Threading.CancellationToken]::None).Wait(); $b=[Text.Encoding]::UTF8.GetBytes('{"event":"wave"}'); $ws.SendAsync($b,'Text',$true,[Threading.CancellationToken]::None).Wait()
+```
+
+From widget_desktop (Rust, Tauri side), with the `tungstenite` crate:
+
+```rust
+// fire-and-forget: ignore errors when Momo is not running
+fn tell_momo(event: &str) {
+    if let Ok((mut ws, _)) = tungstenite::connect("ws://127.0.0.1:47321") {
+        let _ = ws.send(tungstenite::Message::text(format!(r#"{{"event":"{event}"}}"#)));
+        let _ = ws.close(None);
+    }
+}
+// e.g. tell_momo("notify") when a reminder fires, tell_momo("dance") when Spotify starts.
+```
+
+Or from the React side: `new WebSocket("ws://127.0.0.1:47321")` and `ws.send(JSON.stringify({event:"wave"}))`.
+For many events, keep one connection open instead of connecting each time.

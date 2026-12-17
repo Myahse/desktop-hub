@@ -1,0 +1,1864 @@
+//! Momo's brain and body. A baby red panda with a personality of his own (curious, playful,
+//! shy, lazy, cuddly: rolled once, then remembered between runs), moods (energy, boredom,
+//! affection) and goals (go somewhere, then do something there).
+//!
+//! What he notices (main.rs and senses.rs fill in the World every frame):
+//! - the pointer: watches it, sniffs it, chases and pounces on it when it zooms by low, loves
+//!   being "petted" (pointer resting on him), waves when it comes close;
+//! - windows: every window top he can see is somewhere to go. He jumps up to the low ones,
+//!   climbs up the side of the high ones, hops down, rides along when you drag a window, and
+//!   falls with a fright when it closes. Folders are his hiding places: he slips in behind
+//!   one and peeks out;
+//! - sound: bops to the beat, goes to dance on top of the music app, sits and watches videos;
+//! - typing: comes to sit on the line you are typing (or on the window), cheers on Enter;
+//! - messages: a new unread count or a notification makes him rush over to it;
+//! - switching apps / pages: comes to sniff the new window, looks around when the page changes;
+//! - you: naps when you're away, wakes when you're back, sleepier at night.
+//!
+//! Knows nothing about Windows.
+
+use crate::anim::{Anim, View};
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::f32::consts::FRAC_PI_2;
+
+/// What a place is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Spot {
+    #[default]
+    Floor,
+    Window,
+    Folder,
+    Browser,
+    Music,
+    Video,
+    Chat,
+    Editor,
+    Toast,
+    Caret,
+}
+
+/// Something he can stand on: the floor above the taskbar, a window top, the text line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ground {
+    pub y: f32,
+    pub x0: f32,
+    pub x1: f32,
+    /// 0 = the desktop floor, -1 = the line being typed, else the window's handle
+    pub id: isize,
+    pub kind: Spot,
+    /// the window's bottom edge (where climbing starts)
+    pub bottom: f32,
+    /// the window's sides, when he can climb them
+    pub wall_l: Option<f32>,
+    pub wall_r: Option<f32>,
+}
+
+impl Ground {
+    pub fn floor(y: f32, x0: f32, x1: f32) -> Ground {
+        Ground { y, x0, x1, id: 0, kind: Spot::Floor, bottom: y, wall_l: None, wall_r: None }
+    }
+    fn mid(&self) -> f32 {
+        (self.x0 + self.x1) * 0.5
+    }
+    fn has(&self, x: f32) -> bool {
+        x >= self.x0 && x <= self.x1
+    }
+    fn same(&self, o: &Ground) -> bool {
+        self.id == o.id && (self.y - o.y).abs() < 2.0 && self.x0 < o.x1 && o.x0 < self.x1
+    }
+}
+
+pub struct World {
+    pub floor: Ground,
+    /// every window top he could stand on
+    pub ledges: Vec<Ground>,
+    /// the line being typed, when the app shows its text cursor
+    pub caret: Option<Ground>,
+    pub cursor: (f32, f32),
+    /// seconds since the user last touched the mouse or keyboard
+    pub user_idle: f32,
+    pub night: bool,
+    /// music has been playing for a bit: 0..1
+    pub music: f32,
+    pub beat: bool,
+    pub music_at: Option<isize>,
+    pub video: bool,
+    /// keys per second
+    pub typing: f32,
+    pub typing_in: Option<isize>,
+    pub sent: bool,
+    pub message: Option<isize>,
+    pub fg: Option<isize>,
+    pub fg_changed: bool,
+    pub page_changed: bool,
+    /// a music app (Spotify...) just opened
+    pub music_app: Option<isize>,
+}
+
+impl World {
+    /// the place with this id, the piece of it nearest to x
+    pub fn ground(&self, id: isize, x: f32) -> Option<Ground> {
+        match id {
+            0 => Some(self.floor),
+            -1 => self.caret,
+            _ => {
+                let d = |g: &&Ground| if g.has(x) { 0.0 } else { (g.x0 - x).abs().min((g.x1 - x).abs()) };
+                self.ledges.iter().filter(|g| g.id == id).min_by(|a, b| d(a).total_cmp(&d(b))).copied()
+            }
+        }
+    }
+    fn all(&self) -> impl Iterator<Item = &Ground> {
+        self.ledges.iter().chain(self.caret.iter()).chain(std::iter::once(&self.floor))
+    }
+}
+
+/// Who he is. Rolled once, then saved and loaded by main.rs.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Soul {
+    pub curious: f32,
+    pub playful: f32,
+    pub shy: f32,
+    pub lazy: f32,
+    pub cuddly: f32,
+    /// grows with petting and play, 0..1
+    pub affection: f32,
+    pub pets: u32,
+    pub songs: u32,
+    pub hides: u32,
+    pub messages: u32,
+    pub climbs: u32,
+    /// may he open a folder by himself now and then (to hide in it)?
+    pub opens_folders: bool,
+}
+
+impl Default for Soul {
+    fn default() -> Self {
+        Soul::roll(0x9E37_79B9_7F4A_7C15)
+    }
+}
+
+impl Soul {
+    pub fn roll(seed: u64) -> Soul {
+        let mut r = seed | 1;
+        let mut f = move || {
+            r ^= r << 13;
+            r ^= r >> 7;
+            r ^= r << 17;
+            0.15 + 0.8 * ((r >> 40) as f32 / (1u64 << 24) as f32)
+        };
+        Soul {
+            curious: f(),
+            playful: f(),
+            shy: f(),
+            lazy: f(),
+            cuddly: f(),
+            affection: 0.3,
+            pets: 0,
+            songs: 0,
+            hides: 0,
+            messages: 0,
+            climbs: 0,
+            opens_folders: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mode {
+    /// playing the queue of little actions
+    Seq,
+    Walk { target: f32, run: bool, chase: bool },
+    /// crouching before a hop: takes off with this speed when the crouch ends
+    Crouch { vx: f32, vy: f32, leap: bool },
+    Held,
+    Fall,
+    /// going up a window's side; side = +1 when the wall is on his right
+    Climb { id: isize, side: f32, latched: bool },
+    /// tucked in behind a window (a folder), peeking out now and then
+    Hide { id: isize, until: f32 },
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum FallKind {
+    Air,
+    Scared,
+    Tumble,
+    Leap,
+}
+
+/// why he is going somewhere: what he does when he gets there
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Why {
+    Explore,
+    Hide,
+    Dance,
+    Watch,
+    Read,
+    Message,
+    Visit,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Goal {
+    id: isize,
+    x: f32,
+    why: Why,
+    tries: u8,
+    since: f32,
+}
+
+/// One action in his queue: an animation, for a while (looping ones) or once.
+/// Special names: "watch" = look at the pointer, "hop_off" = hop down from a window edge,
+/// "jump_to" / "climb" = the next leg of the way to his goal, "hide_in" = slip behind the window.
+#[derive(Clone, Debug)]
+struct Step {
+    anim: &'static str,
+    secs: Option<f32>,
+}
+
+fn once(anim: &'static str) -> Step {
+    Step { anim, secs: None }
+}
+fn for_(anim: &'static str, secs: f32) -> Step {
+    Step { anim, secs: Some(secs) }
+}
+
+/// A damped spring towards a target (only for the smooth, non-pixel style).
+#[derive(Default, Clone, Copy)]
+struct Spring {
+    v: f32,
+    vel: f32,
+}
+
+impl Spring {
+    fn step(&mut self, target: f32, k: f32, damp: f32, dt: f32) {
+        let a = -k * (self.v - target) - damp * self.vel;
+        self.vel += a * dt;
+        self.v += self.vel * dt;
+    }
+}
+
+/// What to draw this frame.
+pub struct Look {
+    pub anim: usize,
+    pub t: f32,
+    pub sx: f32,
+    pub sy: f32,
+    pub rot: f32,
+    pub pivot: (f32, f32),
+    pub at: (f32, f32),
+    pub shadow: f32,
+    pub shadow_y: f32,
+}
+
+pub struct Pet {
+    pub x: f32,
+    pub y: f32,
+    pub soul: Soul,
+    vx: f32,
+    vy: f32,
+    /// -1 facing left, +1 facing right
+    facing: f32,
+    mode: Mode,
+    fall: FallKind,
+    anim: usize,
+    t: f32,
+    step_left: Option<f32>,
+    queue: VecDeque<Step>,
+    on: Option<Ground>,
+    swing: Spring,
+    squash: Spring,
+    clock: f32,
+    rng: u64,
+    /// size unit for distances and speeds: 1.0 = a 150 px tall frame
+    k: f32,
+    /// how tall he stands, screen pixels
+    body: f32,
+    /// screen pixels per art pixel
+    unit: f32,
+    grab: (f32, f32),
+    grab_at: (f32, f32),
+    drag_hist: Vec<(f32, f32, f32)>,
+    names: Vec<String>,
+    views: Vec<View>,
+    pixel: bool,
+    /// a walk that starts once he has got up ("rise")
+    pending_walk: Option<(f32, bool, bool)>,
+    // where he is going
+    goal: Option<Goal>,
+    jump: Option<(f32, f32)>,
+    climb: Option<(isize, f32)>,
+    /// a ground he jumps through (down off it) without landing on it
+    pass_through: Option<isize>,
+    // hiding
+    sink: f32,
+    sink_to: f32,
+    next_peek: f32,
+    /// where he creeps to, inside (behind) the folder
+    inside_x: f32,
+    // mood and memory
+    asleep: bool,
+    energy: f32,
+    boredom: f32,
+    bob: f32,
+    music_on: bool,
+    reading: bool,
+    want: Option<&'static str>,
+    /// he wants a folder window opened (main.rs does it)
+    open_req: bool,
+    last_open: f32,
+    /// a folder that was just opened for him: go and hide in it (id, since)
+    pending_hide: Option<(isize, f32)>,
+    /// he just came out of hiding behind this window
+    left_hide: Option<isize>,
+    last_wave: f32,
+    last_happy: f32,
+    last_chase: f32,
+    last_msg: f32,
+    last_sent: f32,
+    last_read: f32,
+    last_explore: f32,
+    last_spotify: f32,
+    last_page: f32,
+    typing_secs: f32,
+    hover: f32,
+    cursor_prev: (f32, f32),
+    cursor_speed: f32,
+    fall_top: f32,
+    bonked: bool,
+    user_was_away: bool,
+}
+
+impl Pet {
+    pub fn new(anims: &[Anim], height: f32, unit: f32, x: f32, y: f32, soul: Soul) -> Pet {
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7);
+        let mut p = Pet {
+            x,
+            y,
+            soul,
+            vx: 0.0,
+            vy: 0.0,
+            facing: -1.0,
+            mode: Mode::Fall,
+            fall: FallKind::Air,
+            anim: 0,
+            t: 0.0,
+            step_left: None,
+            queue: VecDeque::new(),
+            on: None,
+            swing: Spring::default(),
+            squash: Spring::default(),
+            clock: 0.0,
+            rng: seed | 1,
+            k: height / 150.0,
+            body: height,
+            unit,
+            grab: (0.0, 0.0),
+            grab_at: (0.0, 0.0),
+            drag_hist: Vec::new(),
+            names: anims.iter().map(|a| a.name.clone()).collect(),
+            views: anims.iter().map(|a| a.view).collect(),
+            pending_walk: None,
+            pixel: anims.iter().any(|a| a.pixel),
+            goal: None,
+            jump: None,
+            climb: None,
+            pass_through: None,
+            sink: 0.0,
+            sink_to: 0.0,
+            next_peek: 0.0,
+            inside_x: x,
+            asleep: false,
+            energy: 0.9,
+            boredom: 0.0,
+            bob: 0.0,
+            music_on: false,
+            reading: false,
+            want: None,
+            open_req: false,
+            last_open: -10_000.0,
+            pending_hide: None,
+            left_hide: None,
+            last_wave: -100.0,
+            last_happy: -100.0,
+            last_chase: -100.0,
+            last_msg: -100.0,
+            last_sent: -100.0,
+            last_read: -100.0,
+            last_explore: -100.0,
+            last_spotify: -100.0,
+            last_page: -100.0,
+            typing_secs: 0.0,
+            hover: 0.0,
+            cursor_prev: (x, y),
+            cursor_speed: 0.0,
+            fall_top: y,
+            bonked: false,
+            user_was_away: false,
+        };
+        p.set_anim("air");
+        p
+    }
+
+    fn find(&self, name: &str) -> Option<usize> {
+        self.names.iter().position(|n| n == name)
+    }
+
+    fn rand(&mut self) -> f32 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        (self.rng >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    fn chance(&mut self, p: f32) -> bool {
+        self.rand() < p
+    }
+
+    fn pick<T: Copy>(&mut self, v: &[T]) -> Option<T> {
+        if v.is_empty() {
+            return None;
+        }
+        let i = ((self.rand() * v.len() as f32) as usize).min(v.len() - 1);
+        Some(v[i])
+    }
+
+    fn set_anim(&mut self, name: &str) {
+        if let Some(i) = self.find(name).or(self.find("idle")) {
+            if i != self.anim {
+                self.t = 0.0;
+            }
+            self.anim = i;
+        }
+    }
+
+    fn anim_name(&self) -> &str {
+        &self.names[self.anim]
+    }
+
+    fn on_ground(&self) -> bool {
+        self.on.is_some() && !matches!(self.mode, Mode::Held | Mode::Fall | Mode::Climb { .. })
+    }
+
+    fn hiding(&self) -> bool {
+        matches!(self.mode, Mode::Hide { .. })
+    }
+
+    /// free to react to things: standing around, not busy with something important
+    fn free(&self) -> bool {
+        self.on_ground() && matches!(self.mode, Mode::Seq | Mode::Walk { chase: false, .. }) && !self.asleep
+    }
+
+    /// replace whatever he is doing with these steps
+    fn plan(&mut self, steps: Vec<Step>) {
+        self.mode = Mode::Seq;
+        self.queue = steps.into();
+        self.next_step();
+    }
+
+    fn next_step(&mut self) {
+        let Some(s) = self.queue.pop_front() else {
+            self.step_left = Some(0.0);
+            return;
+        };
+        match s.anim {
+            "hop_off" => {
+                let d = self.facing;
+                self.pass_through = self.on.map(|g| g.id).filter(|&id| id == -1);
+                self.hop(d * 240.0 * self.k, -650.0 * self.k, false);
+                return;
+            }
+            "jump_to" => {
+                match self.jump.take() {
+                    Some((tx, ty)) => self.jump_to(tx, ty),
+                    None => self.next_step(),
+                }
+                return;
+            }
+            "climb" => {
+                match self.climb.take() {
+                    Some((id, side)) => {
+                        self.asleep = false;
+                        self.queue.clear();
+                        self.mode = Mode::Climb { id, side, latched: false };
+                        self.on = None;
+                        self.vy = 0.0;
+                        self.facing = side;
+                        self.set_anim("crouch");
+                        self.t = 0.0;
+                    }
+                    None => self.next_step(),
+                }
+                return;
+            }
+            "hide_in" => {
+                if let Some(g) = self.on.filter(|g| g.id > 0) {
+                    let secs = 12.0 + self.rand() * 25.0 + self.soul.shy * 15.0;
+                    self.mode = Mode::Hide { id: g.id, until: self.clock + secs };
+                    self.sink_to = self.body + 8.0 * self.unit;
+                    self.next_peek = self.clock + 2.0 + self.rand() * 3.0;
+                    self.inside_x = self.x;
+                    self.soul.hides += 1;
+                    self.set_anim("sit");
+                } else {
+                    self.next_step();
+                }
+                return;
+            }
+            "go" => {
+                match self.pending_walk.take() {
+                    Some((target, run, chase)) => {
+                        let rest = std::mem::take(&mut self.queue);
+                        self.start_walk(target, run, chase);
+                        self.queue = rest;
+                    }
+                    None => self.next_step(),
+                }
+                return;
+            }
+            _ => {}
+        }
+        // coming out of a walk into a front (sitting) pose: settle down first, never snap
+        let target_front = self.find(if s.anim == "watch" { "watch_l" } else { s.anim }).is_some_and(|i| self.views[i] == View::Front);
+        if target_front && self.on.is_some() && matches!(self.anim_name(), "walk" | "run" | "teeter") {
+            self.queue.push_front(s);
+            self.step_left = None;
+            self.set_anim("settle");
+            self.t = 0.0;
+            return;
+        }
+        self.asleep = s.anim == "sleep";
+        self.step_left = s.secs;
+        self.set_anim(if s.anim == "watch" { "watch_l" } else { s.anim });
+        self.t = 0.0;
+    }
+
+    /// walk there; from a sitting (front) pose he gets up first ("rise")
+    fn walk(&mut self, target: f32, run: bool, chase: bool) {
+        let sitting = self.views[self.anim] == View::Front && self.on.is_some() && !matches!(self.mode, Mode::Walk { .. });
+        if sitting && !self.asleep {
+            self.facing = if target < self.x { -1.0 } else { 1.0 };
+            self.pending_walk = Some((target, run, chase));
+            self.mode = Mode::Seq;
+            self.queue = vec![once("rise"), once("go")].into();
+            self.next_step();
+            return;
+        }
+        self.start_walk(target, run, chase);
+    }
+
+    fn start_walk(&mut self, target: f32, run: bool, chase: bool) {
+        self.asleep = false;
+        self.queue.clear();
+        self.facing = if target < self.x { -1.0 } else { 1.0 };
+        self.mode = Mode::Walk { target, run, chase };
+        self.set_anim(if run { "run" } else { "walk" });
+    }
+
+    fn hop(&mut self, vx: f32, vy: f32, leap: bool) {
+        self.asleep = false;
+        self.queue.clear();
+        self.mode = Mode::Crouch { vx, vy, leap };
+        self.set_anim(if leap { "pounce_ready" } else { "crouch" });
+    }
+
+    const G: f32 = 2600.0;
+
+    /// a jump that lands at (tx, ty)
+    fn jump_to(&mut self, tx: f32, ty: f32) {
+        let k = self.k;
+        let g = Self::G * k;
+        let dx = tx - self.x;
+        let up = (self.y - ty).max(0.0);
+        let apex = up + 45.0 * k + 0.12 * dx.abs().min(300.0 * k);
+        let vy = -(2.0 * g * apex).sqrt();
+        let t_up = -vy / g;
+        let down = apex - (self.y - ty); // from the top of the arc down to the target
+        let t = t_up + (2.0 * down.max(1.0) / g).sqrt();
+        let vx = (dx / t * 1.06).clamp(-1400.0 * k, 1400.0 * k);
+        if dx.abs() > 2.0 {
+            self.facing = dx.signum();
+        }
+        self.hop(vx, vy, false);
+    }
+
+    /// walk to x first (if needed), then do this step
+    fn go_then(&mut self, x: f32, step: &'static str) {
+        if (self.x - x).abs() > 12.0 * self.k {
+            self.walk(x, (self.x - x).abs() > 450.0 * self.k && self.energy > 0.4, false);
+            self.queue.extend([once(step)]);
+        } else {
+            self.plan(vec![once(step)]);
+        }
+    }
+
+    fn set_goal(&mut self, id: isize, x: f32, why: Why) {
+        self.goal = Some(Goal { id, x, why, tries: 0, since: self.clock });
+        self.reading = false;
+    }
+
+    // ------------------------------------------------------------ going places
+
+    /// the next leg of the way to his goal; false if there is none (or he gave up)
+    fn pursue(&mut self, w: &World) -> bool {
+        let Some(mut goal) = self.goal else { return false };
+        let Some(g) = self.on else { return false };
+        let k = self.k;
+        let Some(t) = w.ground(goal.id, goal.x) else {
+            self.goal = None;
+            return false;
+        };
+        if self.clock - goal.since > 50.0 || goal.tries > 8 {
+            self.goal = None;
+            return false;
+        }
+        let m = 18.0 * k;
+        let tx = if t.x1 - t.x0 > 2.0 * m { goal.x.clamp(t.x0 + m, t.x1 - m) } else { t.mid() };
+        if g.same(&t) {
+            if (self.x - tx).abs() > 30.0 * k {
+                goal.tries += 1;
+                self.goal = Some(goal);
+                self.walk(tx, (self.x - tx).abs() > 450.0 * k && self.energy > 0.4, false);
+                return true;
+            }
+            self.goal = None;
+            self.arrive(goal.why, w);
+            return true;
+        }
+        goal.tries += 1;
+        self.goal = Some(goal);
+        // the way there may go through other windows: take the first leg
+        let Some(hop) = self.route(&g, &t, w) else {
+            self.goal = None;
+            return false;
+        };
+        let hx = if hop.same(&t) {
+            tx
+        } else if hop.x1 - hop.x0 > 2.0 * m {
+            self.x.clamp(hop.x0 + m, hop.x1 - m)
+        } else {
+            hop.mid()
+        };
+        self.leg(g, hop, hx)
+    }
+
+    /// how he can get from a straight onto b, if he can: 1 = jump, 2 = climb, 3 = drop down
+    fn way(&self, a: &Ground, b: &Ground) -> Option<u8> {
+        let k = self.k;
+        let reach = 2.6 * self.body;
+        let up = a.y - b.y;
+        if up > 6.0 {
+            let apart = (b.x0 - a.x1).max(a.x0 - b.x1).max(0.0);
+            if up <= reach && apart <= 320.0 * k {
+                return Some(1);
+            }
+            let climbable = [(b.wall_l, 1.0), (b.wall_r, -1.0)]
+                .iter()
+                .any(|&(wall, side)| wall.is_some_and(|wx| a.has(wx - side * 3.0)) && a.y - b.bottom <= reach && b.bottom > b.y + 20.0);
+            return climbable.then_some(2);
+        }
+        (a.id != 0).then_some(3)
+    }
+
+    /// the first place to go on the way from g to t (t itself when he can go straight there)
+    fn route(&self, g: &Ground, t: &Ground, w: &World) -> Option<Ground> {
+        if self.way(g, t).is_some() {
+            return Some(*t);
+        }
+        let nodes: Vec<Ground> = w.all().copied().collect();
+        let start = nodes.iter().position(|n| n.same(g))?;
+        let goal = nodes.iter().position(|n| n.same(t))?;
+        // breadth first: fewest legs
+        let mut first: Vec<Option<usize>> = vec![None; nodes.len()];
+        let mut seen = vec![false; nodes.len()];
+        seen[start] = true;
+        let mut queue = VecDeque::from([start]);
+        while let Some(i) = queue.pop_front() {
+            for j in 0..nodes.len() {
+                if seen[j] || self.way(&nodes[i], &nodes[j]).is_none() {
+                    continue;
+                }
+                seen[j] = true;
+                first[j] = if i == start { Some(j) } else { first[i] };
+                if j == goal {
+                    return first[j].map(|f| nodes[f]);
+                }
+                queue.push_back(j);
+            }
+        }
+        None
+    }
+
+    /// one leg of the way: from g onto t, landing near tx
+    fn leg(&mut self, g: Ground, t: Ground, tx: f32) -> bool {
+        let k = self.k;
+        let m = 18.0 * k;
+        let up = g.y - t.y;
+        let reach = 2.6 * self.body;
+        let gm = |x: f32| if g.x1 - g.x0 > 2.0 * m { x.clamp(g.x0 + m, g.x1 - m) } else { g.mid() };
+        if up > 6.0 {
+            if up <= reach {
+                // aim at the goal, or at the nearest bit of that ledge if the goal is far along it
+                let tm = |x: f32| if t.x1 - t.x0 > 2.0 * m { x.clamp(t.x0 + m, t.x1 - m) } else { t.mid() };
+                let aim = if (gm(tx) - tx).abs() <= 320.0 * k { tx } else { tm(gm(tx)) };
+                let spot = gm(aim);
+                if (spot - aim).abs() <= 320.0 * k {
+                    self.jump = Some((aim, t.y));
+                    self.go_then(spot, "jump_to");
+                    return true;
+                }
+            }
+            // too high (or too far): climb up a side of that window
+            let mut best: Option<(f32, f32)> = None;
+            for (wall, side) in [(t.wall_l, 1.0), (t.wall_r, -1.0)] {
+                let Some(wx) = wall else { continue };
+                let foot = wx - side * 3.0;
+                let gap = g.y - t.bottom;
+                if g.has(foot) && gap <= reach && t.bottom > t.y + 20.0 && best.is_none_or(|b| (foot - self.x).abs() < (b.0 - self.x).abs()) {
+                    best = Some((foot, side));
+                }
+            }
+            if let Some((foot, side)) = best {
+                self.climb = Some((t.id, side));
+                self.go_then(foot, "climb");
+                return true;
+            }
+            self.goal = None;
+            return false;
+        }
+        // lower down (or level, elsewhere): go to the edge on that side and jump across / down
+        if g.id == 0 {
+            self.goal = None;
+            return false;
+        }
+        if g.x1 - g.x0 < 2.0 * m || g.has(tx) {
+            // it is underneath: jump off through this ledge
+            self.pass_through = Some(g.id);
+            self.jump = Some((tx, t.y));
+            self.plan(vec![once("jump_to")]);
+            return true;
+        }
+        let edge = if tx < g.x0 { g.x0 + m } else { g.x1 - m };
+        self.jump = Some((tx, t.y));
+        self.go_then(edge, "jump_to");
+        true
+    }
+
+    /// got there: do what he came for
+    fn arrive(&mut self, why: Why, w: &World) {
+        self.boredom = (self.boredom - 0.5).max(0.0);
+        let kind = self.on.map(|g| g.kind).unwrap_or_default();
+        match why {
+            Why::Hide if kind == Spot::Folder => self.plan(vec![once("sniff"), once("pounce_ready"), once("hide_in")]),
+            Why::Hide => self.plan(vec![once("look_around")]),
+            Why::Dance => {
+                self.plan(vec![once("happy"), once("dance"), once("play"), once("dance")]);
+            }
+            Why::Watch => {
+                let secs = 15.0 + self.rand() * 30.0;
+                self.plan(vec![once("sit_down"), for_("read", secs), once("stand_up")]);
+            }
+            Why::Read => {
+                self.reading = true;
+                self.last_read = self.clock;
+                self.plan(vec![once("sit_down"), for_("read", 3.0)]);
+            }
+            Why::Message => self.plan(vec![once("sniff"), once("wave"), once("happy")]),
+            Why::Visit => self.plan(vec![once("wave"), for_("watch", 2.5)]),
+            Why::Explore => {
+                let mut s = vec![once("sniff"), once("look_around")];
+                match kind {
+                    Spot::Browser | Spot::Editor | Spot::Chat => s.extend([once("sit_down"), for_("watch", 2.0), for_("sit", 3.0), once("stand_up")]),
+                    Spot::Folder if self.chance(0.3 + self.soul.shy * 0.4) => s.extend([once("pounce_ready"), once("hide_in")]),
+                    Spot::Toast => s.push(once("wave")),
+                    _ => {
+                        if self.chance(0.5) {
+                            let secs = 2.0 + self.rand() * 4.0;
+                            s.extend([once("sit_down"), for_("sit", secs), once("stand_up")]);
+                        }
+                    }
+                }
+                self.plan(s);
+            }
+        }
+        let _ = w;
+    }
+
+    // ------------------------------------------------------------ what next?
+
+    fn decide(&mut self, w: &World) {
+        let Some(g) = self.on else { return };
+        let k = self.k;
+        if self.pursue(w) {
+            return;
+        }
+        // on the typing line: stay while the typing goes on, else hop back down
+        if self.reading {
+            if w.typing > 0.3 || self.clock - self.last_read < 5.0 {
+                if w.typing > 0.3 {
+                    self.last_read = self.clock;
+                }
+                let r = self.rand();
+                let s = if r < 0.15 { for_("watch", 2.0) } else if r < 0.4 { for_("coffee", 3.0) } else { for_("read", 2.0) };
+                self.plan(vec![s]);
+                return;
+            }
+            self.reading = false;
+            if g.id == -1 {
+                self.plan(vec![once("stand_up"), once("hop_off")]);
+            } else {
+                self.plan(vec![once("stand_up"), once("look_around")]);
+            }
+            return;
+        }
+        if g.id == -1 {
+            self.plan(vec![once("hop_off")]);
+            return;
+        }
+        // music: keep dancing (or keep watching the video)
+        if self.music_on && self.energy > 0.12 {
+            if w.video {
+                if self.chance(0.8) {
+                    let secs = 4.0 + self.rand() * 6.0;
+                    let a = if self.chance(0.5) { "read" } else { "sit" };
+                    self.plan(vec![for_(a, secs)]);
+                    return;
+                }
+            } else {
+                // playing along: the guitar (with shades when he feels cool), nodding, dancing
+                let p = self.soul.playful;
+                let r = self.rand();
+                let secs = 6.0 + self.rand() * 8.0;
+                let step = if r < 0.25 + 0.25 * p {
+                    for_(if self.chance(0.4) { "guitar_cool" } else { "guitar" }, secs)
+                } else if r < 0.5 {
+                    for_("listen", secs * 0.8)
+                } else if r < 0.68 {
+                    for_(if self.chance(0.3) { "bop_cool" } else { "bop" }, secs * 0.7)
+                } else if r < 0.9 {
+                    once("dance")
+                } else {
+                    once("happy")
+                };
+                self.plan(vec![step]);
+                return;
+            }
+        }
+        // sleepy?
+        let lazy = self.soul.lazy;
+        let sleepy = (w.user_idle > 90.0 && !self.music_on)
+            || w.user_idle > 400.0
+            || self.energy < 0.12
+            || (w.night && self.energy < 0.35 + 0.2 * lazy && self.chance(0.3));
+        if sleepy {
+            let mut s = vec![once("sit_down"), once("yawn")];
+            if self.chance(0.5) {
+                s.push(for_("sit", 1.5));
+            }
+            s.extend([once("lie_down"), for_("sleep", 40.0 + self.rand() * 120.0), once("wake"), once("stand_up")]);
+            self.plan(s);
+            return;
+        }
+        // the pointer is close: watch it, or come and sniff it
+        let (cx, cy) = w.cursor;
+        let near = (cx - self.x).abs() < 380.0 * k && cy > self.y - 420.0 * k && cy < self.y + 60.0 * k;
+        if near && self.chance(0.3 + 0.25 * self.soul.cuddly) {
+            if (cx - self.x).abs() > 90.0 * k && self.chance(0.35) {
+                let t = cx + if cx > self.x { -40.0 * k } else { 40.0 * k };
+                self.walk(t.clamp(g.x0 + 20.0 * k, g.x1 - 20.0 * k), false, false);
+                self.queue.extend([once("sniff"), for_("watch", 2.0)]);
+            } else {
+                let secs = 2.0 + self.rand() * 3.0;
+                self.plan(vec![for_("watch", secs)]);
+            }
+            return;
+        }
+
+        // his own ideas, coloured by who he is and how bored he is
+        let s = self.soul.clone();
+        let bored = self.boredom;
+        let folders: Vec<Ground> = w.ledges.iter().filter(|l| l.kind == Spot::Folder && l.x1 - l.x0 > 80.0 * k).copied().collect();
+        let places: Vec<Ground> = w.ledges.iter().filter(|l| l.x1 - l.x0 > 90.0 * k && !l.same(&g)).copied().collect();
+        let p_hide = if folders.is_empty() { 0.0 } else { 0.03 + 0.07 * s.shy + 0.12 * bored };
+        let p_explore = if places.is_empty() { 0.0 } else { 0.06 + 0.12 * s.curious + 0.10 * bored };
+        let p_visit = 0.02 + 0.06 * s.cuddly + 0.05 * s.affection;
+        // bored, no folder to hide in, and you are taking a little break: he opens one himself
+        if folders.is_empty()
+            && s.opens_folders
+            && bored > 0.45
+            && w.user_idle > 15.0
+            && w.user_idle < 80.0
+            && w.typing < 0.2
+            && self.clock - self.last_open > 900.0
+            && self.chance(0.1 + 0.25 * s.curious + 0.15 * s.shy)
+        {
+            self.last_open = self.clock;
+            self.open_req = true;
+            self.plan(vec![once("look_around"), once("sniff"), for_("watch", 1.5)]);
+            return;
+        }
+        let r = self.rand();
+        if r < p_hide {
+            if let Some(f) = self.pick(&folders) {
+                let x = f.x0 + (f.x1 - f.x0) * (0.2 + 0.6 * self.rand());
+                self.set_goal(f.id, x, Why::Hide);
+                if self.pursue(w) {
+                    return;
+                }
+            }
+        } else if r < p_hide + p_explore {
+            if let Some(p) = self.pick(&places) {
+                let x = p.x0 + (p.x1 - p.x0) * self.rand();
+                self.set_goal(p.id, x, Why::Explore);
+                if self.pursue(w) {
+                    return;
+                }
+            }
+        } else if r < p_hide + p_explore + p_visit {
+            // go and stand under the pointer
+            let under = w.all().filter(|l| l.has(cx) && l.y >= cy - 20.0).min_by(|a, b| a.y.total_cmp(&b.y)).copied();
+            if let Some(u) = under.filter(|u| !u.same(&g) || (cx - self.x).abs() > 150.0 * k) {
+                self.set_goal(u.id, cx, Why::Visit);
+                if self.pursue(w) {
+                    return;
+                }
+            }
+        }
+
+        let r = self.rand();
+        let margin = 40.0 * k;
+        let sit_w = 0.14 + 0.12 * s.lazy;
+        let play_w = 0.06 + 0.10 * s.playful;
+        if r < 0.30 && g.x1 - g.x0 > 3.0 * margin {
+            let reach = 520.0 * k;
+            let mut target = self.x + (self.rand() * 2.0 - 1.0) * reach;
+            if g.id == 0 {
+                target = target.clamp(g.x0 + margin, g.x1 - margin);
+            } // on a window he may walk right up to the edge (and teeter there)
+            let run = self.energy > 0.55 && self.chance(0.1 + 0.2 * s.playful);
+            self.walk(target, run, false);
+            if self.chance(0.15 + 0.2 * s.curious) {
+                self.queue.extend([once("sniff")]);
+            }
+        } else if r < 0.44 {
+            let secs = 2.0 + self.rand() * 4.0;
+            if self.chance(0.15 + 0.2 * s.curious) {
+                self.plan(vec![for_("read", secs + 2.0)]); // glasses on, looking clever
+            } else {
+                self.plan(vec![for_("idle", secs)]);
+            }
+        } else if r < 0.52 {
+            let a = if self.chance(0.3 + 0.3 * s.curious) { "think" } else { "look_around" };
+            self.plan(vec![once(a)]);
+        } else if r < 0.56 + 0.06 * s.curious {
+            self.plan(vec![once("sniff"), for_("idle", 1.0)]);
+        } else if r < 0.62 + sit_w {
+            let mut st = vec![once("sit_down"), for_("sit", 2.0 + self.rand() * (4.0 + 6.0 * s.lazy))];
+            if self.chance(0.4) {
+                st.push(once("scratch"));
+            }
+            let r2 = self.rand();
+            if r2 < 0.25 + 0.15 * s.lazy {
+                st.push(once("eat")); // a bamboo snack
+            } else if r2 < 0.4 {
+                let secs = 3.0 + self.rand() * 4.0;
+                st.push(for_("coffee", secs));
+            }
+            if self.energy < 0.6 && self.chance(0.4) {
+                st.push(once("yawn"));
+            }
+            st.push(for_("sit", 1.0 + self.rand() * 3.0));
+            st.push(once("stand_up"));
+            self.plan(st);
+        } else if r < 0.62 + sit_w + play_w {
+            let dir = if self.chance(0.5) { -1.0 } else { 1.0 };
+            self.facing = dir;
+            if self.chance(0.5) {
+                self.plan(vec![once("play"), once("play")]);
+            } else {
+                self.hop(dir * 120.0 * k, -950.0 * k, false);
+            }
+        } else if r < 0.92 && self.energy > 0.4 && self.chance(s.playful) {
+            if self.chance(0.4) {
+                let secs = 4.0 + self.rand() * 5.0;
+                self.plan(vec![once("sit_down"), for_("guitar", secs), once("stand_up")]); // a little practice
+            } else {
+                self.plan(vec![once("dance")]);
+            }
+        } else if r < 0.96 {
+            self.plan(vec![once("wave")]);
+        } else {
+            self.plan(vec![once("sit_down"), once("yawn"), once("stand_up")]);
+        }
+    }
+
+    /// things happening around him that he reacts to right away
+    fn react(&mut self, w: &World, dt: f32) {
+        let k = self.k;
+
+        // asked from outside (menu / websocket) to do something that needs the world
+        if let Some(want) = self.want.take() {
+            if want == "hide" && self.on_ground() {
+                let folders: Vec<Ground> = w.ledges.iter().filter(|l| l.kind == Spot::Folder).copied().collect();
+                if let Some(f) = self.pick(&folders) {
+                    self.set_goal(f.id, f.mid(), Why::Hide);
+                    if !self.pursue(w) {
+                        self.plan(vec![once("look_around")]);
+                    }
+                } else {
+                    self.plan(vec![once("look_around"), once("sit_down"), for_("sit", 1.0), once("stand_up")]);
+                }
+            }
+        }
+
+        // the folder he opened has appeared: off to hide in it
+        if let Some((id, since)) = self.pending_hide {
+            if self.clock - since > 6.0 {
+                self.pending_hide = None;
+            } else if self.on_ground() && !self.hiding() {
+                if let Some(t) = w.ground(id, self.x) {
+                    self.pending_hide = None;
+                    self.set_goal(id, t.mid(), Why::Hide);
+                    self.plan(vec![once("happy")]);
+                    return;
+                }
+            }
+        }
+
+        // you opened Spotify: music is coming! He gets excited and goes over to it
+        if let Some(id) = w.music_app {
+            if self.on_ground() && !self.hiding() && self.clock - self.last_spotify > 8.0 {
+                self.last_spotify = self.clock;
+                self.boredom = 0.0;
+                let mut s = if self.asleep { vec![once("wake"), once("stand_up")] } else { vec![] };
+                s.extend([once("surprised"), once("happy")]);
+                match w.ground(id, self.x) {
+                    Some(t) if !self.on.is_some_and(|g| g.same(&t)) => {
+                        let x = t.x0 + (t.x1 - t.x0) * (0.3 + 0.4 * self.rand());
+                        self.set_goal(id, x, Why::Dance);
+                    }
+                    _ => s.extend([once("dance"), for_("listen", 4.0)]),
+                }
+                self.plan(s);
+                return;
+            }
+        }
+
+        // a new message somewhere: rush over (it even wakes him)
+        if let Some(id) = w.message {
+            if self.clock - self.last_msg > 6.0 && self.on_ground() && !self.hiding() {
+                self.last_msg = self.clock;
+                self.soul.messages += 1;
+                let mut s = if self.asleep { vec![once("wake")] } else { vec![] };
+                s.push(once("surprised"));
+                match w.ground(id, self.x) {
+                    Some(t) if !self.on.is_some_and(|g| g.same(&t)) => {
+                        self.set_goal(id, t.mid(), Why::Message);
+                        s.push(once("look_around"));
+                    }
+                    Some(_) => s.extend([once("sniff"), once("wave")]),
+                    None => s.extend([once("look_around"), once("wave")]),
+                }
+                self.plan(s);
+                return;
+            }
+        }
+
+        // Enter after typing: "sent!"
+        if w.sent && self.reading && self.on_ground() && self.clock - self.last_sent > 2.0 {
+            self.last_sent = self.clock;
+            self.plan(vec![once("happy")]);
+            return;
+        }
+
+        // music starts / stops
+        if w.music > 0.6 && !self.music_on {
+            self.music_on = true;
+            self.soul.songs += 1;
+            if self.free() {
+                let at = w.music_at.and_then(|id| w.ground(id, self.x));
+                if w.video {
+                    if let Some(t) = at.filter(|_| self.chance(0.6)) {
+                        self.set_goal(t.id, t.mid(), Why::Watch);
+                    }
+                    self.plan(vec![once("surprised"), once("look_around")]);
+                } else {
+                    if let Some(t) = at.filter(|_| self.chance(0.35 + 0.4 * self.soul.playful)) {
+                        let x = t.x0 + (t.x1 - t.x0) * self.rand();
+                        self.set_goal(t.id, x, Why::Dance);
+                    }
+                    let secs = 4.0 + self.rand() * 4.0;
+                    self.plan(vec![once("surprised"), once("happy"), for_("bop", secs)]);
+                }
+                return;
+            }
+        } else if w.music < 0.15 && self.music_on {
+            self.music_on = false;
+            if self.free() && matches!(self.anim_name(), "dance" | "happy" | "play" | "bop" | "bop_cool" | "guitar" | "guitar_cool") {
+                self.plan(vec![once("look_around"), for_("idle", 1.0)]); // where did it go?
+                return;
+            }
+        }
+
+        // lots of typing: come and sit by it
+        if w.typing > 1.5 {
+            self.typing_secs += dt;
+        } else {
+            self.typing_secs = (self.typing_secs - dt * 2.0).max(0.0);
+        }
+        if self.typing_secs > 4.0
+            && !self.reading
+            && self.goal.is_none()
+            && self.free()
+            && self.clock - self.last_read > 70.0 - 30.0 * self.soul.curious
+        {
+            self.last_read = self.clock;
+            if self.chance(0.35 + 0.3 * self.soul.curious + 0.2 * self.soul.cuddly) {
+                let target = match (w.caret, w.typing_in) {
+                    (Some(c), _) => Some((c.id, c.mid())),
+                    // no text cursor to see: the window he types in, else the floor under the pointer
+                    (None, id) => id.and_then(|id| w.ground(id, self.x)).map(|t| (t.id, t.mid())).or(Some((0, w.cursor.0))),
+                };
+                if let Some((id, x)) = target {
+                    self.set_goal(id, x, Why::Read);
+                    self.plan(vec![once("look_around")]);
+                    return;
+                }
+            }
+        }
+
+        // you switched app: the curious ones come and sniff it
+        if w.fg_changed && self.free() && self.goal.is_none() && self.clock - self.last_explore > 25.0 {
+            self.last_explore = self.clock;
+            if let Some(t) = w.fg.and_then(|id| w.ground(id, self.x)) {
+                if !self.on.is_some_and(|g| g.same(&t)) && self.chance(0.12 + 0.35 * self.soul.curious) {
+                    let x = t.x0 + (t.x1 - t.x0) * self.rand();
+                    self.set_goal(t.id, x, Why::Explore);
+                    self.plan(vec![once("look_around")]);
+                    return;
+                }
+            }
+        }
+
+        // the page changed in the window he is on (new web page, new folder...)
+        if w.page_changed && self.free() && self.clock - self.last_page > 6.0 {
+            self.last_page = self.clock;
+            if self.on.map(|g| g.id) == w.fg && w.fg.is_some() {
+                let r = self.rand();
+                let a = if r < 0.35 { "sniff" } else if r < 0.7 { "think" } else { "look_around" };
+                self.plan(vec![once(a)]);
+                return;
+            }
+        }
+        let _ = k;
+    }
+
+    // ------------------------------------------------------------ from outside
+
+    pub fn command(&mut self, ev: &str, x: Option<f32>) {
+        let grounded = self.on_ground();
+        let wake: Vec<Step> = if self.asleep { vec![once("wake"), once("stand_up")] } else { vec![] };
+        if self.hiding() {
+            if ev != "hide" {
+                self.come_out(); // found! he pops out instead
+            }
+            return;
+        }
+        match ev {
+            "wave" | "hello" if grounded => {
+                self.last_wave = self.clock;
+                let mut s = wake;
+                s.push(once("wave"));
+                self.plan(s);
+            }
+            "notify" if grounded => {
+                let mut s = wake;
+                s.extend([once("surprised"), once("wave")]);
+                self.plan(s);
+            }
+            "dance" if grounded => self.plan(vec![once("dance"), once("happy"), once("dance")]),
+            "happy" if grounded => self.plan(vec![once("happy")]),
+            "guitar" if grounded => {
+                let mut s = wake;
+                let g = if self.chance(0.5) { "guitar_cool" } else { "guitar" };
+                s.extend([once("sit_down"), for_(g, 10.0), once("happy")]);
+                self.plan(s);
+            }
+            "eat" if grounded => {
+                let mut s = wake;
+                s.extend([once("sit_down"), once("eat"), once("eat"), once("happy")]);
+                self.plan(s);
+            }
+            "coffee" if grounded => {
+                let mut s = wake;
+                s.extend([once("sit_down"), for_("coffee", 8.0), once("stand_up")]);
+                self.plan(s);
+            }
+            "music" if grounded => {
+                let mut s = wake;
+                s.extend([once("sit_down"), for_("listen", 8.0), once("dance")]);
+                self.plan(s);
+            }
+            // from widget_desktop
+            "usb" if grounded => {
+                let mut s = wake;
+                s.extend([once("surprised"), once("think"), once("sniff")]);
+                self.plan(s);
+            }
+            "download_done" if grounded => {
+                let mut s = wake;
+                s.extend([once("happy"), once("love")]);
+                self.plan(s);
+            }
+            "new_song" if grounded && !self.asleep => {
+                let secs = 3.0 + self.rand() * 3.0;
+                self.plan(vec![once("sit_down"), for_("listen", secs)]);
+            }
+            "game_over" if grounded => {
+                self.plan(vec![once("wake"), once("stand_up"), once("wave"), once("happy")]);
+            }
+            "glasses" if grounded => {
+                let mut s = wake;
+                s.extend([once("sit_down"), for_("read", 8.0), once("stand_up")]);
+                self.plan(s);
+            }
+            "jump" if grounded => self.hop(0.0, -1000.0 * self.k, false),
+            "hide" => self.want = Some("hide"),
+            "open_folder" if grounded && self.soul.opens_folders => {
+                self.last_open = self.clock;
+                self.open_req = true;
+            }
+            "sleep" if grounded => {
+                self.plan(vec![once("sit_down"), once("yawn"), once("lie_down"), for_("sleep", 120.0), once("wake"), once("stand_up")])
+            }
+            "walk_to" if grounded => {
+                if let Some(x) = x {
+                    self.walk(x, (x - self.x).abs() > 500.0 * self.k, false);
+                }
+            }
+            "drop" => {
+                self.y -= 700.0 * self.k;
+                self.start_fall(0.0, 0.0, FallKind::Scared);
+            }
+            _ => {}
+        }
+    }
+
+    fn come_out(&mut self) {
+        if let Mode::Hide { id, .. } = self.mode {
+            self.mode = Mode::Hide { id, until: self.clock };
+        }
+    }
+
+    /// a click without dragging: wakes him, finds him, tickles him, or he hops
+    pub fn poke(&mut self) {
+        if self.hiding() {
+            self.soul.affection = (self.soul.affection + 0.01).min(1.0);
+            self.come_out();
+            return;
+        }
+        if !self.on_ground() {
+            return;
+        }
+        if self.asleep {
+            self.plan(vec![once("surprised"), once("stand_up")]);
+        } else if self.chance(0.6) {
+            self.last_happy = self.clock;
+            if self.chance(self.soul.affection) {
+                self.soul.affection = (self.soul.affection + 0.01).min(1.0);
+                self.plan(vec![once("love")]);
+                return;
+            }
+            self.soul.affection = (self.soul.affection + 0.01).min(1.0);
+            self.plan(vec![once("happy")]);
+        } else {
+            self.hop(0.0, -950.0 * self.k, false);
+        }
+    }
+
+    pub fn pick_up(&mut self, anims: &[Anim], cursor: (f32, f32)) {
+        self.asleep = false;
+        self.queue.clear();
+        self.goal = None;
+        self.reading = false;
+        self.sink = 0.0;
+        self.mode = Mode::Held;
+        self.on = None;
+        self.set_anim("held");
+        self.grab = anims[self.anim].grab;
+        self.grab_at = cursor;
+        self.drag_hist.clear();
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.mode == Mode::Held
+    }
+
+    /// one line about what he is up to (for MOMO_DEBUG)
+    pub fn status(&self) -> String {
+        format!(
+            "{:?} anim={} on={:?} goal={:?} energy={:.2} bored={:.2} music_on={} reading={} sink={:.0}",
+            self.mode,
+            self.anim_name(),
+            self.on.map(|g| (g.id, g.kind)),
+            self.goal.map(|g| (g.id, g.why)),
+            self.energy,
+            self.boredom,
+            self.music_on,
+            self.reading,
+            self.sink
+        )
+    }
+
+    /// he would like a folder opened (taken once)
+    pub fn take_open_request(&mut self) -> bool {
+        std::mem::take(&mut self.open_req)
+    }
+
+    /// a folder window was opened for him: he goes to hide in it
+    pub fn hide_in(&mut self, id: isize) {
+        self.pending_hide = Some((id, self.clock));
+    }
+
+    /// the window he just stopped hiding behind (taken once)
+    pub fn take_left_hide(&mut self) -> Option<isize> {
+        self.left_hide.take()
+    }
+
+    /// the window he is tucked in behind, if any
+    pub fn behind(&self) -> Option<isize> {
+        match self.mode {
+            Mode::Hide { id, .. } if self.sink > 0.5 => Some(id),
+            _ => None,
+        }
+    }
+
+    pub fn drag(&mut self, anims: &[Anim], cursor: (f32, f32)) {
+        let h = &anims[self.anim];
+        self.grab_at = cursor;
+        self.x = cursor.0 + (h.anchor.0 - h.grab.0);
+        self.y = cursor.1 + (h.anchor.1 - h.grab.1);
+        self.drag_hist.push((self.clock, cursor.0, cursor.1));
+        let now = self.clock;
+        self.drag_hist.retain(|s| now - s.0 < 0.1);
+    }
+
+    pub fn release(&mut self) {
+        let (mut vx, mut vy) = (0.0, 0.0);
+        if let (Some(a), Some(b)) = (self.drag_hist.first(), self.drag_hist.last()) {
+            let dt = (b.0 - a.0).max(0.016);
+            vx = (b.1 - a.1) / dt;
+            vy = (b.2 - a.2) / dt;
+        }
+        let max = 3200.0 * self.k;
+        let (vx, vy) = (vx.clamp(-max, max), vy.clamp(-max, max));
+        let kind = if vx.hypot(vy) > 1100.0 * self.k { FallKind::Tumble } else { FallKind::Air };
+        if kind == FallKind::Tumble {
+            self.soul.affection = (self.soul.affection - 0.02).max(0.0);
+        }
+        self.start_fall(vx, vy, kind);
+    }
+
+    fn start_fall(&mut self, vx: f32, vy: f32, kind: FallKind) {
+        self.asleep = false;
+        self.queue.clear();
+        self.mode = Mode::Fall;
+        self.fall = kind;
+        self.on = None;
+        self.sink = 0.0;
+        self.vx = vx;
+        self.vy = vy;
+        self.fall_top = self.y;
+        self.bonked = false;
+        self.set_anim(match kind {
+            FallKind::Air => "air",
+            FallKind::Scared => "fall_scared",
+            FallKind::Tumble => "tumble",
+            FallKind::Leap => "leap",
+        });
+        if vx.abs() > 1.0 {
+            self.facing = vx.signum();
+        }
+    }
+
+    // ------------------------------------------------------------ every frame
+
+    pub fn update(&mut self, anims: &[Anim], w: &World, dt: f32) {
+        self.clock += dt;
+        self.t += dt;
+        let k = self.k;
+        let u = self.unit;
+
+        // how fast the pointer moves (smoothed)
+        let (cx, cy) = w.cursor;
+        let sp = (cx - self.cursor_prev.0).hypot(cy - self.cursor_prev.1) / dt.max(1e-3);
+        self.cursor_speed += (sp - self.cursor_speed) * (dt * 8.0).min(1.0);
+        self.cursor_prev = w.cursor;
+
+        // energy: being awake costs, sleep restores. Boredom grows when nothing happens.
+        if self.asleep {
+            self.energy = (self.energy + dt / 60.0).min(1.0);
+        } else {
+            let cost = match self.mode {
+                Mode::Walk { run: true, .. } | Mode::Climb { .. } => 1.0 / 120.0,
+                _ if self.anim_name() == "dance" => 1.0 / 150.0,
+                _ => 1.0 / 700.0,
+            };
+            self.energy = (self.energy - dt * cost).max(0.0);
+        }
+        if self.mode == Mode::Seq && matches!(self.anim_name(), "idle" | "sit" | "look_around" | "watch_l" | "watch_r") {
+            self.boredom = (self.boredom + dt / 150.0).min(1.0);
+        }
+
+        // the user came back after a while: wake up
+        if w.user_idle > 30.0 {
+            self.user_was_away = true;
+        } else if self.user_was_away && w.user_idle < 1.0 {
+            self.user_was_away = false;
+            if self.asleep && self.on_ground() {
+                self.plan(vec![for_("sleep", 0.8), once("wake"), once("stand_up"), once("wave")]);
+            }
+        }
+
+        // standing on something: ride along when it moves, fall when it goes away
+        if let Some(g) = self.on {
+            let now = w.ground(g.id, self.x).filter(|n| (n.y - g.y).abs() < 60.0 || g.id <= 0);
+            match now {
+                Some(n) if self.x >= n.x0 - 6.0 && self.x <= n.x1 + 6.0 || (g.id != 0 && n.x1 - n.x0 < 40.0) => {
+                    if g.id != 0 {
+                        let dx = (n.x0 - g.x0 + n.x1 - g.x1) * 0.5;
+                        let dy = n.y - g.y;
+                        self.x += dx;
+                        if g.id == -1 {
+                            if dx.abs() > 60.0 * k || dy.abs() > 3.0 {
+                                self.x = n.mid(); // the caret jumped (new line): hop along
+                                if self.mode == Mode::Seq {
+                                    self.plan(vec![once("land"), for_("sit", 1.0)]);
+                                }
+                            }
+                        } else if (dx.abs() > 2.0 || dy.abs() > 2.0) && self.mode == Mode::Seq && !self.asleep && self.anim_name() != "teeter" {
+                            self.plan(vec![for_("teeter", 0.7)]); // wobbles while the window moves
+                        }
+                    }
+                    self.y = n.y;
+                    self.on = Some(n);
+                }
+                _ if !matches!(self.mode, Mode::Held | Mode::Fall | Mode::Climb { .. }) => {
+                    let kind = if g.id > 0 { FallKind::Scared } else { FallKind::Air };
+                    self.reading = false;
+                    if self.hiding() {
+                        self.left_hide = Some(g.id);
+                    }
+                    self.start_fall(0.0, 0.0, kind);
+                }
+                _ => {}
+            }
+        }
+
+        // being petted: the pointer resting on him
+        let over = (cx - self.x).abs() < 24.0 * u && cy < self.y && cy > self.y - 58.0 * u;
+        if over && self.cursor_speed < 260.0 * k && self.on_ground() && !self.hiding() {
+            self.hover += dt;
+        } else {
+            self.hover = 0.0;
+        }
+        if self.hover > 0.9 && self.clock - self.last_happy > 6.0 && self.mode == Mode::Seq {
+            self.last_happy = self.clock;
+            self.hover = 0.0;
+            self.soul.pets += 1;
+            self.soul.affection = (self.soul.affection + 0.03).min(1.0);
+            self.boredom = 0.0;
+            if self.asleep {
+                self.plan(vec![once("wake"), once("stand_up"), once("love")]);
+            } else {
+                self.plan(vec![once("love"), for_("watch", 1.5)]);
+            }
+        }
+
+        // the pointer zooms by close to the ground: a baby can't resist chasing it
+        let low = cy > self.y - 160.0 * k && cy < self.y + 40.0 * k;
+        if self.on_ground()
+            && !self.asleep
+            && !self.hiding()
+            && !self.reading
+            && self.goal.is_none()
+            && low
+            && self.cursor_speed > 900.0 * k
+            && (cx - self.x).abs() < 600.0 * k
+            && self.clock - self.last_chase > 7.0 - 4.0 * self.soul.playful
+            && self.energy > 0.25
+            && !matches!(self.mode, Mode::Walk { chase: true, .. } | Mode::Crouch { .. })
+        {
+            self.last_chase = self.clock;
+            self.boredom = 0.0;
+            let g = self.on.unwrap();
+            if g.x1 - g.x0 > 60.0 * k {
+                self.walk(cx.clamp(g.x0 + 10.0 * k, g.x1 - 10.0 * k), true, true);
+            }
+        }
+
+        // a quick wave when the pointer arrives near him
+        let close = (cx - self.x).abs() < 120.0 * k && cy > self.y - 260.0 * k && cy < self.y + 40.0 * k;
+        if close
+            && self.clock - self.last_wave > 50.0 - 25.0 * self.soul.cuddly
+            && self.mode == Mode::Seq
+            && !self.asleep
+            && matches!(self.anim_name(), "idle" | "watch_l" | "watch_r" | "look_around")
+        {
+            self.last_wave = self.clock;
+            self.plan(vec![once("wave"), for_("watch", 2.0)]);
+        }
+
+        if !matches!(self.mode, Mode::Hide { .. }) {
+            self.react(w, dt);
+        }
+
+        // bop to the beat
+        let nodding = matches!(self.anim_name(), "bop" | "bop_cool" | "guitar" | "guitar_cool" | "dance");
+        if w.beat && w.music > 0.3 && self.on_ground() && !self.asleep && !nodding && matches!(self.mode, Mode::Seq | Mode::Walk { .. }) {
+            self.bob = 1.0;
+        }
+        self.bob = (self.bob - dt * 7.0).max(0.0);
+
+        match self.mode {
+            Mode::Held => {
+                let mut vx = 0.0;
+                if let (Some(a), Some(b)) = (self.drag_hist.first(), self.drag_hist.last()) {
+                    vx = (b.1 - a.1) / (b.0 - a.0).max(0.016);
+                }
+                let target = (-vx * 0.00045 / k).clamp(-0.7, 0.7);
+                self.swing.step(target, 38.0, 3.2, dt);
+            }
+            Mode::Fall => self.update_fall(w, dt),
+            Mode::Crouch { vx, vy, leap } => {
+                if self.t >= anims[self.anim].duration() {
+                    self.y -= 1.0;
+                    self.start_fall(vx, vy, if leap { FallKind::Leap } else { FallKind::Air });
+                }
+            }
+            Mode::Walk { target, run, chase } => self.update_walk(anims, w, dt, target, run, chase),
+            Mode::Climb { id, side, latched } => self.update_climb(anims, w, dt, id, side, latched),
+            Mode::Hide { id, until } => self.update_hide(w, dt, id, until),
+            Mode::Seq => {
+                self.swing.step(0.0, 60.0, 9.0, dt);
+                // "watch" = look at the pointer, on whichever side it is
+                if self.anim_name().starts_with("watch") {
+                    let right = cx > self.x; // watch frames are never mirrored
+                    let t = self.t;
+                    self.set_anim(if right { "watch_r" } else { "watch_l" });
+                    self.t = t;
+                }
+                let dur = anims[self.anim].duration();
+                let done = match self.step_left.as_mut() {
+                    Some(left) => {
+                        *left -= dt;
+                        *left <= 0.0
+                    }
+                    None => self.t >= dur,
+                };
+                if done {
+                    if self.queue.is_empty() {
+                        self.step_left = Some(0.0);
+                        self.decide(w);
+                    } else {
+                        self.next_step();
+                    }
+                }
+            }
+        }
+        self.squash.step(0.0, 210.0, 11.0, dt);
+    }
+
+    fn update_walk(&mut self, anims: &[Anim], w: &World, dt: f32, target: f32, run: bool, chase: bool) {
+        let k = self.k;
+        let a = &anims[self.anim];
+        let speed = if a.speed > 0.0 { a.speed } else { 55.0 * k };
+        let (cx, _) = w.cursor;
+        let target = if chase { cx } else { target };
+        let dir = if target < self.x { -1.0 } else { 1.0 };
+        self.facing = dir;
+        self.x += dir * speed * dt;
+        let g = self.on.unwrap_or(w.floor);
+
+        // clumsy baby: trips now and then (more when running)
+        let trip_rate = if run { 0.05 } else { 0.01 };
+        if self.goal.is_none() && self.chance(trip_rate * dt) {
+            self.plan(vec![once("trip"), for_("idle", 0.6)]);
+            return;
+        }
+        let edge_l = g.x0 + 12.0 * k;
+        let edge_r = g.x1 - 12.0 * k;
+        if (dir < 0.0 && self.x <= edge_l) || (dir > 0.0 && self.x >= edge_r) {
+            self.x = self.x.clamp(edge_l.min(edge_r), edge_r.max(edge_l));
+            if !self.queue.is_empty() {
+                self.mode = Mode::Seq; // going somewhere: this edge is where the next leg starts
+                self.next_step();
+            } else if g.id != 0 {
+                // the edge of a window: teeter, then hop down or turn back
+                let mut s = vec![for_("teeter", 1.2 + self.rand())];
+                if self.chance(0.55) {
+                    s.push(once("hop_off"));
+                } else {
+                    s.push(once("look_around"));
+                    self.facing = -dir;
+                }
+                self.plan(s);
+            } else if run {
+                self.x -= dir * 6.0 * k;
+                self.facing = -dir;
+                self.plan(vec![once("bump"), for_("idle", 0.5)]); // bonk!
+            } else {
+                self.facing = -dir;
+                self.plan(vec![once("look_around")]);
+            }
+            return;
+        }
+        if chase {
+            if (cx - self.x).abs() < 70.0 * k {
+                // close enough: pounce!
+                let d = if cx < self.x { -1.0 } else { 1.0 };
+                self.facing = d;
+                self.hop(d * 380.0 * k, -820.0 * k, true);
+            } else if self.cursor_speed < 150.0 * k && self.clock - self.last_chase > 4.0 {
+                self.plan(vec![for_("watch", 1.5)]); // lost interest
+            }
+            return;
+        }
+        if (target - self.x) * dir <= 0.0 {
+            self.x = target;
+            if self.queue.is_empty() {
+                if self.goal.is_some() {
+                    self.mode = Mode::Seq;
+                    self.step_left = Some(0.0);
+                    self.decide(w);
+                } else {
+                    let secs = 1.0 + self.rand() * 2.0;
+                    self.plan(vec![for_("idle", secs)]);
+                }
+            } else {
+                self.mode = Mode::Seq;
+                self.next_step();
+            }
+        }
+    }
+
+    fn update_climb(&mut self, anims: &[Anim], w: &World, dt: f32, id: isize, side: f32, latched: bool) {
+        let k = self.k;
+        let wall = w.ground(id, self.x).and_then(|t| if side > 0.0 { t.wall_l } else { t.wall_r }.map(|wx| (t, wx)));
+        let Some((t, wx)) = wall else {
+            self.goal = None;
+            self.start_fall(0.0, 0.0, FallKind::Scared); // the window went away under his paws
+            return;
+        };
+        self.x = wx - side * 2.0;
+        self.facing = side;
+        if !latched {
+            // crouch, then spring up to where the window's side starts
+            if self.anim_name() == "crouch" {
+                if self.t < anims[self.anim].duration() {
+                    return;
+                }
+                let gap = self.y - (t.bottom - 6.0 * k);
+                if gap <= 4.0 {
+                    self.mode = Mode::Climb { id, side, latched: true };
+                    self.set_anim("walk");
+                    return;
+                }
+                self.vy = -(2.0 * Self::G * k * gap).sqrt();
+                self.set_anim("air");
+            }
+            self.vy += Self::G * k * dt;
+            self.y += self.vy * dt;
+            if self.vy >= 0.0 || self.y <= t.bottom - 6.0 * k {
+                self.vy = 0.0;
+                self.mode = Mode::Climb { id, side, latched: true };
+                self.set_anim("walk");
+            }
+            return;
+        }
+        let speed = anims[self.anim].speed.max(30.0 * k) * 1.4;
+        self.y -= speed * dt;
+        if self.y <= t.y {
+            // over the top
+            self.y = t.y;
+            self.x = (wx + side * 26.0 * k).clamp(t.x0 + 4.0, t.x1 - 4.0);
+            self.on = Some(t);
+            self.soul.climbs += 1;
+            self.plan(vec![once("land")]);
+        }
+    }
+
+    fn update_hide(&mut self, w: &World, dt: f32, id: isize, until: f32) {
+        let k = self.k;
+        let full = self.body + 8.0 * self.unit;
+        let peek = self.body * 0.62;
+        let (cx, cy) = w.cursor;
+        let deep = self.sink > full - 1.0 && self.sink_to >= full;
+        if self.clock >= until {
+            // time to come out (or found!): over the top, or now and then out through the bottom
+            if deep && self.sink_to >= full {
+                if let Some(g) = self.on.filter(|g| g.bottom < w.floor.y - self.body * 0.5 && g.bottom - g.y > self.body) {
+                    if self.chance(0.45) {
+                        self.left_hide = Some(id);
+                        self.sink = 0.0;
+                        self.y = g.bottom + self.body * 0.9;
+                        self.start_fall(0.0, 0.0, FallKind::Air); // drops out from under the window
+                        self.pass_through = Some(g.id);
+                        return;
+                    }
+                }
+            }
+            self.sink_to = 0.0;
+            if self.sink <= 0.5 {
+                self.sink = 0.0;
+                self.mode = Mode::Seq;
+                self.left_hide = Some(id);
+                let a = if self.chance(0.6) { "happy" } else { "wave" };
+                self.plan(vec![once(a), for_("watch", 1.0)]);
+                return;
+            }
+        } else if self.clock >= self.next_peek {
+            if self.sink_to > self.body * 0.8 {
+                self.sink_to = peek; // peek out
+                self.next_peek = self.clock + 1.5 + self.rand() * 2.5;
+                self.set_anim("watch_l");
+            } else {
+                self.sink_to = full; // duck back in, and creep somewhere else inside
+                self.next_peek = self.clock + 2.5 + self.rand() * 6.0;
+                self.set_anim("walk");
+                if let Some(g) = self.on {
+                    let m = 30.0 * k;
+                    if g.x1 - g.x0 > 2.0 * m {
+                        self.inside_x = g.x0 + m + (g.x1 - g.x0 - 2.0 * m) * self.rand();
+                    }
+                }
+            }
+        }
+        // inside, out of sight: creep along to the next peeking spot
+        if deep && (self.inside_x - self.x).abs() > 2.0 {
+            let d = (self.inside_x - self.x).signum();
+            self.facing = d;
+            self.x += d * (70.0 * k * dt).min((self.inside_x - self.x).abs());
+        } else if deep && self.anim_name() == "walk" {
+            self.set_anim("sit");
+        }
+        if self.anim_name().starts_with("watch") {
+            let t = self.t;
+            self.set_anim(if cx > self.x { "watch_r" } else { "watch_l" });
+            self.t = t;
+        }
+        // the pointer comes close while he peeks: the shy ones duck
+        let near = (cx - self.x).abs() < 150.0 * k && cy > self.y - 300.0 * k && cy < self.y + 40.0 * k;
+        if near && self.clock < until && self.sink_to < self.body * 0.8 && self.chance(self.soul.shy * dt * 2.5) {
+            self.sink_to = full;
+            self.next_peek = self.clock + 1.5 + self.rand() * 2.0;
+            self.set_anim("sit");
+        }
+        let speed = if self.clock >= until { 700.0 } else { 320.0 } * k * dt;
+        self.sink += (self.sink_to - self.sink).clamp(-speed, speed);
+    }
+
+    fn update_fall(&mut self, w: &World, dt: f32) {
+        let k = self.k;
+        self.vy += Self::G * k * dt;
+        self.vx *= (1.0 - 0.3 * dt).max(0.0);
+        let ny = self.y + self.vy * dt;
+        let mut nx = self.x + self.vx * dt;
+        self.fall_top = self.fall_top.min(self.y);
+        let (l, r) = (w.floor.x0 + 24.0 * k, w.floor.x1 - 24.0 * k);
+        if nx < l || nx > r {
+            if self.vx.abs() > 700.0 * k {
+                self.bonked = true;
+            }
+            self.vx = -self.vx * 0.45;
+            nx = nx.clamp(l, r);
+        }
+        let mut landed = None;
+        if self.vy > 0.0 {
+            for g in w.all() {
+                if Some(g.id) == self.pass_through && g.id != 0 {
+                    continue;
+                }
+                if self.y <= g.y + 1.0 && ny >= g.y && nx >= g.x0 - 2.0 && nx <= g.x1 + 2.0 {
+                    if landed.is_none_or(|l: Ground| g.y < l.y) {
+                        landed = Some(*g);
+                    }
+                }
+            }
+            if landed.is_none() && ny > w.floor.y {
+                landed = Some(w.floor);
+            }
+        }
+        self.x = nx;
+        let Some(g) = landed else {
+            self.y = ny;
+            let target = (self.vx * 0.00018 / k).clamp(-0.5, 0.5);
+            self.swing.step(target, 30.0, 4.0, dt);
+            return;
+        };
+        self.pass_through = None;
+        self.y = g.y;
+        self.x = self.x.clamp(g.x0, g.x1.max(g.x0));
+        self.on = Some(g);
+        let height = g.y - self.fall_top;
+        let hard = height > 420.0 * k || self.vy > 2100.0 * k || self.fall == FallKind::Tumble;
+        self.squash.vel -= 2.5 + 9.0 * (self.vy / (2200.0 * k)).min(1.0);
+        self.vx = 0.0;
+        self.vy = 0.0;
+        let going = self.goal.is_some();
+        let mut s = if hard && !going {
+            vec![once("land_hard"), once("dizzy"), once("stand_up")]
+        } else {
+            vec![once("land")]
+        };
+        if self.bonked && !hard {
+            s.push(once("bump"));
+        }
+        if self.fall == FallKind::Scared && !hard {
+            s.push(once("look_around"));
+        }
+        if self.fall == FallKind::Leap {
+            s = vec![once("land"), once("happy")]; // caught it!
+        }
+        self.plan(s);
+    }
+
+    pub fn look(&self, anims: &[Anim], w: &World) -> Look {
+        let a = &anims[self.anim];
+        // side pictures face left: mirror them when he goes right. Front pictures are mirrored
+        // too (his tail swaps sides), except "watch", which already looks the right way.
+        let watching = self.names[self.anim].starts_with("watch");
+        let mut mirror = self.facing > 0.0 && (a.view == View::Side || !watching);
+        let q = self.squash.v.clamp(-0.35, 0.35);
+        let (sx, sy) = if self.pixel { (1.0, 1.0) } else { (1.0 - q * 0.7, 1.0 + q) };
+        let mut rot = if self.pixel { 0.0 } else { self.swing.v };
+        // climbing: the walk turned on its side, feet on the wall, nose up
+        if let Mode::Climb { side, latched: true, .. } = self.mode {
+            mirror = side > 0.0;
+            rot = -side * FRAC_PI_2;
+        }
+        let held = self.mode == Mode::Held;
+        let snap = |v: f32| if self.pixel { (v / self.unit).round() * self.unit } else { v };
+        let lift = if self.bob > 0.45 { snap(2.0 * self.unit) } else { 0.0 };
+        let (pivot, at) = if held { (a.grab, self.grab_at) } else { (a.anchor, (self.x, self.y + snap(self.sink) - lift)) };
+        let gy = match self.on {
+            Some(g) => g.y,
+            None => w.all().filter(|g| g.has(self.x) && g.y >= self.y - 1.0).map(|g| g.y).fold(w.floor.y, f32::min),
+        };
+        let height = (gy - self.y).max(0.0);
+        let hidden = self.sink > 0.5 || matches!(self.mode, Mode::Climb { .. });
+        Look {
+            anim: self.anim,
+            t: self.t,
+            sx: if mirror { -sx } else { sx },
+            sy,
+            rot,
+            pivot,
+            at,
+            shadow: if hidden { 0.0 } else { (1.0 - height / (500.0 * self.k)).clamp(0.0, 1.0) },
+            shadow_y: gy,
+        }
+    }
+}

@@ -40,7 +40,7 @@ mod native_desk;
 mod native_hub;
 mod notch_panel;
 mod notch_native;
-mod shimeji;
+mod pet;
 mod voice;
 mod youtube;
 
@@ -347,8 +347,8 @@ pub fn run() {
             keyboard::shell_keyboard_focus,
             app_search::search_apps,
             menubar::set_dock_reserve,
-            shimeji::shijima_status,
-            shimeji::shijima_set_enabled,
+            pet::shijima_status,
+            pet::shijima_set_enabled,
             native_hub::open_native_hub,
             native_hub::show_native_hub,
             native_hub::hide_native_hub,

@@ -9,7 +9,7 @@ mod start;
 use super::super::gfx::{rect, rgba, rounded, Gfx, Layer};
 pub use panels::{SearchRow, Tile, QUICK_TILES};
 pub use start::{StartGroup, StartTile};
-pub use settings::{SettingsView, CHIPS as SETTINGS_CHIPS, STARTS as SETTINGS_STARTS, THEMES as SETTINGS_THEMES, SIZES as SETTINGS_SIZES, TOGGLES as SETTINGS_TOGGLES};
+pub use settings::{SettingsView, ISLANDS as SETTINGS_ISLANDS, CHIPS as SETTINGS_CHIPS, STARTS as SETTINGS_STARTS, THEMES as SETTINGS_THEMES, SIZES as SETTINGS_SIZES, TOGGLES as SETTINGS_TOGGLES};
 
 /// Upcoming events as (day, title), soonest first.
 pub fn events_upcoming(events: &[crate::models::EventItem], from: chrono::NaiveDate, limit: usize) -> Vec<(chrono::NaiveDate, String)> {
@@ -94,6 +94,7 @@ pub enum Action {
     /// Taskbar settings.
     SetTheme(usize),
     SetStart(usize),
+    SetIsland(usize),
     SetSize(u8),
     SetAlways(bool),
     ToggleChip(u8),
@@ -562,7 +563,8 @@ impl Popover {
             if let Some(brush) = &glass {
                 dc.FillRoundedRectangle(&card, brush);
             }
-            let tint = if glass.is_some() { if self.th.light { 0.55 } else { 0.5 } } else { m.3 };
+            // clear Glass theme: barely tinted, the wallpaper shows through
+            let tint = if glass.is_some() { if self.th.glass { 0.2 } else if self.th.light { 0.55 } else { 0.5 } } else { m.3 };
             if let Some(b) = gfx.solid(rgba(m.0, m.1, m.2, tint)) {
                 dc.FillRoundedRectangle(&card, &b);
             }
@@ -574,7 +576,8 @@ impl Popover {
                 dc.FillRoundedRectangle(&card, &b);
             }
             let e = self.th.edge;
-            if let Some(b) = gfx.solid(rgba(e.0, e.1, e.2, e.3)) {
+            let edge = if self.th.glass { rgba(255, 255, 255, 0.4) } else { rgba(e.0, e.1, e.2, e.3) };
+            if let Some(b) = gfx.solid(edge) {
                 dc.DrawRoundedRectangle(&card, &b, 1.0, None);
             }
             let rim = rounded(rect(1.0, 1.0, self.w - 2.0, self.h - 2.0), 19.0);

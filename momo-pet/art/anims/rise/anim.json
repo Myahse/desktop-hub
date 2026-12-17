@@ -1,0 +1,15 @@
+{
+ "fps": 12,
+ "looping": false,
+ "anchor": [
+  40,
+  72
+ ],
+ "view": "side",
+ "pixel": true,
+ "grab": [
+  40,
+  17
+ ],
+ "speed": 0
+}

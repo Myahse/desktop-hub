@@ -2861,7 +2861,7 @@ struct Shijima {
 impl Widget for Shijima {
     fn paint(&mut self, cx: &mut Cx) {
         if !cx.preview && self.read_at.is_none_or(|t| t.elapsed().as_secs() >= 4) {
-            let s = crate::shimeji::shijima_status(cx.app.clone());
+            let s = crate::pet::shijima_status(cx.app.clone());
             self.on = s.enabled;
             self.names = s.mascots.join(", ");
             self.read_at = Some(Instant::now());
@@ -2915,7 +2915,7 @@ impl Widget for Shijima {
             self.read_at = Some(Instant::now());
             let app = act.app.clone();
             std::thread::spawn(move || {
-                let _ = crate::shimeji::shijima_set_enabled(app, next);
+                let _ = crate::pet::shijima_set_enabled(app, next);
             });
         }
     }
