@@ -6,8 +6,9 @@ natively with Direct2D and DirectComposition (no web views), so it stays light.
 
 ![The taskbar, the island and the desktop](docs/screenshots/desktop.png)
 
-▶ **[Watch the 70-second demo](docs/demo.mp4)**: how it starts, the taskbar and island,
-themes, widgets, and dragging things off the taskbar.
+▶ **[Watch the 90-second demo](docs/demo.mp4)**: how it starts, the taskbar and island, the
+bar moving with the music, themes, widgets, dragging things off the taskbar, and windows
+shrinking into their icon.
 
 ## What's in it
 
