@@ -1764,7 +1764,13 @@ mod imp {
             match action {
                 Action::Web(name) => {
                     self.close_popover();
-                    self.web_action(name);
+                    if name == "settings" {
+                        // the taskbar settings card (as with a right-click on the bar)
+                        let bar = rect(0.0, 0.0, self.rects.width, self.m.h);
+                        self.popover("settings", bar);
+                    } else {
+                        self.web_action(name);
+                    }
                 }
                 Action::Power(power) => {
                     let needs_confirm = matches!(power, "restart" | "shutdown");
