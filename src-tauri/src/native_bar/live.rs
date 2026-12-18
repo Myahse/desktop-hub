@@ -426,6 +426,10 @@ pub struct LiveWeather {
     uv: i32,
     sunrise: String,
     sunset: String,
+    /// Rain starting within the next two hours: in how many minutes (15-minute steps).
+    rain_in: Option<i32>,
+    /// It is raining now.
+    raining: bool,
 }
 
 /// (city it is for, weather).
@@ -454,6 +458,62 @@ pub fn refresh_weather(city: &str, wanted: bool) {
     });
 }
 
+/// What the island shows of the weather.
+pub struct IslandWeather {
+    pub temp: i32,
+    pub max: i32,
+    pub min: i32,
+    /// Chance of rain today (%).
+    pub rain: i32,
+    pub icon: &'static str,
+    pub rain_in: Option<i32>,
+    pub raining: bool,
+}
+
+pub fn island_weather() -> Option<IslandWeather> {
+    let g = WEATHER.lock().ok()?;
+    let (_, w) = g.as_ref()?;
+    Some(IslandWeather { temp: w.temp, max: w.max, min: w.min, rain: w.rain, icon: weather_emoji(w.code, w.is_day), rain_in: w.rain_in, raining: w.raining })
+}
+
+/// Keeps the island's weather fresh (every 15 minutes): the taskbar's weather city, or
+/// where Windows says this PC is (rounded to about 10 km) when no city is set.
+pub fn refresh_for_island(city: &str) {
+    if !city.trim().is_empty() {
+        return refresh_weather(city, true);
+    }
+    {
+        let Ok(mut at) = WEATHER_AT.lock() else { return };
+        if at.as_ref().is_some_and(|(c, t)| c == "here" && t.elapsed() < Duration::from_secs(15 * 60)) {
+            return;
+        }
+        *at = Some(("here".into(), Instant::now()));
+    }
+    std::thread::spawn(|| {
+        let Some((lat, lon)) = here() else { return };
+        if let Some(w) = fetch_weather_at(lat, lon) {
+            if let Ok(mut slot) = WEATHER.lock() {
+                *slot = Some(("here".into(), w));
+            }
+        }
+    });
+}
+
+/// Where this PC is, from Windows' location (if it's allowed), rounded to 0.1°.
+#[cfg(windows)]
+fn here() -> Option<(f64, f64)> {
+    use windows::Devices::Geolocation::Geolocator;
+    let g = Geolocator::new().ok()?;
+    let pos = g.GetGeopositionAsync().ok()?.get().ok()?;
+    let p = pos.Coordinate().ok()?.Point().ok()?.Position().ok()?;
+    Some(((p.Latitude * 10.0).round() / 10.0, (p.Longitude * 10.0).round() / 10.0))
+}
+
+#[cfg(not(windows))]
+fn here() -> Option<(f64, f64)> {
+    None
+}
+
 fn fetch_weather(city: &str) -> Option<LiveWeather> {
     let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(12)).build().ok()?;
     let geo: serde_json::Value = client
@@ -466,16 +526,31 @@ fn fetch_weather(city: &str) -> Option<LiveWeather> {
         .and_then(|t| serde_json::from_str(&t).ok())?;
     let g = geo.get("results")?.get(0)?;
     let (lat, lon) = (g.get("latitude")?.as_f64()?, g.get("longitude")?.as_f64()?);
+    fetch_weather_at(lat, lon)
+}
+
+fn fetch_weather_at(lat: f64, lon: f64) -> Option<LiveWeather> {
+    let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(12)).build().ok()?;
     let url = format!(
         "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&timezone=auto&forecast_days=1\
 &current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,relative_humidity_2m,is_day\
-&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max"
+&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max\
+&minutely_15=precipitation&forecast_minutely_15=9"
     );
     let f: serde_json::Value = serde_json::from_str(&client.get(url).send().ok()?.text().ok()?).ok()?;
     let cur = f.get("current")?;
     let daily = f.get("daily")?;
     let n = |v: Option<&serde_json::Value>| v.and_then(|x| x.as_f64()).map(|x| x.round() as i32).unwrap_or(0);
     let first = |k: &str| daily.get(k).and_then(|a| a.get(0));
+    // the next two hours, in 15-minute steps: the first wet one
+    let wet: Vec<bool> = f
+        .get("minutely_15")
+        .and_then(|m| m.get("precipitation"))
+        .and_then(|a| a.as_array())
+        .map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0) >= 0.1).collect())
+        .unwrap_or_default();
+    let raining = wet.first().copied().unwrap_or(false);
+    let rain_in = if raining { None } else { wet.iter().position(|&w| w).map(|i| (i as i32 * 15).max(5)) };
     let hhmm = |k: &str| first(k).and_then(|x| x.as_str()).map(|s| s.get(11..16).unwrap_or(s).to_string()).unwrap_or_default();
     Some(LiveWeather {
         temp: n(cur.get("temperature_2m")),
@@ -490,6 +565,8 @@ fn fetch_weather(city: &str) -> Option<LiveWeather> {
         uv: n(first("uv_index_max")),
         sunrise: hhmm("sunrise"),
         sunset: hhmm("sunset"),
+        rain_in,
+        raining,
     })
 }
 

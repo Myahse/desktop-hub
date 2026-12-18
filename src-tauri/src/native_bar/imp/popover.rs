@@ -182,6 +182,8 @@ pub struct Popover {
     pub kind: Kind,
     /// Spotlight: the search card big in the middle of the screen, growing downward.
     pub spot: bool,
+    /// The box talks to Momo instead of searching (opened from the island).
+    pub momo: bool,
     pub hwnd: HWND,
     layer: Layer,
     pub screen: RECT,
@@ -319,6 +321,7 @@ impl Popover {
         Some(Self {
             kind,
             spot: false,
+            momo: false,
             hwnd,
             layer,
             screen,

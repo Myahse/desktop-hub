@@ -93,6 +93,7 @@ windows = { version = "0.61", features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Media_Ocr",
     "Devices_Radios",
+    "Devices_Geolocation",
     "Graphics_Imaging",
     "Globalization",
     "Win32_System_WinRT",

@@ -435,6 +435,8 @@ enum IHit {
     Focus,
     /// Join the meeting.
     Join,
+    /// Ask Momo / jot a note.
+    Momo,
     CallAnswer,
     CallDecline,
 }
@@ -469,6 +471,10 @@ pub(super) struct Island {
     meeting: Option<crate::island_extras::Meeting>,
     /// The meeting already announced as starting.
     meeting_told: Option<String>,
+    /// The weather: last refresh, rain already announced, the day the morning card came.
+    weather_at: Instant,
+    rain_told: bool,
+    morning_told: Option<String>,
     layer: Layer,
     w: Spring,
     h: Spring,
@@ -566,6 +572,9 @@ impl Island {
                 strip_w: 0.0,
                 meeting: None,
                 meeting_told: None,
+                weather_at: now - Duration::from_secs(50),
+                rain_told: false,
+                morning_told: None,
                 layer,
                 w: Spring::at(120.0),
                 h: Spring::at(COMPACT_H),
@@ -671,6 +680,7 @@ fn controls(view: View, w: f32) -> Vec<(IHit, D2D_RECT_F)> {
                 (IHit::PopOut, rect(w - 22.0, 4.0, 18.0, 16.0)),
                 (IHit::TimerPanel, rect(w - 44.0, 4.0, 18.0, 16.0)),
                 (IHit::Focus, rect(w - 66.0, 4.0, 18.0, 16.0)),
+                (IHit::Momo, rect(w - 90.0, 3.0, 20.0, 18.0)),
             ]
         }
         View::GamePeek => vec![(IHit::Play, rect(w - 52.0, 112.0, 34.0, 30.0))],
@@ -680,6 +690,9 @@ fn controls(view: View, w: f32) -> Vec<(IHit, D2D_RECT_F)> {
             let mut v: Vec<(IHit, D2D_RECT_F)> =
                 TIMER_PRESETS.iter().enumerate().map(|(i, &m)| (IHit::TimerSet(m), rect(26.0 + i as f32 * 76.0, 70.0, 68.0, 26.0))).collect();
             v.push((IHit::Focus, rect(26.0 + 3.0 * 76.0, 70.0, 68.0 + 26.0, 26.0)));
+            if w > 400.0 {
+                v.push((IHit::Momo, rect(26.0 + 3.0 * 76.0 + 102.0, 70.0, 96.0, 26.0)));
+            }
             v
         }
         View::MeetingPeek => vec![(IHit::Join, rect(w - 86.0, 22.0, 70.0, 30.0))],
@@ -958,7 +971,7 @@ impl Bar {
                     None => (118.0, COMPACT_H, R_CHIP),
                 }
             }
-            View::IdlePeek => (348.0, 106.0, R_PLAYER),
+            View::IdlePeek => (if crate::pet::is_running() { 452.0 } else { 348.0 }, 106.0, R_PLAYER),
             View::Level => (236.0, COMPACT_H + 4.0, R_CHIP + 2.0),
             View::Meeting => {
                 let t = isl.meeting.as_ref().map(meeting_when).unwrap_or_default();
@@ -1130,6 +1143,54 @@ impl Bar {
                 open: None,
                 pct: None,
                 });
+            }
+        }
+        // the weather: kept fresh; rain coming; the morning card
+        if now.duration_since(isl.weather_at) > Duration::from_secs(60) {
+            isl.weather_at = now;
+            crate::native_bar::live::refresh_for_island(&self.prefs.live_city);
+            if let Some(w) = crate::native_bar::live::island_weather() {
+                match w.rain_in {
+                    Some(m) if m <= 30 && !isl.rain_told && !w.raining => {
+                        isl.rain_told = true;
+                        isl.toasts.push_back(Toast {
+                            icon: None,
+                            svg: "weather",
+                            title: format!("Rain in about {m} min"),
+                            body: format!("{} {}° now · take an umbrella", w.icon, w.temp),
+                            tint: (125, 211, 252),
+                            dur: Duration::from_secs(6),
+                            until: None,
+                            open: None,
+                            pct: None,
+                        });
+                    }
+                    None if !w.raining => isl.rain_told = false,
+                    _ => {}
+                }
+                use chrono::Timelike;
+                let local = chrono::Local::now();
+                let today = local.format("%Y-%m-%d").to_string();
+                if (6..12).contains(&local.hour()) && isl.morning_told.as_deref() != Some(today.as_str()) {
+                    let seen = self.app.try_state::<crate::db::DbState>().and_then(|db| crate::db::get_setting(&db.lock(), "island_morning").ok());
+                    if seen.as_deref() != Some(today.as_str()) {
+                        if let Some(db) = self.app.try_state::<crate::db::DbState>() {
+                            let _ = crate::db::set_setting(&db.lock(), "island_morning", &today);
+                        }
+                        isl.toasts.push_back(Toast {
+                            icon: None,
+                            svg: "weather",
+                            title: "Good morning".into(),
+                            body: format!("{} {}° now, up to {}° · rain {}%", w.icon, w.temp, w.max, w.rain),
+                            tint: (255, 214, 10),
+                            dur: Duration::from_secs(7),
+                            until: None,
+                            open: None,
+                            pct: None,
+                        });
+                    }
+                    isl.morning_told = Some(today);
+                }
             }
         }
         // the little lights at the right end
@@ -1801,7 +1862,10 @@ impl Bar {
     }
 
     fn paint_island_idle_peek(&mut self, isl: &Island, dc: &ID2D1DeviceContext, tw: f32) {
-        let (_, long_date) = clock_long();
+        let (_, mut long_date) = clock_long();
+        if let Some(w) = crate::native_bar::live::island_weather() {
+            long_date = format!("{long_date}  ·  {} {}°  {}°/{}°", w.icon, w.temp, w.max, w.min);
+        }
         let time = self.clock.0.clone();
         text(&mut self.gfx, dc, &time, rect(26.0, 10.0, 190.0, 36.0), 28.0, 700, false, rgba(255, 255, 255, 1.0));
         text(&mut self.gfx, dc, &long_date, rect(26.0, 46.0, tw - 150.0, 20.0), 12.5, 500, false, rgba(235, 235, 245, 0.6));
@@ -1839,6 +1903,19 @@ impl Bar {
             let held = crate::island_extras::focus_held();
             let label = if on && held > 0 { format!("End · {held}") } else if on { "End focus".into() } else { "Focus".into() };
             text(&mut self.gfx, dc, &label, rect(r.left + 25.0, r.top, 66.0, 26.0), 11.5, 600, false, rgba(255, 255, 255, 0.95));
+        }
+        if tw > 400.0 {
+            let r = rect(26.0 + 3.0 * 76.0 + 102.0, 70.0, 96.0, 26.0);
+            let hot = isl.hot == IHit::Momo;
+            unsafe {
+                if let Some(b) = self.gfx.solid(rgba(255, 179, 64, if hot { 0.34 } else { 0.18 })) {
+                    dc.FillRoundedRectangle(&rounded(r, 13.0), &b);
+                }
+            }
+            if let Some(bmp) = self.icon_bitmap(momo_uri()) {
+                Gfx::draw_bitmap(dc, &bmp, rect(r.left + 6.0, r.top + 3.0, 22.0, 20.0), 1.0, None);
+            }
+            text(&mut self.gfx, dc, "Ask Momo", rect(r.left + 30.0, r.top, 64.0, 26.0), 11.5, 600, false, rgba(255, 255, 255, 0.95));
         }
         if let Some((day, title)) = next {
             if isl.battery.is_none() {
@@ -2199,6 +2276,18 @@ impl Bar {
             }
             text(&mut self.gfx, dc, &title, rect(62.0, 10.0, tw - 78.0, 21.0), 13.5, 700, false, rgba(tint.0, tint.1, tint.2, 1.0));
             text(&mut self.gfx, dc, &body, rect(62.0, 30.0, tw - 78.0, 19.0), 12.0, 500, false, rgba(235, 235, 245, 0.75));
+            return;
+        }
+        if svg == "weather" {
+            let icon = body.split_whitespace().next().unwrap_or("☀").to_string();
+            unsafe {
+                if let Some(b) = self.gfx.solid(rgba(tint.0, tint.1, tint.2, 0.16)) {
+                    dc.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: 30.0, Y: 30.0 }, radiusX: 16.0, radiusY: 16.0 }, &b);
+                }
+            }
+            text(&mut self.gfx, dc, &icon, rect(14.0, 14.0, 32.0, 32.0), 17.0, 500, true, rgba(255, 255, 255, 1.0));
+            text(&mut self.gfx, dc, &title, rect(58.0, 10.0, tw - 74.0, 21.0), 13.5, 700, false, rgba(tint.0, tint.1, tint.2, 1.0));
+            text(&mut self.gfx, dc, &body, rect(58.0, 30.0, tw - 74.0, 19.0), 12.0, 500, false, rgba(235, 235, 245, 0.75));
             return;
         }
         if svg == "battery" {
@@ -2694,6 +2783,16 @@ impl Bar {
                 self.gfx.icon(dc, "detach", cx - pop / 2.0, cy - pop / 2.0, pop, (255, 255, 255, a));
                 continue;
             }
+            if *hit == IHit::Momo {
+                if !crate::pet::is_running() {
+                    continue;
+                }
+                if let Some(bmp) = self.icon_bitmap(momo_uri()) {
+                    let a = if isl.hot == IHit::Momo { 1.0 } else { 0.75 };
+                    Gfx::draw_bitmap(dc, &bmp, rect(cx - 10.0, cy - 9.0, 20.0, 18.0), a, None);
+                }
+                continue;
+            }
             if *hit == IHit::Focus {
                 let on = crate::island_extras::focus_on();
                 let a = if isl.hot == IHit::Focus { 0.95 } else { 0.55 };
@@ -2893,6 +2992,15 @@ impl Bar {
                 }
             }
             IHit::TimerAdd => crate::notch_native::timer_add(60),
+            IHit::Momo => {
+                if crate::pet::is_running() {
+                    if let Some(isl) = self.island.as_mut() {
+                        isl.grow = Grow::Compact;
+                        isl.hover = false;
+                    }
+                    self.open_momo_box();
+                }
+            }
             IHit::Join => {
                 if let Some(link) = self.island.as_ref().and_then(|i| i.meeting.as_ref()).and_then(|m| m.link.clone()) {
                     crate::island_extras::open_link(&link);

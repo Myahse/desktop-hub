@@ -175,7 +175,8 @@ impl Popover {
 
     pub(super) fn paint_search(&mut self, gfx: &mut Gfx, dc: &ID2D1DeviceContext, ctx: &Ctx) {
         let inner = self.w - 2.0 * PAD;
-        self.paint_input(gfx, dc, rect(PAD, PAD, inner, 40.0), "Search apps, windows, sums, the web", Some("search"));
+        let hint = if self.momo { "Ask Momo… “note: …” to jot down · “memory” to see his notes" } else { "Search apps, windows, sums, the web" };
+        self.paint_input(gfx, dc, rect(PAD, PAD, inner, 40.0), hint, Some("search"));
         let mut y = PAD + 40.0 + 8.0;
         if ctx.search.is_empty() {
             Self::text(gfx, dc, "Type to find apps, open windows, a sum like 12*4, or a website.", rect(PAD + 4.0, y, inner - 8.0, 36.0), 12.0, 400, false, fade(self.th.text, 0.55));

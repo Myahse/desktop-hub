@@ -396,6 +396,37 @@ impl Bar {
         }
     }
 
+    /// The island's Momo button: a box to ask Momo something or jot a note for him.
+    pub(super) fn open_momo_box(&mut self) {
+        self.open_spotlight();
+        if let Some(p) = self.popover.as_mut() {
+            p.momo = true;
+        }
+    }
+
+    /// Enter in Momo's box: "note: …" goes to his notebook, anything else is a question.
+    fn send_to_momo(&mut self) {
+        let text = self.popover.as_ref().map(|p| p.input.trim().to_string()).unwrap_or_default();
+        self.close_popover();
+        if text.is_empty() {
+            return;
+        }
+        let lower = text.to_lowercase();
+        // "memory": his memory page (his notes and your chat, to edit)
+        if matches!(lower.trim_end_matches(['?', '.', '!']), "memory" | "my notes" | "what do you remember" | "notes") {
+            crate::momo_link::send("memory");
+            return;
+        }
+        let note = ["note:", "note ", "n:", "remember:", "remind me"].iter().find(|w| lower.starts_with(*w));
+        let (event, line, said) = match note {
+            Some(w) if w.ends_with(':') => ("note", text[w.len()..].trim().to_string(), "Writing it down…"),
+            Some(_) => ("note", text.clone(), "Writing it down…"),
+            None => ("ask", text.clone(), "Thinking…"),
+        };
+        crate::momo_link::send_json(serde_json::json!({ "event": event, "text": line }));
+        crate::native_bar::momo_toast("Momo", said);
+    }
+
     /// Recomputes the live chips' values (once a second); re-lays the bar out when a
     /// value's width changes.
     pub(super) fn refresh_live(&mut self) {
@@ -776,7 +807,7 @@ impl Bar {
     // —— Search ——
 
     pub(super) fn search_items(&self) -> Vec<SearchItem> {
-        let q = self.popover.as_ref().filter(|p| matches!(p.kind, Kind::Search | Kind::Start)).map(|p| p.input.trim().to_string()).unwrap_or_default();
+        let q = self.popover.as_ref().filter(|p| matches!(p.kind, Kind::Search | Kind::Start) && !p.momo).map(|p| p.input.trim().to_string()).unwrap_or_default();
         if q.is_empty() {
             return Vec::new();
         }
@@ -980,6 +1011,7 @@ impl Bar {
                     return;
                 } else if vk == VK_RETURN.0 {
                     match kind {
+                        Kind::Search if self.popover.as_ref().is_some_and(|p| p.momo) => self.send_to_momo(),
                         Kind::Search | Kind::Start => {
                             let i = self.search_selected;
                             self.run_search(i);
