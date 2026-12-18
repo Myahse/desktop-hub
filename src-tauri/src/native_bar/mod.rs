@@ -397,6 +397,31 @@ mod imp {
         ((0.12 + kick * 0.62 + snare + hats + fill + push) * swell).clamp(0.0, 1.0)
     }
 
+    /// LUCENT_PROBE_FRAMES=1 (testing): every 10 s, how many frames were drawn and what
+    /// each part cost (island, glow, bar), in the boot log.
+    fn probe_frames(full: u32, island: Duration, glow: Duration, bar: Duration) {
+        use std::sync::Mutex;
+        static ACC: Mutex<Option<(Instant, u32, u32, Duration, Duration, Duration)>> = Mutex::new(None);
+        if std::env::var_os("LUCENT_PROBE_FRAMES").is_none() {
+            return;
+        }
+        let Ok(mut g) = ACC.lock() else { return };
+        let a = g.get_or_insert((Instant::now(), 0, 0, Duration::ZERO, Duration::ZERO, Duration::ZERO));
+        a.1 += 1;
+        a.2 += full;
+        a.3 += island;
+        a.4 += glow;
+        a.5 += bar;
+        if a.0.elapsed() >= Duration::from_secs(10) {
+            let n = a.1.max(1) as f32;
+            crate::boot_log::step(&format!(
+                "frames {}/s ({} with the bar) - per frame: island {:.2} ms, glow {:.2} ms, bar {:.2} ms",
+                a.1 / 10, a.2 / 10, a.3.as_secs_f32() * 1000.0 / n, a.4.as_secs_f32() * 1000.0 / n, a.5.as_secs_f32() * 1000.0 / n
+            ));
+            *g = None;
+        }
+    }
+
     /// Reads the sound level for the music popover while it is open.
     fn spawn_level_thread() {
         if LEVEL_ON.swap(true, Ordering::SeqCst) {
@@ -879,6 +904,9 @@ mod imp {
         /// When memory was last handed back, and when the bar started.
         trimmed: Option<Instant>,
         started: Instant,
+        /// The contents' own picture (see `render`), and when/at what size it was drawn.
+        content: Option<crate::native_bar::gfx::ChildLayer>,
+        content_drawn: Option<(Instant, u32, u32)>,
         apps: Vec<AppItem>,
         media: Option<MediaSessionInfo>,
         media_at: Instant,
@@ -1739,6 +1767,7 @@ mod imp {
         }
 
         fn frame(&mut self) {
+            let t0 = Instant::now();
             self.update_visibility();
             self.moving = self.step();
             self.update_preview();
@@ -1748,8 +1777,11 @@ mod imp {
             self.place();
             self.render();
             self.render_popover();
+            let t1 = Instant::now();
             self.island_frame();
+            let t2 = Instant::now();
             self.glow_frame();
+            probe_frames(1, t2 - t1, t2.elapsed(), t1 - t0);
         }
 
         fn popover_ctx(&mut self) -> (Option<ID2D1Bitmap1>, Option<(f32, f32)>) {
@@ -2374,17 +2406,63 @@ mod imp {
             }
             let (w, h) = self.size_px();
             let scale = self.scale;
-            let Ok(dc) = self.layer.begin(&self.gfx, w as u32, (h + self.head_px()) as u32, scale) else { return };
-            unsafe {
+            let (pw, ph) = (w as u32, (h + self.head_px()) as u32);
+            // The glass (it moves with the music) and what sits on it (icons, chips, text) are
+            // two pictures: while only the music moves, the contents aren't redrawn (twice
+            // a second at most, for the clock and the chips).
+            if self.content.is_none() {
+                self.content = self.layer.child(&self.gfx).ok();
+            }
+            let contents_too = !self.wave_only
+                || self.content_drawn.is_none_or(|(t, sw, sh)| t.elapsed() > Duration::from_millis(500) || sw != pw || sh != ph)
+                || self.content.is_none();
+            let shift = |dc: &ID2D1DeviceContext| unsafe {
                 let mut base = windows_numerics::Matrix3x2::identity();
                 dc.GetTransform(&mut base);
                 dc.SetTransform(&(windows_numerics::Matrix3x2::translation(0.0, bulge::HEAD) * base));
+            };
+            let Ok(dc) = self.layer.begin(&self.gfx, pw, ph, scale) else { return };
+            shift(&dc);
+            if self.content.is_some() {
+                self.paint_glass(&dc);
+            } else {
+                // no second picture: everything on the one
+                self.paint_glass(&dc);
+                self.paint_contents(&dc);
             }
-            self.paint(&dc);
             let _ = self.layer.end(&self.gfx);
+            if contents_too {
+                if let Some(mut c) = self.content.take() {
+                    if let Ok(dc) = c.begin(&self.gfx, pw, ph, scale) {
+                        shift(&dc);
+                        self.paint_contents(&dc);
+                        let _ = c.end(&self.gfx);
+                        self.content_drawn = Some((Instant::now(), pw, ph));
+                    }
+                    self.content = Some(c);
+                }
+            }
         }
 
-        fn paint(&mut self, dc: &ID2D1DeviceContext) {
+        /// What sits on the glass: Start, the apps, the shelf, the bin, music, chips, clock.
+        fn paint_contents(&mut self, dc: &ID2D1DeviceContext) {
+            self.paint_start(dc);
+            self.paint_apps(dc);
+            if let Some(sep) = self.rects.sep {
+                if let Some(b) = self.gfx.solid(col(self.th.track)) {
+                    unsafe { dc.FillRectangle(&sep, &b) };
+                }
+            }
+            self.paint_shelf(dc);
+            self.paint_trash(dc);
+            self.paint_music(dc);
+            self.paint_chips(dc);
+            self.paint_clock(dc);
+            self.paint_line(dc);
+        }
+
+        /// The glass: its outline (bent by the music's wave), fills, rims and tint.
+        fn paint_glass(&mut self, dc: &ID2D1DeviceContext) {
             let th = self.th;
             // The glass as one outline, so it can rise in the bulge under the pointer.
             let shape = self.tube_path(0.5);
@@ -2440,19 +2518,6 @@ mod imp {
                 self.paint_tint(dc, s, fill_r.as_ref(), edge_r.as_ref());
             }
             self.paint_wave_colour(dc);
-            self.paint_start(dc);
-            self.paint_apps(dc);
-            if let Some(sep) = self.rects.sep {
-                if let Some(b) = self.gfx.solid(col(self.th.track)) {
-                    unsafe { dc.FillRectangle(&sep, &b) };
-                }
-            }
-            self.paint_shelf(dc);
-            self.paint_trash(dc);
-            self.paint_music(dc);
-            self.paint_chips(dc);
-            self.paint_clock(dc);
-            self.paint_line(dc);
         }
 
 
@@ -3614,6 +3679,8 @@ mod imp {
                 follow_wait: 0,
                 trimmed: None,
                 started: Instant::now(),
+                content: None,
+                content_drawn: None,
                 apps: Vec::new(),
                 media: None,
                 media_at: Instant::now(),
@@ -3711,8 +3778,11 @@ mod imp {
                         if bar_moves {
                             b.frame();
                         } else {
+                            let t0 = Instant::now();
                             b.island_frame();
+                            let t1 = Instant::now();
                             b.glow_frame();
+                            probe_frames(0, t1 - t0, t1.elapsed(), Duration::ZERO);
                         }
                     });
                     // Pace by time, not by the screen (a 165 Hz screen would draw 165 frames a
@@ -3724,7 +3794,8 @@ mod imp {
                             && b.drag_out.is_none()
                     })
                     .unwrap_or(false);
-                    let budget = Duration::from_micros(if music_only { 33_300 } else { 16_600 });
+                    // only the music moving: 25 frames a second is smooth enough for bars and waves
+                    let budget = Duration::from_micros(if music_only { 40_000 } else { 16_600 });
                     loop {
                         let _ = DwmFlush();
                         if frame_at.elapsed() + Duration::from_millis(2) >= budget {

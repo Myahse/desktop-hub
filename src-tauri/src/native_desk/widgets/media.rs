@@ -531,7 +531,7 @@ fn meter_live() -> Meter {
                 }
                 // quicker while the music's bands are moving the bars
                 let fast = METER.lock().ok().and_then(|g| g.as_ref().map(|m| m.bands.is_some())).unwrap_or(false);
-                std::thread::sleep(Duration::from_millis(if fast { 33 } else { 100 }));
+                std::thread::sleep(Duration::from_millis(if fast { 50 } else { 100 }));
             }
             METER_RUN.store(false, Ordering::SeqCst);
         });

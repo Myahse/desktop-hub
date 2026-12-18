@@ -172,6 +172,32 @@ impl Layer {
     }
 }
 
+/// A second picture stacked on top of a window's main one (its own surface), so one part
+/// of a window can be redrawn without the other: the taskbar's glass moves with the
+/// music while its icons and text stay as they are.
+pub struct ChildLayer {
+    inner: Layer,
+}
+
+impl Layer {
+    pub fn child(&self, gfx: &Gfx) -> Result<ChildLayer> {
+        unsafe {
+            let visual = gfx.dcomp.CreateVisual()?;
+            self.root.AddVisual(&visual, true, None)?;
+            Ok(ChildLayer { inner: Layer { _target: self._target.clone(), root: visual, surface: None } })
+        }
+    }
+}
+
+impl ChildLayer {
+    pub fn begin(&mut self, gfx: &Gfx, width: u32, height: u32, scale: f32) -> Result<ID2D1DeviceContext> {
+        self.inner.begin(gfx, width, height, scale)
+    }
+    pub fn end(&self, gfx: &Gfx) -> Result<()> {
+        self.inner.end(gfx)
+    }
+}
+
 /// A big window that only shows a few parts (the desktop: its widgets and icons): a
 /// virtual surface keeps memory only for the parts drawn, and each part is drawn on its
 /// own, so a full-screen window costs what its widgets cover, not the whole screen.

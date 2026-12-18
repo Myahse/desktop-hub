@@ -32,6 +32,8 @@ pub(super) struct Glow {
     born: Instant,
     last: Instant,
     pub busy: bool,
+    /// Frames since it was last drawn (while only the music moves it's drawn every other).
+    skipped: u8,
 }
 
 impl Glow {
@@ -79,6 +81,7 @@ impl Glow {
                 born: now,
                 last: now,
                 busy: true,
+                skipped: 0,
             })
         }
     }
@@ -123,8 +126,13 @@ impl Bar {
         let Some(mut g) = self.glow.take() else { return };
         g.busy = self.glow_step(&mut g);
         self.glow_place(&mut g);
-        if g.shown {
+        // a soft halo: while only the music moves, every other frame is plenty
+        let calm = self.wave_only && (g.on - 1.0).abs() < 0.01;
+        if g.shown && (!calm || g.skipped >= 1) {
+            g.skipped = 0;
             self.glow_render(&mut g);
+        } else if g.shown {
+            g.skipped += 1;
         }
         self.glow = Some(g);
     }
@@ -204,8 +212,13 @@ impl Bar {
 
     fn glow_render(&mut self, g: &mut Glow) {
         let Some((_, _, pw, ph)) = g.placed else { return };
-        let s = self.scale;
-        let Ok(dc) = g.layer.begin(&self.gfx, pw as u32, ph as u32, s) else { return };
+        // drawn at half resolution and shown twice as big: it's all soft light, so it looks
+        // the same, at a quarter of the pixels to fill and of the memory
+        let s = self.scale / 2.0;
+        let Ok(dc) = g.layer.begin(&self.gfx, (pw as u32).div_ceil(2), (ph as u32).div_ceil(2), s) else { return };
+        unsafe {
+            let _ = g.layer.root.SetTransform2(&windows_numerics::Matrix3x2 { M11: 2.0, M12: 0.0, M21: 0.0, M22: 2.0, M31: 0.0, M32: 0.0 });
+        }
         let (bw, bh) = (self.rects.width, self.m.h);
         let (x0, y0) = (SPREAD, SPREAD);
         let on = g.on;
