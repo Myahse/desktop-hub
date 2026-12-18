@@ -172,6 +172,97 @@ impl Layer {
     }
 }
 
+/// A big window that only shows a few parts (the desktop: its widgets and icons): a
+/// virtual surface keeps memory only for the parts drawn, and each part is drawn on its
+/// own, so a full-screen window costs what its widgets cover, not the whole screen.
+type RECT = windows::Win32::Foundation::RECT;
+
+pub struct PartsLayer {
+    _target: IDCompositionTarget,
+    pub root: IDCompositionVisual2,
+    surface: Option<(windows::Win32::Graphics::DirectComposition::IDCompositionVirtualSurface, u32, u32)>,
+    parts: Vec<RECT>,
+    drawing: bool,
+}
+
+impl PartsLayer {
+    pub fn new(gfx: &Gfx, hwnd: HWND) -> Result<Self> {
+        unsafe {
+            let target = gfx.dcomp.CreateTargetForHwnd(hwnd, true)?;
+            let root = gfx.dcomp.CreateVisual()?;
+            target.SetRoot(&root)?;
+            Ok(Self { _target: target, root, surface: None, parts: Vec::new(), drawing: false })
+        }
+    }
+
+    /// Sets the window's size (physical pixels) and the parts that show; everything else
+    /// is let go.
+    pub fn set_parts(&mut self, gfx: &Gfx, width: u32, height: u32, parts: &[RECT]) -> Result<()> {
+        let (width, height) = (width.max(1), height.max(1));
+        unsafe {
+            match &self.surface {
+                Some((_, w, h)) if *w == width && *h == height => {}
+                Some((s, _, _)) => {
+                    s.Resize(width, height)?;
+                    self.surface = Some((s.clone(), width, height));
+                    self.parts.clear();
+                }
+                None => {
+                    let s = gfx.dcomp.CreateVirtualSurface(width, height, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED)?;
+                    self.root.SetContent(&s)?;
+                    self.surface = Some((s, width, height));
+                    self.parts.clear();
+                }
+            }
+            if self.parts.as_slice() != parts {
+                if let Some((s, _, _)) = &self.surface {
+                    s.Trim(Some(parts))?;
+                }
+                self.parts = parts.to_vec();
+            }
+        }
+        Ok(())
+    }
+
+    /// Starts drawing part `r` (physical pixels): the context is in DIPs of the whole
+    /// window, clipped to the part and cleared there. Draw, then `end_part`.
+    pub fn begin_part(&mut self, r: RECT, scale: f32) -> Result<ID2D1DeviceContext> {
+        let Some((s, _, _)) = &self.surface else { return Err(windows::core::Error::empty()) };
+        unsafe {
+            let mut offset = POINT::default();
+            let dc: ID2D1DeviceContext = s.BeginDraw(Some(&r), &mut offset)?;
+            self.drawing = true;
+            dc.SetDpi(96.0 * scale, 96.0 * scale);
+            dc.SetTransform(&Matrix3x2::translation((offset.x - r.left) as f32 / scale, (offset.y - r.top) as f32 / scale));
+            dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let clip = D2D_RECT_F { left: r.left as f32 / scale, top: r.top as f32 / scale, right: r.right as f32 / scale, bottom: r.bottom as f32 / scale };
+            dc.PushAxisAlignedClip(&clip, windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED);
+            dc.Clear(Some(&rgba(0, 0, 0, 0.0)));
+            Ok(dc)
+        }
+    }
+
+    pub fn end_part(&mut self, dc: &ID2D1DeviceContext) {
+        if !self.drawing {
+            return;
+        }
+        self.drawing = false;
+        unsafe {
+            dc.PopAxisAlignedClip();
+            if let Some((s, _, _)) = &self.surface {
+                let _ = s.EndDraw();
+            }
+        }
+    }
+
+    pub fn commit(&self, gfx: &Gfx) {
+        unsafe {
+            let _ = gfx.dcomp.Commit();
+        }
+    }
+}
+
 fn d3d_device() -> Result<ID3D11Device> {
     let mut last = None;
     for driver in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {

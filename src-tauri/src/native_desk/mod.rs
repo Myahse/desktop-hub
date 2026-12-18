@@ -146,7 +146,7 @@ mod imp {
     use super::kit::{alpha, c, Act, Al, Cx, Data, Def, Ev, Widget, DIM, WHITE};
     use super::*;
     use crate::desktop_layout::{DesktopLayout, DesktopTile};
-    use crate::native_bar::gfx::{rect, rgba, rounded, Gfx, Layer};
+    use crate::native_bar::gfx::{rect, rgba, rounded, Gfx, PartsLayer as Layer};
     use serde_json::Value;
     use std::cell::RefCell;
     use std::time::{Duration, Instant};
@@ -205,6 +205,16 @@ mod imp {
         row: i32,
     }
 
+    fn union(a: D2D_RECT_F, b: D2D_RECT_F) -> D2D_RECT_F {
+        D2D_RECT_F { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) }
+    }
+    fn overlaps(a: D2D_RECT_F, b: D2D_RECT_F) -> bool {
+        a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+    }
+    fn clip_to(a: D2D_RECT_F, b: D2D_RECT_F) -> Option<D2D_RECT_F> {
+        let r = D2D_RECT_F { left: a.left.max(b.left), top: a.top.max(b.top), right: a.right.min(b.right), bottom: a.bottom.min(b.bottom) };
+        (r.right > r.left && r.bottom > r.top).then_some(r)
+    }
     const APP_CELL_W: f32 = 96.0;
     const APP_CELL_H: f32 = 108.0;
     const APP_TILE: f32 = 62.0;
@@ -721,11 +731,52 @@ mod imp {
             }
             let (pw, ph) = ((self.mon.right - self.mon.left) as u32, (self.mon.bottom - self.mon.top) as u32);
             let scale = self.scale;
-            let Ok(dc) = self.layer.begin(&self.gfx, pw, ph, scale) else { return };
-            let mut base = Matrix3x2::identity();
-            unsafe { dc.GetTransform(&mut base) };
+            // Only the parts that show are drawn and kept: the widgets, the desktop icons,
+            // the app menu (the window's click region, outside which nothing shows), or the
+            // whole screen while editing, in the gallery or dragging an app.
+            let full = self.edit || self.gallery.is_some() || self.app_drag.as_ref().is_some_and(|d| d.3);
+            let screen = rect(0.0, 0.0, pw as f32 / scale, ph as f32 / scale);
+            let apps_box = self.dapps.iter().map(|a| {
+                let (x, y) = (20.0 + a.col as f32 * APP_CELL_W, 48.0 + a.row as f32 * APP_CELL_H);
+                rect(x, y, APP_CELL_W, APP_CELL_H)
+            }).reduce(union);
+            let menu_box = self.app_menu.as_ref().map(|(_, x, y)| rect(*x, *y, 150.0, 76.0));
+            let view_boxes: Vec<D2D_RECT_F> = self.views.iter().map(|v| {
+                let extra = if v.def.map(|d| d.glass).unwrap_or(true) { 0.0 } else { v.h * 0.6 };
+                rect(v.x, v.y, v.w, v.h + extra)
+            }).collect();
+            let mut parts: Vec<D2D_RECT_F> = if full {
+                vec![screen]
+            } else {
+                apps_box.into_iter().chain(menu_box).chain(view_boxes.iter().copied()).filter_map(|r| clip_to(r, screen)).collect()
+            };
+            // overlapping parts become one
+            loop {
+                let mut merged = false;
+                'outer: for a in 0..parts.len() {
+                    for b in a + 1..parts.len() {
+                        if overlaps(parts[a], parts[b]) {
+                            parts[a] = union(parts[a], parts[b]);
+                            parts.remove(b);
+                            merged = true;
+                            break 'outer;
+                        }
+                    }
+                }
+                if !merged {
+                    break;
+                }
+            }
+            let px: Vec<RECT> = parts.iter().map(|r| RECT {
+                left: (r.left * scale).floor() as i32,
+                top: (r.top * scale).floor() as i32,
+                right: ((r.right * scale).ceil() as i32 + 1).min(pw as i32),
+                bottom: ((r.bottom * scale).ceil() as i32 + 1).min(ph as i32),
+            }).filter(|r| r.right > r.left && r.bottom > r.top).collect();
+            if self.layer.set_parts(&self.gfx, pw, ph, &px).is_err() {
+                return;
+            }
             self.hits.clear();
-            let wall = self.wall_brush(&dc);
             let now = chrono::Local::now();
             let caret_on = (self.caret_at.elapsed().as_millis() / 530) % 2 == 0;
             let n = self.views.len();
@@ -739,18 +790,32 @@ mod imp {
                 }
             }
             self.take_drops();
-            self.paint_apps(&dc, wall.as_ref());
-            for i in 0..n {
-                self.paint_view(&dc, base, i, wall.as_ref(), now, caret_on);
+            for (part, r) in parts.iter().zip(px.iter()) {
+                let Ok(dc) = self.layer.begin_part(*r, scale) else { continue };
+                let mut base = Matrix3x2::identity();
+                unsafe { dc.GetTransform(&mut base) };
+                let wall = self.wall_brush(&dc);
+                // each thing is drawn in the one part that holds it
+                if full || apps_box.is_some_and(|b| overlaps(b, *part)) {
+                    self.paint_apps(&dc, wall.as_ref());
+                }
+                for i in 0..n {
+                    if full || view_boxes.get(i).is_some_and(|b| overlaps(*b, *part)) {
+                        self.paint_view(&dc, base, i, wall.as_ref(), now, caret_on);
+                    }
+                }
+                if full || menu_box.is_some_and(|b| overlaps(b, *part)) {
+                    self.paint_app_menu(&dc);
+                }
+                if self.edit {
+                    self.paint_edit_bar(&dc);
+                }
+                if self.gallery.is_some() {
+                    self.paint_gallery(&dc, base, wall.as_ref(), now);
+                }
+                self.layer.end_part(&dc);
             }
-            self.paint_app_menu(&dc);
-            if self.edit {
-                self.paint_edit_bar(&dc);
-            }
-            if self.gallery.is_some() {
-                self.paint_gallery(&dc, base, wall.as_ref(), now);
-            }
-            let _ = self.layer.end(&self.gfx);
+            self.layer.commit(&self.gfx);
             self.update_region();
             self.dirty = false;
         }
