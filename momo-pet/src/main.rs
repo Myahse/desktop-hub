@@ -12,6 +12,7 @@ mod brain;
 mod chat;
 mod draw;
 mod eyes;
+mod memory;
 mod notes;
 mod ollama;
 mod pet;
@@ -123,7 +124,7 @@ fn menu(hwnd: HWND, opens_folders: bool, watching: bool) -> u32 {
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return 0 };
         let _ = AppendMenuW(m, MF_STRING, 20, w!("Talk to Momo..."));
-        let _ = AppendMenuW(m, MF_STRING, 21, w!("Momo's notes"));
+        let _ = AppendMenuW(m, MF_STRING, 21, w!("What I remember..."));
         let _ = AppendMenuW(m, MF_STRING | if watching { MF_CHECKED } else { MF_UNCHECKED }, 22, w!("Momo reads my screen && messages"));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(m, MF_STRING, 1, w!("Wave"));
@@ -198,6 +199,35 @@ fn about(s: &pet::Soul) {
     });
 }
 
+/// the first two sentences of an answer, for the island (his "✓ Noted" lines kept apart)
+fn short(t: &str) -> String {
+    let main: Vec<&str> = t.lines().filter(|l| !l.trim_start().starts_with('\u{2713}')).collect();
+    let main = main.join(" ");
+    let mut out = String::new();
+    let mut n = 0;
+    for (i, c) in main.char_indices() {
+        out.push(c);
+        if matches!(c, '.' | '!' | '?') && main[i + c.len_utf8()..].starts_with(' ') {
+            n += 1;
+            if n == 2 {
+                break;
+            }
+        }
+    }
+    let mut out = out.trim().to_string();
+    if out.chars().count() > 220 {
+        out = out.chars().take(217).collect::<String>() + "\u{2026}";
+    }
+    if let Some(noted) = t.lines().find(|l| l.trim_start().starts_with('\u{2713}')) {
+        out = format!("{out} {}", noted.trim());
+    }
+    if out.is_empty() {
+        t.trim().chars().take(220).collect()
+    } else {
+        out
+    }
+}
+
 /// `momo-pet --selftest`: prints what his eyes and brain see (for checking, debug console).
 fn selftest() {
     unsafe {
@@ -233,8 +263,8 @@ fn selftest() {
         }
         for q in ["Hi Momo! What's planned for tomorrow?", "Remind me to buy bread tomorrow at 8am", "the dinner with Sam is cancelled, remove it"] {
             let t0 = Instant::now();
-            brain::ask(vec![("user".into(), q.into())]);
-            if let Ok(brain::Said::Reply(r)) = rx.recv_timeout(Duration::from_secs(200)) {
+            brain::ask(vec![("user".into(), q.into())], false);
+            if let Ok(brain::Said::Reply(r, _)) = rx.recv_timeout(Duration::from_secs(200)) {
                 println!("ask {:.1}s {q:?}\n   -> {r}", t0.elapsed().as_secs_f32());
             }
         }
@@ -351,6 +381,7 @@ fn main() {
         let mut beats = 0u32;
         let mut canvas = draw::Canvas::new(cw, ch);
         let mut chat = chat::Chat::new();
+        let mut memory = memory::Memory::new();
         let mut last_due = Instant::now();
         // his own island notes come back as "notify" from widget_desktop: don't jump at those
         let mut quiet_until = Instant::now();
@@ -364,6 +395,9 @@ fn main() {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
                     break 'run;
+                }
+                if memory.key(&msg) {
+                    continue;
                 }
                 if let Some(text) = chat.key(&msg) {
                     if text.is_empty() && !chat.open {
@@ -437,10 +471,7 @@ fn main() {
                             chat.show((momo.x, momo.y), height, true);
                             momo.command("chat", None);
                         }
-                        21 => {
-                            chat.show((momo.x, momo.y), height, true);
-                            chat.send("notes");
-                        }
+                        21 => memory.show((momo.x, momo.y)),
                         22 => {
                             let on = !brain::watching();
                             brain::set_watching(on);
@@ -505,6 +536,20 @@ fn main() {
                             momo.command(if chat.waiting { "think" } else { "chat" }, None);
                         }
                     }
+                    "memory" => memory.show((momo.x, momo.y)),
+                    // from Desktop Hub's island: answered in the island, the bubble stays shut
+                    "ask" => {
+                        if let Some(t) = ev.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                            chat.ask_quiet(t);
+                            momo.command("think", None);
+                        }
+                    }
+                    "note" => {
+                        if let Some(t) = ev.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                            brain::quick_note(t.to_string());
+                            momo.command("think", None);
+                        }
+                    }
                     _ => momo.command(&ev.event, ev.x),
                 }
             }
@@ -519,12 +564,26 @@ fn main() {
             // the assistant: answers, notes he took, reminders that are due
             while let Ok(said) = said.try_recv() {
                 match said {
-                    brain::Said::Reply(t) => {
+                    brain::Said::Reply(t, false) => {
                         chat.reply(&t);
                         momo.command(if chat.open { "answer" } else { "happy" }, None);
+                        memory.refresh();
+                    }
+                    brain::Said::Reply(t, true) => {
+                        chat.reply_quiet(&t);
+                        quiet_until = Instant::now() + Duration::from_secs(3);
+                        ws::island("Momo", &short(&t), "momo");
+                        momo.command(if chat.open { "answer" } else { "chat_end" }, None);
+                        memory.refresh();
+                    }
+                    brain::Said::Island(title, body, icon) => {
+                        quiet_until = Instant::now() + Duration::from_secs(3);
+                        ws::island(&title, &body, &icon);
+                        momo.command("happy", None);
                     }
                     brain::Said::Noted(n) => {
-                        let when = n.due.as_deref().map(|d| format!(" ({})", notes::nice(d))).unwrap_or_default();
+                        let when = n.due.as_deref().map(|d| format!(" \u{2014} {}", notes::nice(d))).unwrap_or_default();
+                        memory.refresh();
                         quiet_until = Instant::now() + Duration::from_secs(3);
                         ws::island("Momo noted", &format!("{}{when}", n.text), if n.kind == "event" { "calendar" } else { "note" });
                         momo.command("noted", None);
@@ -547,6 +606,9 @@ fn main() {
                 }
             }
             chat.follow((momo.x, momo.y), height);
+            if memory::CLEAR_CHAT.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                chat.clear_history();
+            }
 
             beats += world.beat as u32;
             momo.update(&anims, &world, dt);

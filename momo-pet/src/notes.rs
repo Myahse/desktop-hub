@@ -117,6 +117,42 @@ impl Store {
         Some(t)
     }
 
+    /// changed on his memory page: new text and time (a new time is reminded again)
+    pub fn edit(&mut self, id: u64, text: &str, due: Option<String>) -> bool {
+        let Some(n) = self.notes.iter_mut().find(|n| n.id == id) else { return false };
+        let text = text.trim();
+        if !text.is_empty() {
+            n.text = text.chars().take(200).collect();
+        }
+        let due = due.and_then(|d| parse(&d)).map(fmt);
+        if due != n.due {
+            n.reminded = false;
+            n.early = false;
+            if n.kind == "remember" && due.is_some() {
+                n.kind = "reminder".into();
+            }
+            n.due = due;
+        }
+        self.save();
+        true
+    }
+
+    pub fn set_done(&mut self, id: u64, done: bool) {
+        if let Some(n) = self.notes.iter_mut().find(|n| n.id == id) {
+            n.done = done;
+            if !done && n.due.as_deref().and_then(parse).is_some_and(|d| d > now()) {
+                n.reminded = false;
+                n.early = false;
+            }
+            self.save();
+        }
+    }
+
+    pub fn delete(&mut self, id: u64) {
+        self.notes.retain(|n| n.id != id);
+        self.save();
+    }
+
     /// forget finished notes after two weeks, keep at most 300
     fn tidy(&mut self) {
         let old = now() - 14 * 24 * 60;

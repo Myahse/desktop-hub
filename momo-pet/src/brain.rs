@@ -17,8 +17,10 @@ use std::time::{Duration, Instant};
 pub enum Said {
     /// he wrote a note by himself (from the screen or a message)
     Noted(Note),
-    /// his answer in the chat, and the notes it made
-    Reply(String),
+    /// his answer, and the notes it made; true: it was asked from the island (send it there)
+    Reply(String, bool),
+    /// a short line for Desktop Hub's island: title, body, icon
+    Island(String, String, String),
 }
 
 static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
@@ -146,7 +148,7 @@ pub fn extract(text: &str) {
 }
 
 /// You said something in the chat bubble: he answers (on a worker thread).
-pub fn ask(history: Vec<(String, String)>) {
+pub fn ask(history: Vec<(String, String)>, island: bool) {
     std::thread::spawn(move || {
         let (chosen, listing) = {
             let s = store();
@@ -155,11 +157,12 @@ pub fn ask(history: Vec<(String, String)>) {
         let model = match ollama::pick(chosen.as_deref()) {
             Ok(m) => m,
             Err(e) if e.contains("not running") => {
-                return say(Said::Reply("I can't reach my brain: Ollama isn't running. Start Ollama and talk to me again!".into()))
+                return say(Said::Reply("I can't reach my brain: Ollama isn't running. Start Ollama and talk to me again!".into(), island))
             }
             Err(_) => {
                 return say(Said::Reply(
                     "I don't have a brain yet: no model is installed in Ollama. Once one is (for example `ollama pull qwen3:4b`), I can chat, take notes and remind you.".into(),
+                    island,
                 ))
             }
         };
@@ -188,7 +191,7 @@ pub fn ask(history: Vec<(String, String)>) {
         THINKING.store(false, Ordering::Relaxed);
         let text = match r {
             Ok(t) => t,
-            Err(e) => return say(Said::Reply(format!("Hmm, my brain hiccupped ({e}). Try again?"))),
+            Err(e) => return say(Said::Reply(format!("Hmm, my brain hiccupped ({e}). Try again?"), island)),
         };
         // pull out the NOTE: / DONE: lines
         let mut said = Vec::new();
@@ -249,7 +252,7 @@ pub fn ask(history: Vec<(String, String)>) {
         if out.is_empty() {
             out = "\u{1F43E}".into();
         }
-        say(Said::Reply(out.clone()));
+        say(Said::Reply(out.clone(), island));
         // He said yes to keeping something but wrote no note: pull it out of the exchange,
         // so a "Sure, I'll remind you!" is never forgotten.
         if !noted && asks_to_keep(&asked) && agrees(&out) {
@@ -277,4 +280,41 @@ fn agrees(text: &str) -> bool {
     ];
     let l = text.to_lowercase();
     WORDS.iter().any(|w| l.contains(w))
+}
+
+/// "note" from the island: one note out of a line like "call Sam tomorrow 6pm" (the model reads
+/// the time); without a model the line is kept as it is. Tells the island what was kept.
+pub fn quick_note(text: String) {
+    std::thread::spawn(move || {
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let model = store().model.clone();
+        let mut note = (text.clone(), None::<String>);
+        if let Ok(model) = ollama::pick(model.as_deref()) {
+            let system = format!(
+                "Turn the user's line into one note for their agenda. Now it is {}. Calendar: {}. Use this calendar for day names. \
+                 Answer with JSON only: {{\"text\":\"the thing itself, short, same language, without the time words\",\"when\":\"YYYY-MM-DD HH:MM (24 h, local) or empty when no day or time is given\"}}. \
+                 A day without a time: 09:00. A time without a day: today, or tomorrow if that time has passed.",
+                notes::now_line(),
+                notes::week()
+            );
+            THINKING.store(true, Ordering::Relaxed);
+            let r = ollama::chat(&model, &[("system".into(), system), ("user".into(), text.clone())], true, Duration::from_secs(120));
+            THINKING.store(false, Ordering::Relaxed);
+            if let Some(v) = r.ok().and_then(|r| serde_json::from_str::<serde_json::Value>(&r).ok()) {
+                if let Some(t) = v["text"].as_str().filter(|t| t.trim().len() >= 2) {
+                    note.0 = t.trim().to_string();
+                }
+                note.1 = v["when"].as_str().filter(|w| notes::parse(w).is_some()).map(String::from);
+            }
+        }
+        let kind = if note.1.is_some() { "reminder" } else { "remember" };
+        let added = store().add(&note.0, kind, note.1, "island");
+        match added {
+            Some(n) => say(Said::Noted(n)),
+            None => say(Said::Island("Momo".into(), format!("I already have that: {}", note.0), "note".into())),
+        }
+    });
 }

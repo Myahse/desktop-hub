@@ -44,8 +44,12 @@ llama3.2, qwen2.5... in that order). No model installed yet: he says so in the c
 - **Talk to him**: click Momo (or right-click > *Talk to Momo...*). A small chat bubble opens above
   him; type, Enter sends, Esc closes. He sits down with his glasses while you talk. Ask him to
   remember something or to remind you ("remind me to call Sam tomorrow at 6") and he writes it down.
-  Tell him a note is done and he crosses it off. Type `notes` (or right-click > *Momo's notes*) to see
-  them all, without the model.
+  Tell him a note is done and he crosses it off. Type `notes` to see them all, without the model.
+  Your talk with him is kept in `%APPDATA%\MomoPet\chat.json` (last 40 lines).
+- **His memory page** (right-click > *What I remember...*, `src/memory.rs`): his notes with their
+  time and kind; pick one to change its text or time (`YYYY-MM-DD HH:MM`, or just `18:30` for
+  today), mark it done / not done, or delete it; write a new one with nothing picked; your recent
+  talk with him, and *Clear chat*.
 - **He looks while you work** (right-click > *Momo reads my screen & messages*, on by default):
   every minute the new chat and mail notifications (WhatsApp, Telegram, Messenger, Discord, Outlook,
   Gmail..., also those Phone Link brings from your phone), every 3 minutes the window you are
@@ -125,6 +129,9 @@ Send one JSON object per text message; he answers `{"ok":true}` (or `{"ok":false
 | `{"event":"drop"}` | falls from above (fun for "look here") |
 | `{"event":"quit"}` | closes the pet |
 | `{"event":"say","text":"remind me to call Sam at 6"}` | opens his chat bubble (without taking the keyboard) and answers that line as if you typed it |
+| `{"event":"ask","text":"what do I have tomorrow?"}` | answers like a chat line, without opening the bubble; the answer (first two sentences) goes to the island as `{"island":{"title":"Momo","body":"...","icon":"momo"}}` and into the saved chat |
+| `{"event":"note","text":"call the plumber friday 9am"}` | the model reads the time and he keeps it as a note; confirmed to the island as `{"island":{"title":"Momo noted","body":"call the plumber — Fri 25 Dec 9:00","icon":"note"}}` |
+| `{"event":"memory"}` | opens his memory page |
 | `{"event":"subscribe"}` | from then on, that connection carries Momo's notes and reminders **to you**: `{"island":{"title":"Momo noted","body":"Dinner with Sam (tomorrow 19:00)","icon":"note"}}` (icon: `note`, `calendar`, `bell`), and a ping every 25 s |
 
 Sent by **widget_desktop** (`src-tauri/src/momo_link.rs`, hooked in `native_bar/imp/island.rs`):

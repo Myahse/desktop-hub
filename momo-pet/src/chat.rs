@@ -320,7 +320,7 @@ impl Chat {
         self.waiting = true;
         self.add("Momo:", "\u{2026}");
         self.set_hint("thinking\u{2026}");
-        crate::brain::ask(self.history.clone());
+        crate::brain::ask(self.history.clone(), false);
     }
 
     /// his answer arrived
@@ -341,6 +341,32 @@ impl Chat {
         self.set_hint("Enter to send \u{00B7} Esc to close");
     }
 
+    /// a question from Desktop Hub's island: answered there, kept in the talk (bubble stays shut)
+    pub fn ask_quiet(&mut self, text: &str) {
+        self.add("You:", text);
+        self.history.push(("user".into(), text.to_string()));
+        save_history(&self.history);
+        crate::brain::ask(self.history.clone(), true);
+    }
+
+    /// the answer to an island question: into the talk, without touching the bubble's state
+    pub fn reply_quiet(&mut self, text: &str) {
+        self.add("Momo:", text);
+        self.history.push(("assistant".into(), text.to_string()));
+        if self.history.len() > 40 {
+            self.history.drain(..self.history.len() - 40);
+        }
+        save_history(&self.history);
+    }
+
+    /// forget the talk (from his memory page)
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+        save_history(&self.history);
+        self.shown.clear();
+        self.refresh();
+    }
+
     /// something he wants to tell you (a reminder, a note he took)
     pub fn tell(&mut self, text: &str) {
         self.add("Momo:", text);
@@ -352,7 +378,7 @@ fn history_path() -> Option<std::path::PathBuf> {
     std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join("MomoPet").join("chat.json"))
 }
 
-fn load_history() -> Vec<(String, String)> {
+pub fn load_history() -> Vec<(String, String)> {
     history_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| serde_json::from_str::<Vec<(String, String)>>(&t).ok())
