@@ -12,6 +12,7 @@ pub(crate) mod gfx;
 pub(crate) mod icons;
 #[cfg(windows)]
 pub(crate) mod genie;
+pub(crate) mod overview;
 mod calc;
 pub mod live;
 mod style;
@@ -212,6 +213,25 @@ mod imp {
     pub const WM_APP_QUIT: u32 = WM_APP + 43;
     /// A button went down somewhere on screen while a popover is open.
     const WM_APP_OUTSIDE: u32 = WM_APP + 44;
+    /// A hot corner asks for Start (wparam 1) or Spotlight (2).
+    const WM_APP_CORNER: u32 = WM_APP + 46;
+    /// Alt+Space opens Spotlight.
+    const HOTKEY_SPOT: i32 = 0xB001;
+
+    /// A hot corner fired (on its own thread): Start and Spotlight open on the bar's thread.
+    fn corner_act(c: super::overview::Corner) {
+        let w = match c {
+            super::overview::Corner::Start => 1,
+            super::overview::Corner::Search => 2,
+            _ => return,
+        };
+        let h = BAR_HWND.load(Ordering::SeqCst);
+        if h != 0 {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(h as *mut _)), WM_APP_CORNER, WPARAM(w), LPARAM(0));
+            }
+        }
+    }
 
     /// Sound level for the music popover's bars (f32 bits), and whether to keep reading it.
     static LEVEL: AtomicU32 = AtomicU32::new(0);
@@ -2944,6 +2964,19 @@ mod imp {
                     self.island_take_feed();
                     Some(LRESULT(0))
                 }
+                // WM_HOTKEY
+                0x0312 if wparam.0 as i32 == HOTKEY_SPOT => {
+                    self.open_spotlight();
+                    Some(LRESULT(0))
+                }
+                WM_APP_CORNER => {
+                    match wparam.0 {
+                        1 => self.open_start(),
+                        2 => self.open_spotlight(),
+                        _ => {}
+                    }
+                    Some(LRESULT(0))
+                }
                 WM_APP_WAKE => {
                     self.take_search_results();
                     self.take_start_apps();
@@ -3248,6 +3281,14 @@ mod imp {
             spawn_data_thread(app.clone(), data);
             let feed = island::start_feeds(&app);
             SetTimer(Some(hwnd), TIMER_TICK, 500, None);
+            // Alt+Space: Spotlight; and the hot corners
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::RegisterHotKey(
+                Some(hwnd),
+                HOTKEY_SPOT,
+                windows::Win32::UI::Input::KeyboardAndMouse::MOD_ALT | windows::Win32::UI::Input::KeyboardAndMouse::MOD_NOREPEAT,
+                0x20,
+            );
+            super::overview::start_corners(corner_act);
             // the screen's brightness, as Windows changes it (for the island)
             let _ = windows::Win32::System::Power::RegisterPowerSettingNotification(
                 windows::Win32::Foundation::HANDLE(hwnd.0),

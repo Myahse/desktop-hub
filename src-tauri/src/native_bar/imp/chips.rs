@@ -379,6 +379,23 @@ impl Bar {
         }
     }
 
+    /// Alt+Space or a hot corner: the search, big in the middle of the screen.
+    pub(super) fn open_spotlight(&mut self) {
+        if self.popover.as_ref().is_some_and(|p| p.kind == Kind::Search && p.spot) {
+            self.close_popover();
+            return;
+        }
+        // anchored anywhere: it moves to the middle right away
+        let anchor = self.rects.search.unwrap_or(D2D_RECT_F { left: 0.0, top: 0.0, right: 1.0, bottom: 1.0 });
+        if self.open_popover(Kind::Search, anchor, 0) {
+            if let Some(p) = self.popover.as_mut() {
+                p.make_spot();
+            }
+            self.search_selected = 0;
+            self.take_keyboard();
+        }
+    }
+
     /// Recomputes the live chips' values (once a second); re-lays the bar out when a
     /// value's width changes.
     pub(super) fn refresh_live(&mut self) {

@@ -178,6 +178,8 @@ const CLOSE_S: f32 = 0.14;
 
 pub struct Popover {
     pub kind: Kind,
+    /// Spotlight: the search card big in the middle of the screen, growing downward.
+    pub spot: bool,
     pub hwnd: HWND,
     layer: Layer,
     pub screen: RECT,
@@ -314,6 +316,7 @@ impl Popover {
         }
         Some(Self {
             kind,
+            spot: false,
             hwnd,
             layer,
             screen,
@@ -359,11 +362,31 @@ impl Popover {
         let (_, h) = size_of(self.kind, rows);
         let dh = ((h - self.h) * self.scale).round() as i32;
         self.h = h;
-        self.screen.top -= dh;
+        if self.spot {
+            self.screen.bottom += dh;
+        } else {
+            self.screen.top -= dh;
+        }
         let (l, t) = (self.screen.left, self.screen.top);
         let (w, ht) = (self.screen.right - l, self.screen.bottom - t);
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), l, t, w, ht, SWP_NOACTIVATE);
+        }
+    }
+
+    /// Turns the search card into Spotlight: wider, in the upper middle of the screen.
+    pub fn make_spot(&mut self) {
+        self.spot = true;
+        self.w = 600.0;
+        let s = self.scale;
+        let m = (MARGIN * s).round() as i32;
+        let pw = ((self.w + 2.0 * MARGIN) * s).ceil() as i32;
+        let ph = ((self.h + 2.0 * MARGIN) * s).ceil() as i32;
+        let left = (self.mon.left + self.mon.right) / 2 - (self.w * s / 2.0) as i32 - m;
+        let top = self.mon.top + (self.mon.bottom - self.mon.top) / 5 - m;
+        self.screen = RECT { left, top, right: left + pw, bottom: top + ph };
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), left, top, pw, ph, SWP_NOACTIVATE);
         }
     }
 
