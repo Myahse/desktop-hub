@@ -29,7 +29,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE, VK_RETURN};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus, VK_ESCAPE, VK_RETURN};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -38,7 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostMessageW, RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow,
     TranslateMessage, UpdateLayeredWindow, HMENU, HWND_TOPMOST, IDC_ARROW, IDC_IBEAM, MSG, SWP_NOACTIVATE, SW_HIDE,
     SW_SHOWNOACTIVATE, ULW_ALPHA, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CHAR, WM_COMMAND, WM_CTLCOLOREDIT,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_PAINT, WM_SETFONT, WM_TIMER, WNDCLASSW, WS_CHILD, WS_EX_LAYERED,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETFONT, WM_TIMER, WNDCLASSW, WS_CHILD, WS_EX_LAYERED,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
@@ -79,7 +79,10 @@ const WM_SHOW: u32 = WM_APP + 41;
 const TIMER: usize = 1;
 const EDIT_ID: usize = 7;
 /// How long the card stays up untouched.
-const LINGER: Duration = Duration::from_secs(15);
+const LINGER: Duration = Duration::from_secs(8);
+
+/// Where a press on the card started (screen y), for swiping it away.
+static PRESS_Y: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(i32::MIN);
 const EM_SETCUEBANNER: u32 = 0x1501;
 const EM_SETMARGINS: u32 = 0xD3;
 const EN_SETFOCUS: u32 = 0x0100;
@@ -597,7 +600,37 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             }
             LRESULT(0)
         }
+        // Swipe it up (press, drag up) or scroll up over it: it goes away.
+        WM_LBUTTONDOWN => {
+            PRESS_Y.store(((lp.0 >> 16) & 0xffff) as i16 as i32, std::sync::atomic::Ordering::SeqCst);
+            let _ = SetCapture(hwnd);
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let start = PRESS_Y.load(std::sync::atomic::Ordering::SeqCst);
+            if start != i32::MIN && wp.0 & 0x0001 != 0 {
+                let y = ((lp.0 >> 16) & 0xffff) as i16 as i32;
+                let s = ui(|u| u.s.max(1.0)).unwrap_or(1.0);
+                if start - y > (14.0 * s) as i32 {
+                    PRESS_Y.store(i32::MIN, std::sync::atomic::Ordering::SeqCst);
+                    let _ = ReleaseCapture();
+                    hide(hwnd);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            if ((wp.0 >> 16) & 0xffff) as i16 > 0 {
+                hide(hwnd);
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
+            let _ = ReleaseCapture();
+            if PRESS_Y.swap(i32::MIN, std::sync::atomic::Ordering::SeqCst) == i32::MIN {
+                // the press already swiped the card away
+                return LRESULT(0);
+            }
             let p = POINT { x: (lp.0 & 0xffff) as i16 as i32, y: ((lp.0 >> 16) & 0xffff) as i16 as i32 };
             let Some((rect, s, host, edit)) = ui(|u| (u.rect, u.s.max(1.0), HWND(u.host as *mut _), HWND(u.edit as *mut _))) else { return LRESULT(0) };
             let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);

@@ -237,6 +237,8 @@ impl IHit {
 
 pub(super) struct Island {
     pub hwnd: HWND,
+    /// Where a press started (island y), for swiping a message away.
+    press_y: Option<f32>,
     layer: Layer,
     w: Spring,
     h: Spring,
@@ -324,6 +326,7 @@ impl Island {
             let now = Instant::now();
             Some(Island {
                 hwnd,
+                press_y: None,
                 layer,
                 w: Spring::at(120.0),
                 h: Spring::at(COMPACT_H),
@@ -2074,6 +2077,13 @@ impl Bar {
         let (x, y) = (px - (fw / 2.0 - isl.w.x / 2.0), py - pad);
         match msg {
             WM_MOUSEMOVE => {
+                // a message showing: swipe it up to send it away (and any waiting behind it)
+                if wparam.0 & 0x0001 != 0 && isl.view == View::Toast && isl.press_y.is_some_and(|py| py - y > 12.0) {
+                    isl.press_y = None;
+                    isl.pressed = IHit::None;
+                    isl.dismiss_toasts();
+                    return Some(LRESULT(0));
+                }
                 if !isl.tracking {
                     let mut tme = TRACKMOUSEEVENT {
                         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -2115,10 +2125,12 @@ impl Bar {
             }
             WM_LBUTTONDOWN => {
                 isl.pressed = isl.hit(x, y);
+                isl.press_y = Some(y);
                 isl.busy = true;
                 Some(LRESULT(0))
             }
             WM_LBUTTONUP => {
+                isl.press_y = None;
                 let hit = isl.hit(x, y);
                 let pressed = std::mem::replace(&mut isl.pressed, IHit::None);
                 isl.busy = true;
@@ -2133,6 +2145,11 @@ impl Bar {
                 Some(LRESULT(0))
             }
             WM_MOUSEWHEEL => {
+                // scrolling up over a message sends it away
+                if isl.view == View::Toast && ((wparam.0 >> 16) & 0xffff) as i16 > 0 {
+                    isl.dismiss_toasts();
+                    return Some(LRESULT(0));
+                }
                 if self.media.is_some() {
                     let delta = ((wparam.0 >> 16) & 0xffff) as i16;
                     self.wheel(Hit::Music, delta);
@@ -2245,6 +2262,15 @@ pub(super) extern "system" fn island_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
 }
 
 impl Island {
+    /// Sends the messages showing and waiting away, and settles back down.
+    fn dismiss_toasts(&mut self) {
+        self.toasts.clear();
+        self.toast_gap = None;
+        self.grow = Grow::Compact;
+        self.hover = false;
+        self.busy = true;
+    }
+
     /// Not hovered and not grown: only its music meter moves.
     pub(super) fn resting(&self) -> bool {
         !self.hover && self.grow == Grow::Compact
