@@ -11,6 +11,7 @@ mod music;
 mod news;
 mod notes;
 mod settings;
+mod welcome;
 mod topics;
 mod youtube;
 
@@ -32,9 +33,10 @@ pub enum Page {
     Ambient,
     Connect,
     Settings,
+    Welcome,
 }
 
-pub const PAGES: [(Page, &str, &str); 11] = [
+pub const PAGES: [(Page, &str, &str); 12] = [
     (Page::Brief, "Brief", "brief"),
     (Page::News, "News", "news"),
     (Page::Topics, "Topics", "hash"),
@@ -46,6 +48,7 @@ pub const PAGES: [(Page, &str, &str); 11] = [
     (Page::Ambient, "Ambient", "bulb"),
     (Page::Connect, "Connect", "link"),
     (Page::Settings, "Settings", "settings"),
+    (Page::Welcome, "Welcome", "sparkle"),
 ];
 
 impl Page {
@@ -106,6 +109,7 @@ pub struct Pages {
     ambient: ambient::Ambient,
     connect: connect::Connect,
     settings: settings::Settings,
+    welcome: welcome::Welcome,
 }
 
 impl Pages {
@@ -122,6 +126,7 @@ impl Pages {
             ambient: ambient::Ambient::new(),
             connect: connect::Connect::new(),
             settings: settings::Settings::new(),
+            welcome: welcome::Welcome::new(),
         }
     }
 
@@ -138,6 +143,7 @@ impl Pages {
             Page::Ambient => self.ambient.paint(ui, ctx),
             Page::Connect => self.connect.paint(ui, ctx),
             Page::Settings => self.settings.paint(ui, ctx),
+            Page::Welcome => self.welcome.paint(ui, ctx),
         }
     }
 }

@@ -7,6 +7,15 @@ use crate::native_bar::gfx::rect;
 use crate::native_hub::ui::{th, Btn, Ui};
 use tauri::Manager;
 
+/// What a backup or restore running on a worker has to say.
+static BACKUP_NOTE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn backup_note(s: String) {
+    if let Ok(mut n) = BACKUP_NOTE.lock() {
+        *n = Some(s);
+    }
+}
+
 pub struct Settings {
     /// dock_bar_prefs as last read
     prefs: serde_json::Map<String, serde_json::Value>,
@@ -170,7 +179,52 @@ impl Settings {
             let _ = ctx.app.opener().open_url("https://github.com/Myahse/desktop-hub/blob/main/docs/FEATURES.md", None::<&str>);
         }
 
-        let foot = momo.bottom + 16.0;
+        // —— your setup: save it, bring it back ——
+        if let Some(n) = BACKUP_NOTE.lock().ok().and_then(|mut n| n.take()) {
+            self.note = Some(n);
+        }
+        let setup = rect(a.left, momo.bottom + 18.0, a.right - a.left, 100.0);
+        ui.card(setup, 18.0, false);
+        ui.text("Your setup", rect(setup.left + 18.0, setup.top + 14.0, 300.0, 20.0), 14.5, 700, th::TEXT);
+        ui.para_lines(
+            "Save everything (settings, widgets, notes, Momo's memory) to a file, to move to another PC or after a reinstall. Saved passwords are never included.",
+            setup.left + 18.0,
+            setup.top + 38.0,
+            setup.right - setup.left - 380.0,
+            11.5,
+            500,
+            th::MUTED,
+            3,
+        );
+        if ui.button(rect(setup.right - 350.0, setup.top + 33.0, 160.0, 34.0), "Save a backup", Btn::Primary) {
+            let app = ctx.app.clone();
+            self.note = Some("Saving…".into());
+            std::thread::spawn(move || match crate::backup::export(&app) {
+                Ok(p) => {
+                    let _ = std::process::Command::new("explorer.exe").arg(format!("/select,{}", p.display())).spawn();
+                    backup_note(format!("Saved: {}", p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()));
+                }
+                Err(e) => backup_note(format!("Couldn't save the backup ({e})")),
+            });
+        }
+        if ui.button(rect(setup.right - 178.0, setup.top + 33.0, 160.0, 34.0), "Restore…", Btn::Ghost) {
+            let app = ctx.app.clone();
+            std::thread::spawn(move || {
+                let Some(path) = crate::backup::pick_file() else { return };
+                match crate::backup::import(&app, &path) {
+                    Ok(()) => {
+                        backup_note("Restored. Desktop Hub restarts to use it…".into());
+                        // Momo reads his files when he starts: send him off, Desktop Hub brings him back
+                        crate::pet::stop();
+                        std::thread::sleep(std::time::Duration::from_millis(2500));
+                        app.restart();
+                    }
+                    Err(e) => backup_note(format!("Couldn't restore ({e})")),
+                }
+            });
+        }
+
+        let foot = setup.bottom + 16.0;
         let line = self.note.clone().unwrap_or_else(|| "The taskbar's theme, island colours and chips are in Start → Taskbar settings.".into());
         ui.text(&line, rect(a.left, foot, a.right - a.left, 20.0), 12.0, 500, if self.note.is_some() { th::ACCENT } else { th::MUTED });
     }

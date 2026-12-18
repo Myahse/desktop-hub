@@ -43,6 +43,7 @@ mod notch_panel;
 mod notch_native;
 mod audio_out;
 mod autostart;
+mod backup;
 mod bluetooth;
 mod calls;
 mod island_extras;
@@ -182,6 +183,20 @@ pub fn run() {
                 .build(app)?;
             boot_log::step("setup:tray");
             updater::start(app.handle().clone());
+            // the first start: the welcome tour (once)
+            {
+                let h = app.handle().clone();
+                let seen = h.try_state::<db::DbState>().and_then(|d| db::get_setting(&d.lock(), "welcome_seen").ok()).is_some();
+                if !seen || std::env::var("LUCENT_PROBE_WELCOME").is_ok_and(|v| v == "1") {
+                    if let Some(d) = h.try_state::<db::DbState>() {
+                        let _ = db::set_setting(&d.lock(), "welcome_seen", "1");
+                    }
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(10));
+                        native_hub::open_page(&h, "welcome");
+                    });
+                }
+            }
             // LUCENT_PROBE_SETTINGS=1: opens Hub → Settings shortly after start (testing)
             if std::env::var("LUCENT_PROBE_SETTINGS").is_ok_and(|v| v == "1") {
                 let h = app.handle().clone();
