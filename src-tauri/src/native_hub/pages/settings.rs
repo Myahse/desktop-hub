@@ -23,6 +23,7 @@ pub struct Settings {
     momo: bool,
     loaded: bool,
     note: Option<String>,
+    anilist: String,
 }
 
 /// (key in the taskbar's settings, label, hint, default)
@@ -41,7 +42,7 @@ const LOOK: [(&str, &str, &str, bool); 3] = [
 
 impl Settings {
     pub fn new() -> Self {
-        Self { prefs: serde_json::Map::new(), startup: false, momo: false, loaded: false, note: None }
+        Self { prefs: serde_json::Map::new(), startup: false, momo: false, loaded: false, note: None, anilist: String::new() }
     }
 
     fn load(&mut self, app: &tauri::AppHandle) {
@@ -49,6 +50,7 @@ impl Settings {
         self.prefs = get("dock_bar_prefs").and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default();
         self.momo = get("shimeji_enabled").as_deref() == Some("1");
         self.startup = crate::autostart::is_on();
+        self.anilist = get("anilist_user").unwrap_or_default();
         self.loaded = true;
     }
 
@@ -224,7 +226,30 @@ impl Settings {
             });
         }
 
-        let foot = setup.bottom + 16.0;
+        // —— anime & manga ——
+        let ani = rect(a.left, setup.bottom + 18.0, a.right - a.left, 92.0);
+        ui.card(ani, 18.0, false);
+        ui.text("Anime & manga", rect(ani.left + 18.0, ani.top + 14.0, 300.0, 20.0), 14.5, 700, th::TEXT);
+        ui.para_lines(
+            "Your AniList user name: the Watching and Manga widgets show your lists, and the island tells you when an episode or chapter is out.",
+            ani.left + 18.0,
+            ani.top + 38.0,
+            ani.right - ani.left - 400.0,
+            11.5,
+            500,
+            th::MUTED,
+            3,
+        );
+        let (_, entered) = ui.field("set-anilist", rect(ani.right - 370.0, ani.top + 30.0, 230.0, 34.0), &mut self.anilist, "AniList user name");
+        if ui.button(rect(ani.right - 128.0, ani.top + 30.0, 110.0, 34.0), "Save", Btn::Ghost) || entered {
+            if let Some(db) = ctx.app.try_state::<crate::db::DbState>() {
+                let _ = crate::db::set_setting(&db.lock(), "anilist_user", self.anilist.trim());
+            }
+            crate::otaku::reset();
+            self.note = Some(if self.anilist.trim().is_empty() { "AniList name removed".into() } else { format!("Saved: {}", self.anilist.trim()) });
+        }
+
+        let foot = ani.bottom + 16.0;
         let line = self.note.clone().unwrap_or_else(|| "The taskbar's theme, island colours and chips are in Start → Taskbar settings.".into());
         ui.text(&line, rect(a.left, foot, a.right - a.left, 20.0), 12.0, 500, if self.note.is_some() { th::ACCENT } else { th::MUTED });
     }

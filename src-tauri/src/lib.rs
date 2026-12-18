@@ -44,6 +44,8 @@ mod notch_native;
 mod audio_out;
 mod autostart;
 mod backup;
+mod otaku;
+mod design;
 mod bluetooth;
 mod calls;
 mod island_extras;
@@ -183,6 +185,7 @@ pub fn run() {
                 .build(app)?;
             boot_log::step("setup:tray");
             updater::start(app.handle().clone());
+            otaku::start_alerts(app.handle().clone());
             // the first start: the welcome tour (once)
             {
                 let h = app.handle().clone();

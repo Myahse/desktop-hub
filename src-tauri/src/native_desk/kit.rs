@@ -273,6 +273,24 @@ impl<'a> Cx<'a> {
             self.gfx.draw_text(self.dc, s, area, size, weight, al == Al::Center, &brush);
         }
     }
+    /// One line of text in a given font family (falls back to the usual one).
+    pub fn gfx_font_text(&mut self, family: &str, s: &str, area: D2D_RECT_F, size: f32, col: Col) {
+        use windows::Win32::Graphics::DirectWrite::*;
+        unsafe {
+            let fam = windows::core::HSTRING::from(family);
+            let Ok(format) = self.gfx.dwrite.CreateTextFormat(&fam, None, DWRITE_FONT_WEIGHT(600), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, windows::core::w!("en-us")) else {
+                return self.text(s, area, size, 600, Al::Left, col);
+            };
+            let _ = format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            let _ = format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            let wide: Vec<u16> = s.encode_utf16().collect();
+            if let Some(b) = self.gfx.solid(c(col)) {
+                let brush: ID2D1Brush = b.into();
+                self.dc.DrawText(&wide, &format, &area, &brush, windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
+            }
+        }
+    }
+
     /// Wrapped text from the top of `area` (clipped to it).
     pub fn para(&mut self, s: &str, area: D2D_RECT_F, size: f32, weight: u32, col: Col) {
         if let Some(b) = self.gfx.solid(c(col)) {
@@ -395,6 +413,8 @@ impl<'a> Cx<'a> {
             use base64::Engine;
             base64::engine::general_purpose::STANDARD.decode(b64).ok()
         } else if src.starts_with("http://") || src.starts_with("https://") {
+            // waiting: the frame picks the picture up once it has downloaded
+            self.images.insert(src.to_string(), None);
             super::fetch_bytes_later(src);
             return None;
         } else {

@@ -10,6 +10,8 @@ mod chat_open;
 pub mod fun;
 pub mod info;
 pub mod media;
+pub mod otaku;
+pub mod design;
 pub mod productivity;
 pub mod system;
 pub mod time;
@@ -27,6 +29,8 @@ pub fn all() -> &'static [Def] {
         v.extend(fun::defs());
         v.extend(apps::defs());
         v.extend(appwidgets::defs());
+        v.extend(otaku::defs());
+        v.extend(design::defs());
         v
     })
 }
