@@ -1885,8 +1885,86 @@ impl Widget for Power {
 
 // —— Gallery ——
 
+// —— Bluetooth: connected devices and their batteries ——
+
+#[derive(Default)]
+struct Bluetooth;
+
+impl Widget for Bluetooth {
+    fn paint(&mut self, cx: &mut Cx) {
+        let list = if cx.preview {
+            vec![
+                crate::bluetooth::BtDevice {
+                    name: "AirPods Pro".into(),
+                    battery: None,
+                    kind: "audio",
+                    pods: Some(crate::bluetooth::Pods { left: Some(80), right: Some(70), case: Some(50), charging: (false, false, true), model: "AirPods Pro" }),
+                },
+                crate::bluetooth::BtDevice { name: "MX Master 3".into(), battery: Some(60), kind: "input", pods: None },
+            ]
+        } else {
+            crate::bluetooth::start();
+            crate::bluetooth::devices()
+        };
+        cx.text("Bluetooth", r(0.0, 0.0, cx.w, 18.0), 12.0, 650, Al::Left, alpha(WHITE, 0.7));
+        if list.is_empty() {
+            cx.text("No Bluetooth devices connected", r(0.0, 18.0, cx.w, cx.h - 18.0), 12.0, 500, Al::Center, alpha(WHITE, 0.75));
+            return;
+        }
+        let mut y = 24.0;
+        let rows = ((cx.h - 24.0) / 34.0).floor().max(1.0) as usize;
+        for d in list.iter().take(rows) {
+            let icon = match d.kind {
+                "audio" => "🎧",
+                "input" => if d.name.to_lowercase().contains("keyboard") { "⌨" } else { "🖱" },
+                "phone" => "📱",
+                _ => "ᛒ",
+            };
+            cx.text(icon, r(0.0, y, 22.0, 30.0), 14.0, 500, Al::Center, WHITE);
+            match &d.pods {
+                Some(p) => {
+                    cx.text(&d.name, r(26.0, y, cx.w - 26.0, 15.0), 12.0, 600, Al::Left, WHITE);
+                    // left, right, case: three small bars
+                    let parts = [("L", p.left), ("R", p.right), ("Case", p.case)];
+                    let bw = (cx.w - 26.0) / 3.0;
+                    for (i, (tag, v)) in parts.iter().enumerate() {
+                        let x = 26.0 + i as f32 * bw;
+                        let label = v.map(|v| format!("{tag} {v}%")).unwrap_or_else(|| format!("{tag} —"));
+                        cx.text(&label, r(x, y + 15.0, bw - 4.0, 13.0), 10.0, 550, Al::Left, alpha(WHITE, 0.8));
+                    }
+                }
+                None => {
+                    let right = if d.battery.is_some() { 76.0 } else { 0.0 };
+                    cx.text(&d.name, r(26.0, y, cx.w - 26.0 - right, 30.0), 12.0, 600, Al::Left, WHITE);
+                    if let Some(b) = d.battery {
+                        let col = if b <= 20 { (255, 105, 97, 1.0) } else { (48, 209, 88, 1.0) };
+                        cx.bar(r(cx.w - 72.0, y + 12.0, 38.0, 6.0), b as f32 / 100.0, col, (255, 255, 255, 0.18));
+                        cx.text(&format!("{b}%"), r(cx.w - 32.0, y, 32.0, 30.0), 11.0, 600, Al::Right, WHITE);
+                    }
+                }
+            }
+            y += 34.0;
+        }
+    }
+
+    fn interval_ms(&self) -> u32 {
+        5000
+    }
+}
+
 pub fn defs() -> Vec<Def> {
     vec![
+        Def {
+            id: "system.bluetooth",
+            label: "Bluetooth devices",
+            blurb: "Your earbuds, headset, mouse… and their batteries (AirPods: left, right, case)",
+            icon: "🎧",
+            category: "system",
+            sizes: &["medium", "small", "large"],
+            styles: &[],
+            glass: true,
+            make: |_| Box::<Bluetooth>::default(),
+        },
         Def {
             id: "system.cpu",
             label: "CPU",

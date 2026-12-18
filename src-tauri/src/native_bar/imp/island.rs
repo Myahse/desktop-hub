@@ -229,6 +229,29 @@ pub(super) fn start_feeds(app: &AppHandle) -> tauri::EventId {
             incoming(|inc| inc.probe_charge = true);
         });
     }
+    // Bluetooth devices: a word when one runs low (20%, then 10%).
+    crate::bluetooth::start();
+    let _ = std::thread::Builder::new().name("island-bt-low".into()).spawn(|| {
+        let mut warned: HashMap<String, u8> = HashMap::new();
+        while RUNNING.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_secs(30));
+            if !ISLAND_ON.load(Ordering::SeqCst) {
+                continue;
+            }
+            for d in crate::bluetooth::devices() {
+                let Some(level) = d.level() else { continue };
+                let step = if level <= 10 { 10 } else if level <= 20 { 20 } else { 0 };
+                let was = warned.get(&d.name).copied().unwrap_or(100);
+                if step == 0 {
+                    warned.remove(&d.name);
+                } else if step < was {
+                    warned.insert(d.name.clone(), step);
+                    let icon = if d.kind == "audio" { "headphones" } else if d.name.to_lowercase().contains("keyboard") { "keyboard" } else { "mouse" };
+                    notch_toast(&format!("{} battery low", d.name), &format!("{level}% left"), icon);
+                }
+            }
+        }
+    });
     // Momo's nudge after a long stretch of work (only when he's out).
     let _ = std::thread::Builder::new().name("island-stretch".into()).spawn(|| {
         let mut since = Instant::now();
@@ -972,7 +995,7 @@ impl Bar {
                 }
             }
             View::IdlePeek => (if crate::pet::is_running() { 452.0 } else { 348.0 }, 106.0, R_PLAYER),
-            View::Level => (236.0, COMPACT_H + 4.0, R_CHIP + 2.0),
+            View::Level => (if isl.level.is_some_and(|(b, ..)| !b) && crate::bluetooth::audio_now().is_some() { 276.0 } else { 236.0 }, COMPACT_H + 4.0, R_CHIP + 2.0),
             View::Meeting => {
                 let t = isl.meeting.as_ref().map(meeting_when).unwrap_or_default();
                 (self.gfx.text_width(&t, 11.5, 700) + 48.0, COMPACT_H, R_CHIP)
@@ -1449,15 +1472,24 @@ impl Bar {
             if connected && matches!(e.kind.as_str(), "AudioEndpoint" | "Bluetooth") {
                 let name = e.device.clone();
                 std::thread::spawn(move || {
-                    let mut pct = None;
-                    for _ in 0..3 {
-                        pct = crate::island_extras::bt_battery(&name);
-                        if pct.is_some() {
+                    // read the devices again, and wait a little for the battery (AirPods: their signal)
+                    crate::bluetooth::refresh_now();
+                    let mut found = None;
+                    for i in 0..10 {
+                        std::thread::sleep(Duration::from_millis(1000));
+                        found = crate::bluetooth::find(&name);
+                        if found.as_ref().is_some_and(|d| d.level().is_some()) || (i >= 3 && found.is_none()) {
                             break;
                         }
-                        std::thread::sleep(Duration::from_millis(1500));
                     }
-                    incoming(|inc| inc.earbuds.push((name, pct)));
+                    let (line, pct) = match &found {
+                        Some(d) => match &d.pods {
+                            Some(p) => (format!("{} · {}", d.name, p.line()), p.low()),
+                            None => (d.name.clone(), d.battery),
+                        },
+                        None => (name, None),
+                    };
+                    incoming(|inc| inc.earbuds.push((line, pct)));
                 });
                 continue;
             }
@@ -2385,9 +2417,15 @@ impl Bar {
     fn paint_island_level(&mut self, isl: &Island, dc: &ID2D1DeviceContext, tw: f32) {
         let Some((bright, _, muted, _)) = isl.level else { return };
         let h = COMPACT_H + 4.0;
-        let icon = if bright { "sun" } else if muted || isl.level_shown < 0.005 { "mute" } else { "volume" };
+        // earbuds or a headset on: their icon, and their battery by the number
+        let buds = if bright { None } else { crate::bluetooth::audio_now() };
+        let icon = if bright { "sun" } else if muted || isl.level_shown < 0.005 { "mute" } else if buds.is_some() { "headphones" } else { "volume" };
         self.gfx.icon(dc, icon, 12.0, h / 2.0 - 7.5, 15.0, (255, 255, 255, 0.95));
-        let track = rect(36.0, h / 2.0 - 3.0, tw - 86.0, 6.0);
+        let extra = if buds.is_some() { 40.0 } else { 0.0 };
+        if let Some(b) = buds.as_ref().and_then(|d| d.level()) {
+            battery_glyph(&self.gfx, dc, tw - 80.0, h / 2.0, 20.0, b, false);
+        }
+        let track = rect(36.0, h / 2.0 - 3.0, tw - 86.0 - extra, 6.0);
         let pct = if muted { 0.0 } else { isl.level_shown.clamp(0.0, 1.0) };
         unsafe {
             if let Some(b) = self.gfx.solid(rgba(255, 255, 255, 0.18)) {
