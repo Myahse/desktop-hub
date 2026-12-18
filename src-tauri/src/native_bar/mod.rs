@@ -2919,7 +2919,7 @@ mod imp {
                 }
                 WM_TIMER => {
                     // the island's timer counts down each second
-                    if crate::notch_native::timer().is_some() {
+                    if crate::notch_native::timer().is_some() || crate::screen_rec::recording().is_some() || crate::screen_rec::take_done_peek() {
                         if let Some(i) = self.island.as_mut() {
                             i.busy = true;
                         }

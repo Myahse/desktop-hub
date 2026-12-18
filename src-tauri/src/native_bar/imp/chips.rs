@@ -47,7 +47,8 @@ pub struct SearchItem {
     pub confirm: Option<&'static str>,
 }
 
-const COMMANDS: [(&[&str], &str, &str, &str, Option<&str>); 5] = [
+const COMMANDS: [(&[&str], &str, &str, &str, Option<&str>); 6] = [
+    (&["record", "screen record", "record screen", "enregistrer"], "Record the screen", "record", "camera", None),
     (&["lock", "verrouiller"], "Lock", "lock", "lock", None),
     (&["sleep", "veille"], "Sleep", "sleep", "moon", None),
     (&["restart", "reboot", "redémarrer"], "Restart", "restart", "restart", Some("Press again to restart")),
@@ -941,6 +942,7 @@ impl Bar {
                     let _ = crate::taskbar_apps::activate_dock_app(app, Some(hwnd), None);
                 });
             }
+            SearchAction::Power("record") => crate::screen_rec::toggle(),
             SearchAction::Power(action) => {
                 std::thread::spawn(move || {
                     let _ = crate::system_control::power_action(action.to_string());

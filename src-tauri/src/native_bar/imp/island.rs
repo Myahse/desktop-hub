@@ -230,6 +230,15 @@ pub(super) fn start_feeds(app: &AppHandle) -> tauri::EventId {
             }
         });
     }
+    // LUCENT_PROBE_REC=1: records the screen for 6 seconds (testing)
+    if std::env::var("LUCENT_PROBE_REC").is_ok_and(|v| v == "1") {
+        let _ = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(18));
+            crate::screen_rec::toggle();
+            std::thread::sleep(Duration::from_secs(6));
+            crate::screen_rec::toggle();
+        });
+    }
     if std::env::var("LUCENT_PROBE_ISLAND").is_ok_and(|v| v == "1") {
         let _ = std::thread::spawn(|| {
             std::thread::sleep(Duration::from_secs(14));
@@ -429,6 +438,9 @@ pub(super) enum View {
     TimerPeek,
     /// The volume or brightness, as you change it.
     Level,
+    /// Recording the screen: a red dot and the time; grown: Stop.
+    Rec,
+    RecPeek,
     /// A meeting soon: in how long; grown: its name, time and Join.
     Meeting,
     MeetingPeek,
@@ -436,7 +448,7 @@ pub(super) enum View {
 
 impl View {
     fn grown(self) -> bool {
-        !matches!(self, View::Idle | View::Media | View::Download | View::Game | View::Timer | View::Level | View::Meeting)
+        !matches!(self, View::Idle | View::Media | View::Download | View::Game | View::Timer | View::Level | View::Meeting | View::Rec)
     }
 }
 
@@ -474,6 +486,8 @@ enum IHit {
     Momo,
     /// Send the sound to the next output (speakers → earbuds → …).
     NextOutput,
+    /// Start or stop recording the screen.
+    Record,
     CallAnswer,
     CallDecline,
 }
@@ -508,6 +522,8 @@ pub(super) struct Island {
     meeting: Option<crate::island_extras::Meeting>,
     /// The meeting already announced as starting.
     meeting_told: Option<String>,
+    /// The last recording saved (its notice opens the folder).
+    rec_path: Option<std::path::PathBuf>,
     /// The weather: last refresh, rain already announced, the day the morning card came.
     weather_at: Instant,
     rain_told: bool,
@@ -609,6 +625,7 @@ impl Island {
                 strip_w: 0.0,
                 meeting: None,
                 meeting_told: None,
+                rec_path: None,
                 weather_at: now - Duration::from_secs(50),
                 rain_told: false,
                 morning_told: None,
@@ -728,12 +745,16 @@ fn controls(view: View, w: f32) -> Vec<(IHit, D2D_RECT_F)> {
             let mut v: Vec<(IHit, D2D_RECT_F)> =
                 TIMER_PRESETS.iter().enumerate().map(|(i, &m)| (IHit::TimerSet(m), rect(26.0 + i as f32 * 76.0, 70.0, 68.0, 26.0))).collect();
             v.push((IHit::Focus, rect(26.0 + 3.0 * 76.0, 70.0, 68.0 + 26.0, 26.0)));
-            if w > 400.0 {
-                v.push((IHit::Momo, rect(26.0 + 3.0 * 76.0 + 102.0, 70.0, 96.0, 26.0)));
+            let mut x = 26.0 + 3.0 * 76.0 + 102.0;
+            if w > 500.0 {
+                v.push((IHit::Momo, rect(x, 70.0, 96.0, 26.0)));
+                x += 104.0;
             }
+            v.push((IHit::Record, rect(x, 70.0, 80.0, 26.0)));
             v
         }
         View::MeetingPeek => vec![(IHit::Join, rect(w - 86.0, 22.0, 70.0, 30.0))],
+        View::RecPeek => vec![(IHit::Record, rect(w - 86.0, 20.0, 70.0, 30.0))],
         View::MediaOpen => {
             let (cx, cy) = (w / 2.0, 198.0);
             let mut v = vec![
@@ -962,6 +983,9 @@ impl Bar {
         if isl.level.is_some() {
             return View::Level;
         }
+        if crate::screen_rec::recording().is_some() && isl.grow != Grow::Open {
+            return if isl.grow == Grow::Compact { View::Rec } else { View::RecPeek };
+        }
         let grow = isl.grow;
         if grow != Grow::Open {
             if isl.toasts.front().is_some_and(|t| t.until.is_some()) {
@@ -1009,7 +1033,7 @@ impl Bar {
                     None => (118.0, COMPACT_H, R_CHIP),
                 }
             }
-            View::IdlePeek => (if crate::pet::is_running() { 452.0 } else { 348.0 }, 106.0, R_PLAYER),
+            View::IdlePeek => (if crate::pet::is_running() { 566.0 } else { 462.0 }, 106.0, R_PLAYER),
             View::Level => (if isl.level.is_some_and(|(b, ..)| !b) && crate::bluetooth::audio_now().is_some() { 276.0 } else { 236.0 }, COMPACT_H + 4.0, R_CHIP + 2.0),
             View::Meeting => {
                 let t = isl.meeting.as_ref().map(meeting_when).unwrap_or_default();
@@ -1024,6 +1048,8 @@ impl Bar {
                 ((self.gfx.text_width(&who, 14.5, 700) + 190.0).clamp(330.0, 420.0), 74.0, R_PLAYER + 4.0)
             }
             View::Timer => (128.0, COMPACT_H, R_CHIP),
+            View::Rec => (118.0, COMPACT_H, R_CHIP),
+            View::RecPeek => (300.0, 70.0, R_PLAYER),
             View::TimerPeek => (320.0, 78.0, R_PLAYER),
             View::MediaPeek => (330.0, if isl.has_lyrics() { PLAYER_H + 34.0 } else { PLAYER_H }, R_PLAYER),
             View::MediaOpen => (360.0, if isl.page == 0 && isl.has_lyrics() { 304.0 } else { 250.0 }, R_CARD),
@@ -1232,6 +1258,15 @@ impl Bar {
                     isl.morning_told = Some(today);
                 }
             }
+        }
+        // a recording ended: where it went
+        if let Some(done) = crate::screen_rec::take_done() {
+            let (title, body, open) = match &done {
+                Ok(p) => ("Recording saved", p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(), Some("rec")),
+                Err(e) => ("Recording stopped", e.chars().take(80).collect(), None),
+            };
+            isl.rec_path = done.ok();
+            isl.toasts.push_back(Toast { icon: None, svg: "camera", title: title.into(), body, tint: (255, 105, 97), dur: Duration::from_secs(6), until: None, open, pct: None });
         }
         // the little lights at the right end
         let lights = isl.privacy.len() as f32 + if crate::island_extras::focus_on() { 1.3 } else { 0.0 };
@@ -1843,6 +1878,8 @@ impl Bar {
             View::Timer => self.paint_island_timer(dc, tw),
             View::TimerPeek => self.paint_island_timer_peek(isl, dc, tw),
             View::Level => self.paint_island_level(isl, dc, tw),
+            View::Rec => self.paint_island_rec(isl, dc, tw, false),
+            View::RecPeek => self.paint_island_rec(isl, dc, tw, true),
             View::Meeting => self.paint_island_meeting(isl, dc, tw),
             View::MeetingPeek => self.paint_island_meeting_peek(isl, dc, tw),
         }
@@ -1953,7 +1990,19 @@ impl Bar {
             let label = if on && held > 0 { format!("End · {held}") } else if on { "End focus".into() } else { "Focus".into() };
             text(&mut self.gfx, dc, &label, rect(r.left + 25.0, r.top, 66.0, 26.0), 11.5, 600, false, rgba(255, 255, 255, 0.95));
         }
-        if tw > 400.0 {
+        if let Some(r) = controls(View::IdlePeek, tw).into_iter().find(|(h, _)| *h == IHit::Record).map(|(_, r)| r) {
+            let hot = isl.hot == IHit::Record;
+            unsafe {
+                if let Some(b) = self.gfx.solid(rgba(255, 255, 255, if hot { 0.2 } else { 0.1 })) {
+                    dc.FillRoundedRectangle(&rounded(r, 13.0), &b);
+                }
+                if let Some(b) = self.gfx.solid(rgba(255, 69, 58, 1.0)) {
+                    dc.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: r.left + 15.0, Y: r.top + 13.0 }, radiusX: 5.0, radiusY: 5.0 }, &b);
+                }
+            }
+            text(&mut self.gfx, dc, "Record", rect(r.left + 26.0, r.top, 52.0, 26.0), 11.5, 600, false, rgba(255, 255, 255, 0.95));
+        }
+        if tw > 500.0 {
             let r = rect(26.0 + 3.0 * 76.0 + 102.0, 70.0, 96.0, 26.0);
             let hot = isl.hot == IHit::Momo;
             unsafe {
@@ -2457,6 +2506,33 @@ impl Bar {
         }
         let label = if muted { "Muted".to_string() } else { format!("{}", (pct * 100.0).round() as u32) };
         text_right(&mut self.gfx, dc, &label, tw - 12.0, 0.0, h, 12.0, 700, rgba(255, 255, 255, 0.92));
+    }
+
+    /// Recording: a red dot that breathes, the time; grown, a Stop button.
+    fn paint_island_rec(&mut self, isl: &Island, dc: &ID2D1DeviceContext, tw: f32, grown: bool) {
+        let Some(at) = crate::screen_rec::recording() else { return };
+        let secs = at.elapsed().as_secs();
+        let pulse = 0.55 + 0.45 * (isl.born.elapsed().as_secs_f32() * 3.0).sin().abs();
+        let (cx, cy, r) = if grown { (36.0, 35.0, 9.0) } else { (16.0, COMPACT_H / 2.0, 5.0) };
+        unsafe {
+            if let Some(b) = self.gfx.solid(rgba(255, 69, 58, pulse)) {
+                dc.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: r, radiusY: r }, &b);
+            }
+        }
+        if !grown {
+            text_right(&mut self.gfx, dc, &left_text(secs), tw - 12.0, 0.0, COMPACT_H, 12.0, 700, rgba(255, 255, 255, 0.95));
+            return;
+        }
+        text(&mut self.gfx, dc, "Recording the screen", rect(58.0, 14.0, tw - 150.0, 22.0), 13.5, 700, false, rgba(255, 255, 255, 1.0));
+        text(&mut self.gfx, dc, &left_text(secs), rect(58.0, 36.0, tw - 150.0, 20.0), 12.0, 600, false, rgba(255, 105, 97, 1.0));
+        let b = rect(tw - 86.0, 20.0, 70.0, 30.0);
+        let hot = isl.hot == IHit::Record;
+        unsafe {
+            if let Some(br) = self.gfx.solid(rgba(255, 69, 58, if hot { 1.0 } else { 0.85 })) {
+                dc.FillRoundedRectangle(&rounded(b, 15.0), &br);
+            }
+        }
+        text(&mut self.gfx, dc, "Stop", b, 12.5, 700, true, rgba(255, 255, 255, 1.0));
     }
 
     /// The lights at the right end: orange microphone, green camera, purple screen, Focus's moon.
@@ -3053,6 +3129,14 @@ impl Bar {
                 }
             }
             IHit::TimerAdd => crate::notch_native::timer_add(60),
+            IHit::Record => {
+                if let Some(isl) = self.island.as_mut() {
+                    isl.grow = Grow::Compact;
+                    isl.hover = false;
+                    isl.busy = true;
+                }
+                crate::screen_rec::toggle();
+            }
             IHit::NextOutput => {
                 // the next connected output after the one playing
                 std::thread::spawn(|| {
@@ -3139,6 +3223,10 @@ impl Bar {
             IHit::Body => {
                 let has_media = self.media.is_some();
                 let Some(isl) = self.island.as_mut() else { return };
+                if isl.view == View::Rec {
+                    crate::screen_rec::toggle();
+                    return;
+                }
                 if isl.view == View::Call {
                     if let Some(c) = isl.call.as_ref() {
                         crate::calls::open_app(&c.app_id);
@@ -3146,6 +3234,13 @@ impl Bar {
                     return;
                 }
                 if isl.view == View::Toast {
+                    if isl.toasts.front().and_then(|t| t.open) == Some("rec") {
+                        if let Some(p) = isl.rec_path.clone() {
+                            crate::screen_rec::reveal(&p);
+                        }
+                        isl.toasts.clear();
+                        return;
+                    }
                     if let Some(tab) = isl.toasts.front().and_then(|t| t.open) {
                         isl.toasts.clear();
                         isl.grow = Grow::Compact;

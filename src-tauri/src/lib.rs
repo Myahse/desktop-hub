@@ -45,6 +45,7 @@ mod bluetooth;
 mod calls;
 mod island_extras;
 mod pet;
+mod screen_rec;
 mod voice;
 mod youtube;
 
