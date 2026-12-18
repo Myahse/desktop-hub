@@ -83,6 +83,18 @@ struct Incoming {
     badges: Option<Vec<crate::system_notifications::SystemNotificationBadge>>,
     /// A call started ringing (Some) or stopped (None).
     call: Option<Option<crate::calls::Call>>,
+    /// The volume changed: (level, muted).
+    volume: Option<(f32, bool)>,
+    brightness: Option<u32>,
+    /// Apps using the microphone, camera or screen now.
+    privacy: Option<Vec<(crate::island_extras::Sense, String)>>,
+    /// The next meeting (or none).
+    meeting: Option<Option<crate::island_extras::Meeting>>,
+}
+
+/// The brightness changed (from the taskbar window's power event): 0–100.
+pub(in crate::native_bar) fn brightness_changed(level: u32) {
+    incoming(move |inc| inc.brightness = Some(level));
 }
 
 static INCOMING: Mutex<Option<Incoming>> = Mutex::new(None);
@@ -127,6 +139,51 @@ pub(super) fn start_feeds(app: &AppHandle) -> tauri::EventId {
                 incoming(|inc| inc.badges = Some(snap.badges));
             }
             std::thread::sleep(Duration::from_secs(6));
+        }
+    });
+    // The volume as it changes (a cheap read, kept between calls), and every few seconds
+    // which apps use the microphone, camera or screen.
+    let _ = std::thread::Builder::new().name("island-senses".into()).spawn(|| {
+        std::thread::sleep(Duration::from_secs(3));
+        let mut last_vol: Option<(f32, bool)> = None;
+        let mut last_use: Vec<(crate::island_extras::Sense, String)> = Vec::new();
+        let mut tick = 0u32;
+        while RUNNING.load(Ordering::SeqCst) {
+            if ISLAND_ON.load(Ordering::SeqCst) {
+                if let Some(v) = crate::island_extras::volume() {
+                    let changed = last_vol.is_some_and(|(l, m)| (l - v.0).abs() > 0.004 || m != v.1);
+                    if changed {
+                        incoming(|inc| inc.volume = Some(v));
+                    }
+                    last_vol = Some(v);
+                }
+                if tick % 14 == 0 {
+                    let now = crate::island_extras::in_use();
+                    if now != last_use {
+                        last_use = now.clone();
+                        incoming(|inc| inc.privacy = Some(now));
+                    }
+                }
+                tick = tick.wrapping_add(1);
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    });
+    // The next meeting, once a minute.
+    let _ = std::thread::Builder::new().name("island-meetings".into()).spawn(|| {
+        std::thread::sleep(Duration::from_secs(8));
+        let mut last: Option<crate::island_extras::Meeting> = None;
+        let mut first = true;
+        while RUNNING.load(Ordering::SeqCst) {
+            if ISLAND_ON.load(Ordering::SeqCst) {
+                let m = crate::island_extras::next_meeting(Duration::from_secs(15 * 60));
+                if first || m != last {
+                    first = false;
+                    last = m.clone();
+                    incoming(|inc| inc.meeting = Some(m));
+                }
+            }
+            std::thread::sleep(Duration::from_secs(60));
         }
     });
     // Calls ring for under a minute: look more often, and only for calls.
@@ -224,11 +281,16 @@ pub(super) enum View {
     /// A timer is running: a ring and the time left.
     Timer,
     TimerPeek,
+    /// The volume or brightness, as you change it.
+    Level,
+    /// A meeting soon: in how long; grown: its name, time and Join.
+    Meeting,
+    MeetingPeek,
 }
 
 impl View {
     fn grown(self) -> bool {
-        !matches!(self, View::Idle | View::Media | View::Download | View::Game | View::Timer)
+        !matches!(self, View::Idle | View::Media | View::Download | View::Game | View::Timer | View::Level | View::Meeting)
     }
 }
 
@@ -258,6 +320,10 @@ enum IHit {
     TimerCancel,
     /// Open the notch panel's timer (from the player).
     TimerPanel,
+    /// Start or end Focus.
+    Focus,
+    /// Join the meeting.
+    Join,
     CallAnswer,
     CallDecline,
 }
@@ -281,6 +347,17 @@ pub(super) struct Island {
     call: Option<crate::calls::Call>,
     call_at: Instant,
     call_hidden: Option<u32>,
+    /// The volume or brightness being changed: (brightness?, level, muted, when), and
+    /// the level drawn (gliding to it).
+    level: Option<(bool, f32, bool, Instant)>,
+    level_shown: f32,
+    /// Apps using the microphone, camera or screen now.
+    privacy: Vec<(crate::island_extras::Sense, String)>,
+    /// The width of the little lights at the right end (mic, camera, screen, Focus).
+    strip_w: f32,
+    meeting: Option<crate::island_extras::Meeting>,
+    /// The meeting already announced as starting.
+    meeting_told: Option<String>,
     layer: Layer,
     w: Spring,
     h: Spring,
@@ -372,6 +449,12 @@ impl Island {
                 call: None,
                 call_at: now,
                 call_hidden: None,
+                level: None,
+                level_shown: 0.0,
+                privacy: Vec::new(),
+                strip_w: 0.0,
+                meeting: None,
+                meeting_told: None,
                 layer,
                 w: Spring::at(120.0),
                 h: Spring::at(COMPACT_H),
@@ -476,16 +559,19 @@ fn controls(view: View, w: f32) -> Vec<(IHit, D2D_RECT_F)> {
                 (IHit::Next, rect(w - 46.0, cy - 16.0, 32.0, 32.0)),
                 (IHit::PopOut, rect(w - 22.0, 4.0, 18.0, 16.0)),
                 (IHit::TimerPanel, rect(w - 44.0, 4.0, 18.0, 16.0)),
+                (IHit::Focus, rect(w - 66.0, 4.0, 18.0, 16.0)),
             ]
         }
         View::GamePeek => vec![(IHit::Play, rect(w - 52.0, 112.0, 34.0, 30.0))],
         View::Call => vec![(IHit::CallDecline, rect(w - 106.0, 15.0, 44.0, 44.0)), (IHit::CallAnswer, rect(w - 56.0, 15.0, 44.0, 44.0))],
         View::TimerPeek => vec![(IHit::TimerAdd, rect(w - 168.0, 24.0, 72.0, 30.0)), (IHit::TimerCancel, rect(w - 88.0, 24.0, 72.0, 30.0))],
-        View::IdlePeek => TIMER_PRESETS
-            .iter()
-            .enumerate()
-            .map(|(i, &m)| (IHit::TimerSet(m), rect(26.0 + i as f32 * 76.0, 70.0, 68.0, 26.0)))
-            .collect(),
+        View::IdlePeek => {
+            let mut v: Vec<(IHit, D2D_RECT_F)> =
+                TIMER_PRESETS.iter().enumerate().map(|(i, &m)| (IHit::TimerSet(m), rect(26.0 + i as f32 * 76.0, 70.0, 68.0, 26.0))).collect();
+            v.push((IHit::Focus, rect(26.0 + 3.0 * 76.0, 70.0, 68.0 + 26.0, 26.0)));
+            v
+        }
+        View::MeetingPeek => vec![(IHit::Join, rect(w - 86.0, 22.0, 70.0, 30.0))],
         View::MediaOpen => {
             let (cx, cy) = (w / 2.0, 198.0);
             let mut v = vec![
@@ -506,6 +592,26 @@ fn controls(view: View, w: f32) -> Vec<(IHit, D2D_RECT_F)> {
 
 /// Timers you can start from the island (minutes).
 const TIMER_PRESETS: [u16; 3] = [5, 15, 25];
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// A meeting starts within 15 minutes, or has just begun.
+fn meeting_soon(m: &crate::island_extras::Meeting) -> bool {
+    let now = unix_now();
+    m.start - now <= 15 * 60 && now < m.end && now - m.start <= 10 * 60
+}
+
+/// "in 8 min", "now".
+fn meeting_when(m: &crate::island_extras::Meeting) -> String {
+    let left = m.start - unix_now();
+    if left <= 30 {
+        "now".into()
+    } else {
+        format!("in {} min", (left + 59) / 60)
+    }
+}
 
 /// Time left as 4:05, or 1:02:05 past an hour.
 fn left_text(secs: u64) -> String {
@@ -691,6 +797,9 @@ impl Bar {
         if isl.call.as_ref().is_some_and(|c| Some(c.id) != isl.call_hidden) && !self.fullscreen {
             return View::Call;
         }
+        if isl.level.is_some() {
+            return View::Level;
+        }
         let grow = isl.grow;
         if grow != Grow::Open {
             if isl.toasts.front().is_some_and(|t| t.until.is_some()) {
@@ -701,6 +810,9 @@ impl Bar {
             }
             if self.game.is_some() {
                 return if grow == Grow::Compact { View::Game } else { View::GamePeek };
+            }
+            if isl.meeting.as_ref().is_some_and(meeting_soon) {
+                return if grow == Grow::Compact { View::Meeting } else { View::MeetingPeek };
             }
             if crate::notch_native::timer().is_some() {
                 return if grow == Grow::Compact { View::Timer } else { View::TimerPeek };
@@ -735,7 +847,16 @@ impl Bar {
                     None => (118.0, COMPACT_H, R_CHIP),
                 }
             }
-            View::IdlePeek => (272.0, 106.0, R_PLAYER),
+            View::IdlePeek => (348.0, 106.0, R_PLAYER),
+            View::Level => (236.0, COMPACT_H + 4.0, R_CHIP + 2.0),
+            View::Meeting => {
+                let t = isl.meeting.as_ref().map(meeting_when).unwrap_or_default();
+                (self.gfx.text_width(&t, 11.5, 700) + 48.0, COMPACT_H, R_CHIP)
+            }
+            View::MeetingPeek => {
+                let t = isl.meeting.as_ref().map(|m| m.title.clone()).unwrap_or_default();
+                ((self.gfx.text_width(&t, 14.0, 700) + 170.0).clamp(300.0, 430.0), 74.0, R_PLAYER)
+            }
             View::Call => {
                 let who = isl.call.as_ref().map(|c| c.who.clone()).unwrap_or_default();
                 ((self.gfx.text_width(&who, 14.5, 700) + 190.0).clamp(330.0, 420.0), 74.0, R_PLAYER + 4.0)
@@ -873,6 +994,35 @@ impl Bar {
             self.unhook();
         }
 
+        // the volume / brightness shows a moment after the last change, gliding to it
+        if let Some((_, to, _, at)) = isl.level {
+            if now.duration_since(at) > Duration::from_millis(1600) {
+                isl.level = None;
+            } else {
+                busy = true;
+                isl.level_shown += (to - isl.level_shown) * (1.0 - (-dt * 18.0).exp());
+            }
+        }
+        // a meeting starting: say so once
+        if let Some(m) = isl.meeting.clone() {
+            let now_s = unix_now();
+            if (m.start - now_s) <= 60 && now_s - m.start < 300 && isl.meeting_told.as_deref() != Some(m.id.as_str()) {
+                isl.meeting_told = Some(m.id.clone());
+                isl.toasts.push_back(Toast {
+                    icon: None,
+                    svg: "calendar",
+                    title: "Starting now".into(),
+                    body: m.title.clone(),
+                    tint: (255, 105, 97),
+                    dur: Duration::from_secs(6),
+                    until: None,
+                });
+            }
+        }
+        // the little lights at the right end
+        let lights = isl.privacy.len() as f32 + if crate::island_extras::focus_on() { 1.3 } else { 0.0 };
+        isl.strip_w = if lights > 0.0 { 16.0 + lights * 11.0 } else { 0.0 };
+
         let view = self.island_view(isl);
         if view != isl.view {
             isl.leaving = Some((isl.view, isl.target, now));
@@ -880,7 +1030,10 @@ impl Bar {
             isl.view_since = now;
             isl.hot = IHit::None;
         }
-        let target = self.island_size(isl, view);
+        let mut target = self.island_size(isl, view);
+        if !view.grown() && view != View::Level {
+            target.0 += isl.strip_w;
+        }
         isl.target = target;
 
         // Growing overshoots a little; shrinking settles without bouncing.
@@ -1019,6 +1172,28 @@ impl Bar {
             }
             isl.download = d;
         }
+        if let Some(v) = inc.volume {
+            // not while the bar's own volume slider is open: it shows the level already
+            if self.popover.is_none() {
+                if isl.level.is_none() {
+                    isl.level_shown = v.0;
+                }
+                isl.level = Some((false, v.0, v.1, Instant::now()));
+            }
+        }
+        if let Some(b) = inc.brightness {
+            let b = b.min(100) as f32 / 100.0;
+            if isl.level.is_none() {
+                isl.level_shown = b;
+            }
+            isl.level = Some((true, b, false, Instant::now()));
+        }
+        if let Some(p) = inc.privacy {
+            isl.privacy = p;
+        }
+        if let Some(m) = inc.meeting {
+            isl.meeting = m;
+        }
         if let Some(call) = inc.call {
             if call.is_some() {
                 crate::momo_link::send("notify");
@@ -1065,7 +1240,10 @@ impl Bar {
                 let before = isl.badges.get(&b.app_id).copied().unwrap_or(0);
                 let words = format!("{} {}", b.latest_title.as_deref().unwrap_or(""), b.latest_body.as_deref().unwrap_or(""));
                 // a ringing call shows as a call, not as a message too
-                if isl.badges_seeded && b.count > before && !crate::calls::is_call_text(&words) {
+                if isl.badges_seeded && b.count > before && !crate::calls::is_call_text(&words) && crate::island_extras::focus_on() {
+                    // Focus: it waits, counted, for the summary at the end
+                    crate::island_extras::focus_hold(&b.app_name, b.count - before);
+                } else if isl.badges_seeded && b.count > before && !crate::calls::is_call_text(&words) {
                     crate::momo_link::send("notify");
                     let nonempty = |s: Option<String>| s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
                     let body = nonempty(b.latest_body.clone()).unwrap_or_else(|| {
@@ -1346,6 +1524,10 @@ impl Bar {
             return;
         }
         let (tw, th, _) = size;
+        // the lights at the right end take their strip off the content
+        let strip = if !view.grown() && view != View::Level { isl.strip_w } else { 0.0 };
+        let full_w = tw;
+        let tw = tw - strip;
         let x = shape.rect.left + ((shape.rect.right - shape.rect.left) - tw) / 2.0;
         let y = shape.rect.top;
         let mut base = Matrix3x2::identity();
@@ -1370,6 +1552,12 @@ impl Bar {
             View::Call => self.paint_island_call(isl, dc, tw),
             View::Timer => self.paint_island_timer(dc, tw),
             View::TimerPeek => self.paint_island_timer_peek(isl, dc, tw),
+            View::Level => self.paint_island_level(isl, dc, tw),
+            View::Meeting => self.paint_island_meeting(isl, dc, tw),
+            View::MeetingPeek => self.paint_island_meeting_peek(isl, dc, tw),
+        }
+        if strip > 0.0 {
+            self.paint_island_lights(isl, dc, full_w - strip);
         }
         unsafe {
             dc.SetTransform(&base);
@@ -1456,6 +1644,21 @@ impl Bar {
             }
             self.gfx.icon(dc, "clock-sm", r.left + 9.0, r.top + 6.5, 13.0, (255, 179, 64, 1.0));
             text(&mut self.gfx, dc, &format!("{m} min"), rect(r.left + 25.0, r.top, 42.0, 26.0), 11.5, 600, false, rgba(255, 255, 255, 0.92));
+        }
+        {
+            let r = rect(26.0 + 3.0 * 76.0, 70.0, 94.0, 26.0);
+            let on = crate::island_extras::focus_on();
+            let hot = isl.hot == IHit::Focus;
+            unsafe {
+                let fill = if on { rgba(94, 92, 230, if hot { 1.0 } else { 0.85 }) } else { rgba(255, 255, 255, if hot { 0.2 } else { 0.1 }) };
+                if let Some(b) = self.gfx.solid(fill) {
+                    dc.FillRoundedRectangle(&rounded(r, 13.0), &b);
+                }
+            }
+            self.gfx.icon(dc, "moon", r.left + 9.0, r.top + 6.5, 13.0, if on { (255, 255, 255, 1.0) } else { (167, 165, 255, 1.0) });
+            let held = crate::island_extras::focus_held();
+            let label = if on && held > 0 { format!("End · {held}") } else if on { "End focus".into() } else { "Focus".into() };
+            text(&mut self.gfx, dc, &label, rect(r.left + 25.0, r.top, 66.0, 26.0), 11.5, 600, false, rgba(255, 255, 255, 0.95));
         }
         if let Some((day, title)) = next {
             if isl.battery.is_none() {
@@ -1879,6 +2082,83 @@ impl Bar {
         }
     }
 
+    /// The volume or brightness: its icon, a bar filling to the level, the number.
+    fn paint_island_level(&mut self, isl: &Island, dc: &ID2D1DeviceContext, tw: f32) {
+        let Some((bright, _, muted, _)) = isl.level else { return };
+        let h = COMPACT_H + 4.0;
+        let icon = if bright { "sun" } else if muted || isl.level_shown < 0.005 { "mute" } else { "volume" };
+        self.gfx.icon(dc, icon, 12.0, h / 2.0 - 7.5, 15.0, (255, 255, 255, 0.95));
+        let track = rect(36.0, h / 2.0 - 3.0, tw - 86.0, 6.0);
+        let pct = if muted { 0.0 } else { isl.level_shown.clamp(0.0, 1.0) };
+        unsafe {
+            if let Some(b) = self.gfx.solid(rgba(255, 255, 255, 0.18)) {
+                dc.FillRoundedRectangle(&rounded(track, 3.0), &b);
+            }
+            if pct > 0.0 {
+                if let Some(b) = self.gfx.solid(rgba(255, 255, 255, 0.95)) {
+                    let fill = D2D_RECT_F { right: track.left + (track.right - track.left) * pct, ..track };
+                    dc.FillRoundedRectangle(&rounded(fill, 3.0), &b);
+                }
+            }
+        }
+        let label = if muted { "Muted".to_string() } else { format!("{}", (pct * 100.0).round() as u32) };
+        text_right(&mut self.gfx, dc, &label, tw - 12.0, 0.0, h, 12.0, 700, rgba(255, 255, 255, 0.92));
+    }
+
+    /// The lights at the right end: orange microphone, green camera, purple screen, Focus's moon.
+    fn paint_island_lights(&mut self, isl: &Island, dc: &ID2D1DeviceContext, x: f32) {
+        use crate::island_extras::Sense;
+        let cy = COMPACT_H / 2.0;
+        let mut x = x + 4.0;
+        for (sense, _) in &isl.privacy {
+            let c = match sense {
+                Sense::Mic => rgba(255, 159, 10, 1.0),
+                Sense::Camera => rgba(48, 209, 88, 1.0),
+                Sense::Screen => rgba(191, 90, 242, 1.0),
+            };
+            unsafe {
+                if let Some(b) = self.gfx.solid(c) {
+                    dc.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x + 3.5, Y: cy }, radiusX: 3.5, radiusY: 3.5 }, &b);
+                }
+            }
+            x += 11.0;
+        }
+        if crate::island_extras::focus_on() {
+            self.gfx.icon(dc, "moon", x - 1.0, cy - 6.5, 13.0, (167, 165, 255, 1.0));
+        }
+    }
+
+    fn paint_island_meeting(&mut self, isl: &Island, dc: &ID2D1DeviceContext, tw: f32) {
+        let Some(m) = isl.meeting.clone() else { return };
+        self.gfx.icon(dc, "calendar", 10.0, (COMPACT_H - 13.0) / 2.0, 13.0, (255, 105, 97, 1.0));
+        text_right(&mut self.gfx, dc, &meeting_when(&m), tw - 12.0, 0.0, COMPACT_H, 11.5, 700, rgba(255, 255, 255, 0.95));
+    }
+
+    fn paint_island_meeting_peek(&mut self, isl: &Island, dc: &ID2D1DeviceContext, tw: f32) {
+        let Some(m) = isl.meeting.clone() else { return };
+        unsafe {
+            if let Some(b) = self.gfx.solid(rgba(255, 105, 97, 0.18)) {
+                dc.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: 37.0, Y: 37.0 }, radiusX: 20.0, radiusY: 20.0 }, &b);
+            }
+        }
+        self.gfx.icon(dc, "calendar", 27.0, 27.0, 20.0, (255, 105, 97, 1.0));
+        let hm = |t: i64| chrono::DateTime::from_timestamp(t, 0).map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default();
+        let when = format!("{} – {} · {}", hm(m.start), hm(m.end), meeting_when(&m));
+        let right = if m.link.is_some() { 100.0 } else { 20.0 };
+        text(&mut self.gfx, dc, &m.title, rect(70.0, 14.0, tw - 70.0 - right, 24.0), 14.0, 700, false, rgba(255, 255, 255, 1.0));
+        text(&mut self.gfx, dc, &when, rect(70.0, 38.0, tw - 70.0 - right, 20.0), 11.5, 500, false, rgba(235, 235, 245, 0.62));
+        if m.link.is_some() {
+            let r = rect(tw - 86.0, 22.0, 70.0, 30.0);
+            let hot = isl.hot == IHit::Join;
+            unsafe {
+                if let Some(b) = self.gfx.solid(rgba(48, 209, 88, if hot { 1.0 } else { 0.88 })) {
+                    dc.FillRoundedRectangle(&rounded(r, 15.0), &b);
+                }
+            }
+            text(&mut self.gfx, dc, "Join", r, 12.5, 700, true, rgba(255, 255, 255, 1.0));
+        }
+    }
+
     /// The timer's ring in its colour: what is left of it.
     fn paint_timer_ring(&mut self, dc: &ID2D1DeviceContext, cx: f32, cy: f32, r: f32, width: f32) {
         let Some((end, len)) = crate::notch_native::timer() else { return };
@@ -2204,6 +2484,13 @@ impl Bar {
                 self.gfx.icon(dc, "detach", cx - pop / 2.0, cy - pop / 2.0, pop, (255, 255, 255, a));
                 continue;
             }
+            if *hit == IHit::Focus {
+                let on = crate::island_extras::focus_on();
+                let a = if isl.hot == IHit::Focus { 0.95 } else { 0.55 };
+                let c = if on { (167, 165, 255, 1.0) } else { (255, 255, 255, a) };
+                self.gfx.icon(dc, "moon", cx - pop / 2.0, cy - pop / 2.0, pop, c);
+                continue;
+            }
             if *hit == IHit::TimerPanel {
                 let a = if isl.hot == IHit::TimerPanel { 0.95 } else { 0.55 };
                 self.gfx.icon(dc, "clock-sm", cx - pop / 2.0, cy - pop / 2.0, pop, (255, 255, 255, a));
@@ -2396,6 +2683,31 @@ impl Bar {
                 }
             }
             IHit::TimerAdd => crate::notch_native::timer_add(60),
+            IHit::Join => {
+                if let Some(link) = self.island.as_ref().and_then(|i| i.meeting.as_ref()).and_then(|m| m.link.clone()) {
+                    crate::island_extras::open_link(&link);
+                }
+            }
+            IHit::Focus => {
+                let Some(isl) = self.island.as_mut() else { return };
+                if crate::island_extras::focus_on() {
+                    let held = crate::island_extras::focus_end();
+                    let total: u32 = held.iter().map(|(_, n)| n).sum();
+                    let body = if total == 0 {
+                        "Nothing came in".to_string()
+                    } else {
+                        let apps: Vec<String> = held.iter().take(3).map(|(a, n)| format!("{a} {n}")).collect();
+                        format!("{total} message{} · {}", if total == 1 { "" } else { "s" }, apps.join(", "))
+                    };
+                    isl.toasts.push_back(Toast { icon: None, svg: "moon", title: "While you focused".into(), body, tint: (167, 165, 255), dur: Duration::from_secs(6), until: None });
+                } else {
+                    crate::island_extras::focus_start();
+                    isl.toasts.push_back(Toast { icon: None, svg: "moon", title: "Focus is on".into(), body: "Messages will wait for you".into(), tint: (167, 165, 255), dur: Duration::from_secs(3), until: None });
+                }
+                isl.grow = Grow::Compact;
+                isl.hover = false;
+                isl.busy = true;
+            }
             IHit::TimerPanel => {
                 if let Some(isl) = self.island.as_mut() {
                     isl.grow = Grow::Compact;

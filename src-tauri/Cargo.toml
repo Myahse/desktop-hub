@@ -106,6 +106,7 @@ windows = { version = "0.61", features = [
     "ApplicationModel",
     "UI_Notifications",
     "UI_Notifications_Management",
+    "ApplicationModel_Appointments",
 ] }
 windows-numerics = "0.2"
 # Shimeji mascots: their XML config and PNG frames (both already in the build via Tauri).

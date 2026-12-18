@@ -41,6 +41,7 @@ mod native_hub;
 mod notch_panel;
 mod notch_native;
 mod calls;
+mod island_extras;
 mod pet;
 mod voice;
 mod youtube;

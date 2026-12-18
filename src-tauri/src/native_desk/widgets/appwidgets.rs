@@ -1265,6 +1265,10 @@ fn offer_reply(snap: &SystemNotificationsSnapshot) {
     }
     if let Some((app, m)) = fresh {
         let who = if m.title.trim().is_empty() { app.name.to_string() } else { m.title.trim().to_string() };
+        // Focus: messages wait (the island counts them)
+        if crate::island_extras::focus_on() {
+            return;
+        }
         super::reply::show(super::reply::Note { key: app.key, app: app.name, color: (app.color.0, app.color.1, app.color.2), who, text: m.body, app_id: m.app_id, id: m.id });
     }
 }

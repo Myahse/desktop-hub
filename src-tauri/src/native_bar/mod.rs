@@ -158,6 +158,9 @@ mod imp {
     mod island;
     mod popover;
 
+    /// Windows' "current monitor brightness" power setting (its changes come to the bar).
+    const BRIGHTNESS_GUID: windows::core::GUID = windows::core::GUID::from_u128(0x8ffee2c6_2d01_46be_adb9_398addc5b4ff);
+
     use super::gfx::{rect, rgba, rounded, Gfx, Layer};
     use popover::{Action, Ctx, Kind, Popover, PreviewData, ShelfRow, StartGroup, StartTile, PREVIEW_MAX};
     use tauri_plugin_opener::OpenerExt;
@@ -766,6 +769,8 @@ mod imp {
         ram_note: Option<String>,
         layouts: Option<crate::keyboard::KeyboardLayouts>,
         events: Vec<crate::models::EventItem>,
+        /// The first brightness event (sent right away on registering) has come.
+        brightness_seen: bool,
         tray: Vec<crate::taskbar_apps::DockTrayIcon>,
         search_hits: Vec<crate::app_search::AppHit>,
         /// Start menu: your apps (name, path, type) and their folders with icons ready to draw.
@@ -2813,6 +2818,22 @@ mod imp {
                     self.on_leave();
                     Some(LRESULT(0))
                 }
+                // WM_POWERBROADCAST / PBT_POWERSETTINGCHANGE: the brightness changed
+                0x0218 if wparam.0 == 0x8013 => {
+                    let ps = lparam.0 as *const windows::Win32::System::Power::POWERBROADCAST_SETTING;
+                    if !ps.is_null() {
+                        unsafe {
+                            if (*ps).PowerSetting == BRIGHTNESS_GUID && (*ps).DataLength >= 4 {
+                                let level = *((*ps).Data.as_ptr() as *const u32);
+                                if self.brightness_seen {
+                                    island::brightness_changed(level);
+                                }
+                                self.brightness_seen = true;
+                            }
+                        }
+                    }
+                    Some(LRESULT(1))
+                }
                 // WM_DEVICECHANGE: something was plugged in or out
                 0x0219 => {
                     crate::island_signals::devices_changed();
@@ -3140,6 +3161,7 @@ mod imp {
                 ram_note: None,
                 layouts: None,
                 events: Vec::new(),
+                brightness_seen: false,
                 tray: Vec::new(),
                 search_hits: Vec::new(),
                 search_selected: 0,
@@ -3226,6 +3248,12 @@ mod imp {
             spawn_data_thread(app.clone(), data);
             let feed = island::start_feeds(&app);
             SetTimer(Some(hwnd), TIMER_TICK, 500, None);
+            // the screen's brightness, as Windows changes it (for the island)
+            let _ = windows::Win32::System::Power::RegisterPowerSettingNotification(
+                windows::Win32::Foundation::HANDLE(hwnd.0),
+                &BRIGHTNESS_GUID,
+                windows::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_WINDOW_HANDLE,
+            );
 
             let mut msg = MSG::default();
             let mut frame_at = Instant::now();
