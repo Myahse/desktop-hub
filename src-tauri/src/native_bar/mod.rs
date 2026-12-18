@@ -693,6 +693,8 @@ mod imp {
         Clock,
         Line,
         Shelf,
+        /// The Recycle Bin.
+        Trash,
         Search,
         Calendar,
         System,
@@ -725,6 +727,7 @@ mod imp {
         sep: Option<D2D_RECT_F>,
         music: Option<D2D_RECT_F>,
         shelf: Option<D2D_RECT_F>,
+        trash: Option<D2D_RECT_F>,
         search: Option<D2D_RECT_F>,
         calendar: Option<D2D_RECT_F>,
         system: Option<D2D_RECT_F>,
@@ -763,6 +766,11 @@ mod imp {
         hook: Option<HHOOK>,
         shelf: Vec<ShelfEntry>,
         dropping: bool,
+        /// Files being dragged are over the Recycle Bin.
+        trash_drop: bool,
+        /// The Recycle Bin: (items, bytes), and when it was last read.
+        trash: (u64, u64),
+        trash_at: Instant,
         note: Option<(String, Instant)>,
         drop_target: Option<windows::Win32::System::Ole::IDropTarget>,
         /// The app icon under the pointer and since when (a preview opens after a moment).
@@ -900,6 +908,7 @@ mod imp {
             Hit::Tray => 14,
             Hit::Keyboard => 15,
             Hit::Status => 16,
+            Hit::Trash => 17,
             Hit::Live(i) => 40u8.saturating_add(i as u8),
         }
     }
@@ -982,6 +991,9 @@ mod imp {
                 r.shelf = Some(rect(x, self.m.pad, self.m.shelf_w, self.m.tile));
                 x += self.m.shelf_w + self.m.gap;
             }
+            // the Recycle Bin, like the end of a Mac dock
+            r.trash = Some(rect(x, self.m.pad, self.m.tile, self.m.tile));
+            x += self.m.tile + self.m.gap;
             // (while the player floats on its own, the bar leaves its chip out)
             if self.media.is_some() && !crate::notch_native::mini_is_open() {
                 let m = rect(x, self.m.pad, self.m.music_w, self.m.tile);
@@ -1375,6 +1387,11 @@ mod imp {
             if let Some(sh) = &r.shelf {
                 if inside(sh, x, y) {
                     return Hit::Shelf;
+                }
+            }
+            if let Some(t) = &r.trash {
+                if inside(t, x, y) {
+                    return Hit::Trash;
                 }
             }
             if let Some(m) = &r.music {
@@ -2188,6 +2205,7 @@ mod imp {
                 }
             }
             self.paint_shelf(dc);
+            self.paint_trash(dc);
             self.paint_music(dc);
             self.paint_chips(dc);
             self.paint_clock(dc);
@@ -2242,6 +2260,65 @@ mod imp {
             }
         }
 
+        /// The Recycle Bin: a bin, papers in it when it's full, the count; lit while files
+        /// are dragged over it.
+        fn paint_trash(&mut self, dc: &ID2D1DeviceContext) {
+            let Some(r) = self.rects.trash else { return };
+            let th = self.th;
+            let hover = self.mix(Hit::Trash);
+            let chip = rounded(r, self.m.tile_r);
+            unsafe {
+                let fill = if self.trash_drop { rgba(255, 69, 58, 0.35) } else if self.dropping { with_alpha(th.accent, 0.15) } else { col(th.card) };
+                if let Some(b) = self.gfx.solid(fill) {
+                    dc.FillRoundedRectangle(&chip, &b);
+                }
+                if hover > 0.01 && !self.dropping {
+                    if let Some(b) = self.gfx.solid(with_alpha(th.card_hover, hover)) {
+                        dc.FillRoundedRectangle(&chip, &b);
+                    }
+                }
+            }
+            let t = self.m.tile;
+            let icon = t * 0.5;
+            let (ix, iy) = (r.left + (t - icon) / 2.0, r.top + (t - icon) / 2.0);
+            let full = self.trash.0 > 0;
+            // papers peeking over the rim when there's something in it
+            if full {
+                if let Some(b) = self.gfx.solid(rgba(th.text.0, th.text.1, th.text.2, 0.55)) {
+                    unsafe {
+                        dc.FillRectangle(&rect(ix + icon * 0.3, iy + icon * 0.02, icon * 0.16, icon * 0.22), &b);
+                        dc.FillRectangle(&rect(ix + icon * 0.52, iy - icon * 0.04, icon * 0.16, icon * 0.28), &b);
+                    }
+                }
+            }
+            self.gfx.icon(dc, "trash", ix, iy, icon, (th.text.0, th.text.1, th.text.2, if full { 0.9 } else { 0.6 }));
+            if full {
+                // the count, small, in the corner
+                let n = if self.trash.0 > 99 { "99+".to_string() } else { self.trash.0.to_string() };
+                let bw = self.gfx.text_width(&n, 9.0, 700) + 8.0;
+                let badge = rect(r.right - bw - 2.0, r.top + 2.0, bw, 14.0);
+                if let Some(b) = self.gfx.solid(rgba(255, 69, 58, 0.95)) {
+                    unsafe { dc.FillRoundedRectangle(&rounded(badge, 7.0), &b) };
+                }
+                if let Some(b) = self.gfx.solid(rgba(255, 255, 255, 1.0)) {
+                    let brush: ID2D1Brush = b.into();
+                    self.gfx.draw_text(dc, &n, badge, 9.0, 700, true, &brush);
+                }
+            }
+        }
+
+        /// Reads the Recycle Bin again (every few seconds, and after it changes).
+        fn refresh_trash(&mut self, force: bool) {
+            if force || self.trash_at.elapsed() > Duration::from_secs(4) {
+                self.trash_at = Instant::now();
+                let now = crate::trash::state();
+                if now != self.trash {
+                    self.trash = now;
+                    self.moving = true;
+                }
+            }
+        }
+
         // —— File Shelf: drag and drop ——
 
         fn drag_enter(&mut self) {
@@ -2254,12 +2331,35 @@ mod imp {
 
         fn drag_leave(&mut self) {
             self.dropping = false;
+            self.trash_drop = false;
             self.layout();
             self.hide_at = Some(Instant::now() + Duration::from_millis(900));
             self.moving = true;
         }
 
+        /// Files dragged over the bar: is it the Recycle Bin they're over?
+        pub(super) fn drag_over(&mut self, sx: i32, sy: i32) {
+            let Some((left, top, _, _)) = self.placed else { return };
+            let (x, y) = ((sx - left) as f32 / self.scale, (sy - top) as f32 / self.scale - bulge::HEAD);
+            let over = self.rects.trash.as_ref().is_some_and(|t| inside(t, x, y));
+            if over != self.trash_drop {
+                self.trash_drop = over;
+                self.moving = true;
+            }
+        }
+
         fn drag_drop(&mut self, paths: Vec<String>) {
+            if std::mem::take(&mut self.trash_drop) {
+                // dropped on the Recycle Bin: in they go
+                self.dropping = false;
+                self.layout();
+                self.moving = true;
+                if !paths.is_empty() {
+                    crate::trash::recycle(paths);
+                }
+                self.trash_at = Instant::now() - Duration::from_secs(10);
+                return;
+            }
             self.dropping = false;
             self.layout();
             self.hide_at = Some(Instant::now() + Duration::from_millis(1500));
@@ -2738,6 +2838,7 @@ mod imp {
             match hit {
                 Hit::Start => self.open_start(),
                 Hit::Clock => self.toggle_popover(Kind::Clock, self.rects.clock),
+                Hit::Trash => crate::trash::open(),
                 Hit::Shelf => {
                     if let Some(r) = self.rects.shelf {
                         self.toggle_popover(Kind::Shelf, r);
@@ -2898,6 +2999,14 @@ mod imp {
                     self.moving = true;
                     Some(LRESULT(0))
                 }
+                WM_RBUTTONUP if self.hover == Hit::Trash => {
+                    // right-click the Recycle Bin: empty it (Windows asks first)
+                    if self.trash.0 > 0 {
+                        crate::trash::empty();
+                        self.trash_at = Instant::now() - Duration::from_secs(10);
+                    }
+                    Some(LRESULT(0))
+                }
                 WM_RBUTTONUP => {
                     self.close_popover();
                     let bar = rect(0.0, 0.0, self.rects.width, self.m.h);
@@ -2918,6 +3027,7 @@ mod imp {
                     Some(LRESULT(0))
                 }
                 WM_TIMER => {
+                    self.refresh_trash(false);
                     // the island's timer counts down each second
                     if crate::notch_native::timer().is_some() || crate::screen_rec::recording().is_some() || crate::screen_rec::take_done_peek() {
                         if let Some(i) = self.island.as_mut() {
@@ -3189,6 +3299,9 @@ mod imp {
                 hook: None,
                 shelf: Vec::new(),
                 dropping: false,
+                trash_drop: false,
+                trash: crate::trash::state(),
+                trash_at: Instant::now(),
                 note: None,
                 drop_target: None,
                 hover_since: None,

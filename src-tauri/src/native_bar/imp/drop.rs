@@ -71,8 +71,12 @@ impl IDropTarget_Impl for DropTarget_Impl {
         Ok(())
     }
 
-    fn DragOver(&self, _keys: MODIFIERKEYS_FLAGS, _pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+    fn DragOver(&self, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
         set_effect(effect, if self.accepts.get() { DROPEFFECT_COPY } else { DROPEFFECT_NONE });
+        if self.accepts.get() {
+            let (x, y) = (pt.x, pt.y);
+            super::with_bar(|bar| bar.drag_over(x, y));
+        }
         Ok(())
     }
 

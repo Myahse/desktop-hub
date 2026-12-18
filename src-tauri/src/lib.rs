@@ -49,6 +49,7 @@ mod design;
 mod gamer;
 mod wallpaper;
 mod devtools;
+mod trash;
 mod bluetooth;
 mod calls;
 mod island_extras;
