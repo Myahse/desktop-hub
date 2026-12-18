@@ -916,6 +916,7 @@ mod imp {
 
         fn reload_settings(&mut self) {
             self.prefs = parse_prefs(setting(&self.app, "dock_always"), setting(&self.app, "dock_bar_prefs"));
+            super::overview::set_corners(&self.prefs.corners);
             self.auto_hide = self.prefs.auto_hide;
             self.m = metrics(&self.prefs.size);
             self.th = theme(&self.prefs.theme);
@@ -1864,6 +1865,7 @@ mod imp {
                 Action::SetTheme(_)
                 | Action::SetStart(_)
                 | Action::SetIsland(_)
+                | Action::CycleCorner(_)
                 | Action::SetSize(_)
                 | Action::SetAlways(_)
                 | Action::ToggleChip(_)

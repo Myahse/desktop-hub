@@ -506,6 +506,7 @@ impl Bar {
             theme: self.prefs.theme.clone(),
             start: self.prefs.start_color.clone(),
             island: self.prefs.island.clone(),
+            corners: self.prefs.corners.clone(),
             size: self.prefs.size.clone(),
             chips,
             always: !self.prefs.auto_hide,
@@ -559,6 +560,17 @@ impl Bar {
                         isl.busy = true;
                     }
                 }
+            }
+            Action::CycleCorner(i) => {
+                use crate::native_bar::imp::popover::SETTINGS_CORNERS;
+                let mut corners = self.prefs.corners.clone();
+                if let Some(c) = corners.get_mut(i as usize) {
+                    let at = SETTINGS_CORNERS.iter().position(|(k, _)| k == c).unwrap_or(0);
+                    *c = SETTINGS_CORNERS[(at + 1) % SETTINGS_CORNERS.len()].0.to_string();
+                }
+                self.edit_prefs(|m| {
+                    m.insert("corners".into(), Value::Array(corners.iter().map(|c| Value::String(c.clone())).collect()));
+                });
             }
             Action::SetStart(i) => {
                 if let Some((id, _, _)) = SETTINGS_STARTS.get(i) {

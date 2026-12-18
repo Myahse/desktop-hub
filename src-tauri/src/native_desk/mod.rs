@@ -214,6 +214,8 @@ mod imp {
         Body(String),
         Done,
         Add,
+        /// Switch to widget set n (see SETS).
+        Set(usize),
         GalCat(usize),
         GalAdd(usize),
         GalClose,
@@ -431,6 +433,16 @@ mod imp {
                 }
             }
         }
+    }
+
+    /// The widget sets you can switch between in edit mode.
+    const SETS: [&str; 3] = ["Work", "Home", "Gaming"];
+
+    fn active_set(app: &AppHandle) -> String {
+        app.try_state::<crate::db::DbState>()
+            .and_then(|db| crate::db::get_setting(&db.lock(), "widget_set").ok())
+            .filter(|s| SETS.contains(&s.as_str()))
+            .unwrap_or_else(|| SETS[0].to_string())
     }
 
     fn load_layout(app: &AppHandle) -> DesktopLayout {
@@ -912,6 +924,41 @@ mod imp {
             let y = 64.0;
             self.pill(dc, rect(cx - 150.0, y, 150.0, 34.0), "＋  Add widgets", Target::Add, false);
             self.pill(dc, rect(cx + 8.0, y, 96.0, 34.0), "Done", Target::Done, true);
+            // widget sets: the one in use is lit
+            let active = active_set(&self.app);
+            let n = SETS.len() as f32;
+            let (pw, gap) = (100.0, 8.0);
+            let x0 = cx - (n * pw + (n - 1.0) * gap) / 2.0;
+            for (i, name) in SETS.iter().enumerate() {
+                self.pill(dc, rect(x0 + i as f32 * (pw + gap), y + 44.0, pw, 30.0), name, Target::Set(i), *name == active);
+            }
+        }
+
+        /// Keeps the widgets as they are in the set in use, then puts out set `i`'s (a new
+        /// set starts as a copy of what's on the desktop now).
+        fn switch_set(&mut self, i: usize) {
+            let Some(&target) = SETS.get(i) else { return };
+            let active = active_set(&self.app);
+            if target == active {
+                return;
+            }
+            self.save_layout();
+            let Some(db) = self.app.try_state::<crate::db::DbState>() else { return };
+            let mut sets = crate::db::get_setting(&db.lock(), "widget_sets")
+                .ok()
+                .and_then(|raw| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&raw).ok())
+                .unwrap_or_default();
+            if let Ok(now) = serde_json::to_value(&self.layout) {
+                sets.insert(active.clone(), now);
+            }
+            if let Some(next) = sets.get(target).and_then(|v| serde_json::from_value::<DesktopLayout>(v.clone()).ok()) {
+                self.layout = next;
+            }
+            let _ = crate::db::set_setting(&db.lock(), "widget_sets", &serde_json::Value::Object(sets).to_string());
+            let _ = crate::db::set_setting(&db.lock(), "widget_set", target);
+            self.build_views();
+            self.save_layout();
+            self.dirty = true;
         }
 
         // —— desktop apps ——
@@ -1477,6 +1524,7 @@ mod imp {
                     }
                 }
                 Target::Done => self.set_edit(false),
+                Target::Set(i) => self.switch_set(i),
                 Target::Add => {
                     self.gallery = Some(Gallery { cat: 0, scroll: 0.0, previews: HashMap::new() });
                 }

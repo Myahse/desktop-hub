@@ -90,6 +90,8 @@ struct Incoming {
     privacy: Option<Vec<(crate::island_extras::Sense, String)>>,
     /// The next meeting (or none).
     meeting: Option<Option<crate::island_extras::Meeting>>,
+    /// Something new was copied.
+    clip: Option<String>,
 }
 
 /// The brightness changed (from the taskbar window's power event): 0–100.
@@ -169,6 +171,25 @@ pub(super) fn start_feeds(app: &AppHandle) -> tauri::EventId {
             std::thread::sleep(Duration::from_millis(150));
         }
     });
+    // What you copy: a glance in the island (the notch panel keeps the history).
+    crate::notch_panel::start_clipboard_watch();
+    let _ = std::thread::Builder::new().name("island-clip".into()).spawn(|| {
+        let mut last = unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+        while RUNNING.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(600));
+            let seq = unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+            if seq == last {
+                continue;
+            }
+            last = seq;
+            if !ISLAND_ON.load(Ordering::SeqCst) || clip_private() {
+                continue;
+            }
+            if let Some(text) = crate::shelf::clipboard_text().map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty()) {
+                incoming(|inc| inc.clip = Some(text));
+            }
+        }
+    });
     // The next meeting, once a minute.
     let _ = std::thread::Builder::new().name("island-meetings".into()).spawn(|| {
         std::thread::sleep(Duration::from_secs(8));
@@ -211,6 +232,34 @@ pub(super) fn start_feeds(app: &AppHandle) -> tauri::EventId {
     id
 }
 
+/// The copy is private (a password manager marks it so), or Desktop Hub made it itself
+/// (its own tools say so already): the island stays quiet.
+fn clip_private() -> bool {
+    use windows::Win32::System::DataExchange::{GetClipboardOwner, IsClipboardFormatAvailable, RegisterClipboardFormatW};
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    unsafe {
+        for name in [windows::core::w!("ExcludeClipboardContentFromMonitorProcessing"), windows::core::w!("Clipboard Viewer Ignore")] {
+            let f = RegisterClipboardFormatW(name);
+            if f != 0 && IsClipboardFormatAvailable(f).is_ok() {
+                return true;
+            }
+        }
+        let f = RegisterClipboardFormatW(windows::core::w!("CanIncludeInClipboardHistory"));
+        if f != 0 && IsClipboardFormatAvailable(f).is_ok() {
+            // its value 0 means "keep me out of history": treat any marker as private
+            return true;
+        }
+        if let Ok(owner) = GetClipboardOwner() {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(owner, Some(&mut pid));
+            if pid == std::process::id() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub(super) fn stop_feeds(app: &AppHandle, id: tauri::EventId) {
     use tauri::Listener;
     app.unlisten(id);
@@ -229,6 +278,8 @@ struct Toast {
     tint: (u8, u8, u8),
     dur: Duration,
     until: Option<Instant>,
+    /// Clicking it opens this notch panel tab (instead of just closing it).
+    open: Option<&'static str>,
 }
 
 #[derive(Clone, Copy)]
@@ -1016,6 +1067,7 @@ impl Bar {
                     tint: (255, 105, 97),
                     dur: Duration::from_secs(6),
                     until: None,
+                open: None,
                 });
             }
         }
@@ -1194,6 +1246,21 @@ impl Bar {
         if let Some(m) = inc.meeting {
             isl.meeting = m;
         }
+        if let Some(text) = inc.clip {
+            let short: String = text.chars().take(70).collect();
+            // a new copy replaces a "Copied" still showing
+            isl.toasts.retain(|t| t.svg != "copy" || t.title != "Copied");
+            isl.toasts.push_back(Toast {
+                icon: None,
+                svg: "copy",
+                title: "Copied".into(),
+                body: if text.chars().count() > 70 { format!("{short}…") } else { short },
+                tint: (125, 211, 252),
+                dur: Duration::from_millis(2200),
+                until: None,
+                open: Some("clipboard"),
+            });
+        }
         if let Some(call) = inc.call {
             if call.is_some() {
                 crate::momo_link::send("notify");
@@ -1211,6 +1278,7 @@ impl Bar {
                 tint: (196, 181, 253),
                 dur: Duration::from_secs(3),
                 until: None,
+                open: None,
             });
         }
         let now = Instant::now();
@@ -1232,6 +1300,7 @@ impl Bar {
                 tint: if connected { (143, 212, 168) } else { (255, 176, 122) },
                 dur: Duration::from_secs(4),
                 until: None,
+                open: None,
             });
         }
         if let Some(badges) = inc.badges {
@@ -1257,6 +1326,7 @@ impl Bar {
                         tint: (255, 255, 255),
                         dur: Duration::from_secs(5),
                         until: None,
+                open: None,
                     });
                 }
                 seen.insert(b.app_id, b.count);
@@ -2325,7 +2395,7 @@ impl Bar {
 
     fn toast_now(&mut self, icon: Option<String>, svg: &'static str, title: String, body: String, tint: (u8, u8, u8), secs: u64) {
         let Some(isl) = self.island.as_mut() else { return };
-        isl.toasts.push_back(Toast { icon, svg, title, body, tint, dur: Duration::from_secs(secs), until: None });
+        isl.toasts.push_back(Toast { icon, svg, title, body, tint, dur: Duration::from_secs(secs), until: None, open: None });
         isl.busy = true;
     }
 
@@ -2699,10 +2769,10 @@ impl Bar {
                         let apps: Vec<String> = held.iter().take(3).map(|(a, n)| format!("{a} {n}")).collect();
                         format!("{total} message{} · {}", if total == 1 { "" } else { "s" }, apps.join(", "))
                     };
-                    isl.toasts.push_back(Toast { icon: None, svg: "moon", title: "While you focused".into(), body, tint: (167, 165, 255), dur: Duration::from_secs(6), until: None });
+                    isl.toasts.push_back(Toast { icon: None, svg: "moon", title: "While you focused".into(), body, tint: (167, 165, 255), dur: Duration::from_secs(6), until: None, open: None });
                 } else {
                     crate::island_extras::focus_start();
-                    isl.toasts.push_back(Toast { icon: None, svg: "moon", title: "Focus is on".into(), body: "Messages will wait for you".into(), tint: (167, 165, 255), dur: Duration::from_secs(3), until: None });
+                    isl.toasts.push_back(Toast { icon: None, svg: "moon", title: "Focus is on".into(), body: "Messages will wait for you".into(), tint: (167, 165, 255), dur: Duration::from_secs(3), until: None, open: None });
                 }
                 isl.grow = Grow::Compact;
                 isl.hover = false;
@@ -2748,6 +2818,13 @@ impl Bar {
                     return;
                 }
                 if isl.view == View::Toast {
+                    if let Some(tab) = isl.toasts.front().and_then(|t| t.open) {
+                        isl.toasts.clear();
+                        isl.grow = Grow::Compact;
+                        isl.hover = false;
+                        crate::notch_panel::toggle(&self.app, tab);
+                        return;
+                    }
                     if let Some(t) = isl.toasts.front_mut() {
                         t.until = Some(Instant::now());
                     }

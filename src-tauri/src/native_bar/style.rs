@@ -185,6 +185,9 @@ pub struct Prefs {
     pub live_city: String,
     /// The island's colour: "black", "cover", "theme", "glass" or a colour id (see ISLANDS).
     pub island: String,
+    /// What each screen corner does (top-left, top-right, bottom-left, bottom-right):
+    /// "off", "overview", "desktop", "start" or "search".
+    pub corners: [String; 4],
 }
 
 impl Default for Prefs {
@@ -201,6 +204,7 @@ impl Default for Prefs {
             live: Vec::new(),
             live_city: String::new(),
             island: "black".into(),
+            corners: ["overview".into(), "desktop".into(), "start".into(), "search".into()],
         }
     }
 }
@@ -220,6 +224,13 @@ pub fn parse_prefs(always: Option<String>, json: Option<String>) -> Prefs {
         }
         if let Some(c) = s("island") {
             p.island = c;
+        }
+        if let Some(list) = v.get("corners").and_then(|x| x.as_array()) {
+            for (i, c) in list.iter().take(4).enumerate() {
+                if let Some(c) = c.as_str() {
+                    p.corners[i] = c.to_string();
+                }
+            }
         }
         if let Some(l) = v.get("lyrics").and_then(|x| x.as_bool()) {
             p.lyrics = l;

@@ -418,7 +418,6 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
 /// What a corner does.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Corner {
-    #[allow(dead_code)]
     Nothing,
     Overview,
     Desktop,
@@ -427,6 +426,21 @@ pub enum Corner {
 }
 
 static CORNERS_ON: AtomicBool = AtomicBool::new(false);
+/// What each corner does (top-left, top-right, bottom-left, bottom-right), from the settings.
+static CORNER_MAP: std::sync::Mutex<[Corner; 4]> = std::sync::Mutex::new([Corner::Overview, Corner::Desktop, Corner::Start, Corner::Search]);
+
+pub fn set_corners(ids: &[String; 4]) {
+    let pick = |id: &str| match id {
+        "overview" => Corner::Overview,
+        "desktop" => Corner::Desktop,
+        "start" => Corner::Start,
+        "search" => Corner::Search,
+        _ => Corner::Nothing,
+    };
+    if let Ok(mut m) = CORNER_MAP.lock() {
+        *m = [pick(&ids[0]), pick(&ids[1]), pick(&ids[2]), pick(&ids[3])];
+    }
+}
 
 /// Watches the pointer (a cheap position read, 10 times a second) and acts when it rests
 /// in a corner. `act` runs Start and Search on the taskbar's thread.
@@ -436,7 +450,6 @@ pub fn start_corners(act: fn(Corner)) {
     }
     let _ = std::thread::Builder::new().name("hot-corners".into()).spawn(move || {
         // top-left, top-right, bottom-left, bottom-right
-        let map = [Corner::Overview, Corner::Desktop, Corner::Start, Corner::Search];
         let mut at: Option<(usize, Instant)> = None;
         let mut fired = false;
         while CORNERS_ON.load(Ordering::SeqCst) {
@@ -469,7 +482,7 @@ pub fn start_corners(act: fn(Corner)) {
                     let held = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x01) } < 0;
                     if !fired && !held && since.elapsed() >= Duration::from_millis(220) && !fullscreen_app() {
                         fired = true;
-                        let what = map[c];
+                        let what = CORNER_MAP.lock().map(|m| m[c]).unwrap_or(Corner::Nothing);
                         match what {
                             Corner::Overview => toggle(),
                             Corner::Desktop => show_desktop(),

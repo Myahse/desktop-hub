@@ -953,6 +953,157 @@ impl Widget for Icons {
     }
 }
 
+// —— Desktop stacks: the desktop's files in piles by type ——
+
+/// The piles, in order: (id, label).
+const PILES: [(&str, &str); 8] = [
+    ("folders", "Folders"),
+    ("apps", "Apps"),
+    ("images", "Images"),
+    ("docs", "Documents"),
+    ("videos", "Videos"),
+    ("music", "Music"),
+    ("archives", "Archives"),
+    ("other", "Other"),
+];
+const BACK: u32 = 6100;
+const PILE_BASE: u32 = 6200;
+
+/// Which pile a desktop item goes in, by its extension.
+fn pile_of(d: &DesktopIconItem) -> usize {
+    if d.is_dir {
+        return 0;
+    }
+    let ext = d.path.rsplit('.').next().unwrap_or("").to_lowercase();
+    match ext.as_str() {
+        "lnk" | "url" | "exe" | "appref-ms" => 1,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "heic" | "svg" | "ico" | "tif" | "tiff" | "avif" => 2,
+        "pdf" | "doc" | "docx" | "txt" | "md" | "rtf" | "odt" | "xls" | "xlsx" | "csv" | "ppt" | "pptx" | "json" => 3,
+        "mp4" | "mkv" | "mov" | "avi" | "webm" | "wmv" | "m4v" => 4,
+        "mp3" | "wav" | "flac" | "m4a" | "ogg" | "aac" | "wma" => 5,
+        "zip" | "rar" | "7z" | "tar" | "gz" | "iso" => 6,
+        _ => 7,
+    }
+}
+
+#[derive(Default)]
+struct Stacks {
+    /// The pile fanned open (an index into PILES).
+    open: Option<usize>,
+    /// What each hit id stands for: a pile, or a file's path.
+    piles: Vec<usize>,
+    paths: Vec<String>,
+}
+
+impl Widget for Stacks {
+    fn paint(&mut self, cx: &mut Cx) {
+        let load = !cx.preview;
+        let list = desk(load);
+        let samples = [("Holiday.jpg", 2usize), ("Beach.png", 2), ("Notes.txt", 3), ("Report.pdf", 3), ("Budget.xlsx", 3), ("Steam", 1), ("Projects", 0), ("Clip.mp4", 4)];
+        // (name, path, kind, pile)
+        let items: Vec<(String, String, Option<String>, usize)> = match list {
+            Some(l) => l.iter().map(|d| (desk_item(d).name.to_string(), d.path.clone(), Some(d.kind.clone()), pile_of(d))).collect(),
+            None if cx.preview => samples.iter().map(|(n, p)| (n.to_string(), String::new(), Some(PILES[*p].0.to_string()), *p)).collect(),
+            None => Vec::new(),
+        };
+        self.piles.clear();
+        self.paths.clear();
+        if items.is_empty() {
+            let msg = if list.is_none() && !cx.preview { "Loading your Desktop…" } else { "Your Desktop is tidy" };
+            cx.text(msg, r(0.0, 0.0, cx.w, cx.h), 12.0, 500, Al::Center, alpha(WHITE, 0.75));
+            return;
+        }
+        if let Some(open) = self.open.filter(|&p| items.iter().any(|it| it.3 == p)) {
+            // one pile fanned open: back, then its files
+            let back = r(0.0, 0.0, 26.0, 22.0);
+            let hover = cx.hit(BACK, back);
+            cx.fill(back, 7.0, (255, 255, 255, if hover { 0.25 } else { 0.14 }));
+            cx.text("‹", back, 15.0, 700, Al::Center, WHITE);
+            let files: Vec<&(String, String, Option<String>, usize)> = items.iter().filter(|it| it.3 == open).collect();
+            cx.text(&format!("{} · {}", PILES[open].1, files.len()), r(34.0, 0.0, cx.w - 34.0, 22.0), 13.0, 650, Al::Left, WHITE);
+            let top = 30.0;
+            let (w, h) = (cx.w, cx.h - top);
+            let s = 40.0f32.min(w / 4.0 - 10.0).max(24.0);
+            let cw = s + 26.0;
+            let ch = s + 20.0;
+            let cols = ((w / cw).floor() as usize).max(1);
+            let rows = ((h / ch).floor() as usize).max(1);
+            let cw = w / cols as f32;
+            for (i, it) in files.iter().take(cols * rows).enumerate() {
+                let (row, col) = (i / cols, i % cols);
+                let cell = r(col as f32 * cw, top + row as f32 * ch, cw, ch);
+                let id = APP_BASE + i as u32;
+                let hover = cx.hit(id, cell);
+                let mid = cell.left + cw / 2.0;
+                if hover {
+                    cx.fill(r(cell.left + 2.0, cell.top, cw - 4.0, ch - 2.0), 9.0, (255, 255, 255, 0.12));
+                }
+                let item = Item { name: &it.0, path: &it.1, kind: it.2.as_deref(), cat: "" };
+                draw_icon(cx, &item, mid - s / 2.0, cell.top + 2.0, s, load);
+                cx.text(&it.0, r(cell.left + 2.0, cell.top + s + 3.0, cw - 4.0, 14.0), 10.0, 550, Al::Center, WHITE);
+                self.paths.push(it.1.clone());
+            }
+            return;
+        }
+        self.open = None;
+        // the piles: a few cards fanned behind the top one, the name and count below
+        let piles: Vec<(usize, Vec<&(String, String, Option<String>, usize)>)> =
+            (0..PILES.len()).map(|p| (p, items.iter().filter(|it| it.3 == p).collect::<Vec<_>>())).filter(|(_, v)| !v.is_empty()).collect();
+        let n = piles.len();
+        let (w, h) = (cx.w, cx.h);
+        let mut best = (1usize, 0.0f32);
+        for cols in 1..=n {
+            let rows = n.div_ceil(cols);
+            let s = (w / cols as f32 * 0.6).min(h / rows as f32 - 22.0).min(58.0);
+            if s > best.1 {
+                best = (cols, s);
+            }
+        }
+        let (cols, s) = (best.0, best.1.max(22.0));
+        let rows = n.div_ceil(cols);
+        let (cw, ch) = (w / cols as f32, h / rows as f32);
+        for (i, (p, files)) in piles.iter().enumerate() {
+            let (row, col) = (i / cols, i % cols);
+            let cell = r(col as f32 * cw, row as f32 * ch, cw, ch);
+            let id = PILE_BASE + i as u32;
+            let hover = cx.hit(id, cell);
+            let mid = cell.left + cw / 2.0;
+            let top = cell.top + (ch - s - 20.0) / 2.0;
+            // the cards behind: more files, more cards (up to two), spreading under the pointer
+            let behind = (files.len() - 1).min(2);
+            let spread = if hover { 6.0 } else { 3.5 };
+            for k in (1..=behind).rev() {
+                let off = k as f32 * spread;
+                let card = r(mid - s / 2.0 + off, top - off, s, s);
+                cx.fill(card, s * 0.24, (255, 255, 255, 0.1 + 0.04 * (2 - k) as f32));
+                cx.outline(card, s * 0.24, (255, 255, 255, 0.22), 0.7);
+            }
+            let card = r(mid - s / 2.0, top, s, s);
+            cx.fill(card, s * 0.24, (255, 255, 255, if hover { 0.24 } else { 0.16 }));
+            cx.outline(card, s * 0.24, (255, 255, 255, 0.3), 0.8);
+            let first = files[0];
+            let item = Item { name: &first.0, path: &first.1, kind: first.2.as_deref(), cat: "" };
+            let inner = s * 0.66;
+            draw_icon(cx, &item, mid - inner / 2.0, top + (s - inner) / 2.0, inner, load);
+            cx.text(&format!("{} {}", PILES[*p].1, files.len()), r(cell.left + 2.0, top + s + 4.0, cw - 4.0, 15.0), 10.5, 600, Al::Center, WHITE);
+            self.piles.push(*p);
+        }
+    }
+
+    fn event(&mut self, ev: Ev, act: &mut Act) {
+        let Ev::Click(id) = ev else { return };
+        if id == BACK {
+            self.open = None;
+        } else if let Some(&p) = id.checked_sub(PILE_BASE).and_then(|i| self.piles.get(i as usize)) {
+            self.open = Some(p);
+        } else if let Some(path) = id.checked_sub(APP_BASE).and_then(|i| self.paths.get(i as usize)) {
+            if !path.is_empty() {
+                act.open(path);
+            }
+        }
+    }
+}
+
 // —— the gallery ——
 
 const GROUP_SIZES: &[&str] = &["medium", "large", "xlarge", "small"];
@@ -995,6 +1146,17 @@ pub fn defs() -> Vec<Def> {
             styles: &[],
             glass: true,
             make: |_| Box::<Icons>::default(),
+        },
+        Def {
+            id: "apps.stacks",
+            label: "Desktop stacks",
+            blurb: "Your Desktop's files in piles by type; click a pile to open it",
+            icon: "🗃️",
+            category: "apps",
+            sizes: &["large", "medium", "xlarge"],
+            styles: &[],
+            glass: true,
+            make: |_| Box::<Stacks>::default(),
         },
     ]
 }

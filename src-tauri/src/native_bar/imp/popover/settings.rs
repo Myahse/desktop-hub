@@ -76,12 +76,16 @@ pub const TOGGLES: [(&str, &str, &str); 3] = [
     ("reserve", "Keep windows above the bar", "Maximized windows stop above it"),
 ];
 
+/// What a hot corner can do: (id, label), in the order a click cycles through.
+pub const CORNERS: [(&str, &str); 5] = [("off", "Off"), ("overview", "All windows"), ("desktop", "Desktop"), ("start", "Start"), ("search", "Spotlight")];
+
 /// What the settings card shows, gathered by the bar.
 #[derive(Clone, Default)]
 pub struct SettingsView {
     pub theme: String,
     pub start: String,
     pub island: String,
+    pub corners: [String; 4],
     pub size: String,
     pub chips: Vec<bool>,
     pub always: bool,
@@ -186,6 +190,17 @@ impl Popover {
             self.push_visible(rect(cx - 16.0, cy - 13.0, 32.0, 26.0), action, view);
         }
         y += 36.0 * ((ISLANDS.len() + 8) / 9) as f32 + 6.0;
+
+        // hot corners: click one to change what it does
+        label(gfx, y, "HOT CORNERS");
+        y += 22.0;
+        let cell = inner / 2.0;
+        for (i, (glyph, id)) in ["↖", "↗", "↙", "↘"].iter().zip(s.corners.iter()).enumerate() {
+            let r = rect(PAD + (i % 2) as f32 * cell, y + (i / 2) as f32 * 34.0, cell - 4.0, 30.0);
+            let name = CORNERS.iter().find(|(k, _)| k == id).map(|(_, n)| *n).unwrap_or("Off");
+            self.segment(gfx, dc, r, &format!("{glyph}  {name}"), id != "off", Action::CycleCorner(i as u8), view);
+        }
+        y += 34.0 * 2.0 + 6.0;
 
         // size and visibility: segmented rows
         label(gfx, y, "SIZE");

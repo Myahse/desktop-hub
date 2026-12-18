@@ -9,7 +9,7 @@ mod start;
 use super::super::gfx::{rect, rgba, rounded, Gfx, Layer};
 pub use panels::{SearchRow, Tile, QUICK_TILES};
 pub use start::{StartGroup, StartTile};
-pub use settings::{SettingsView, ISLANDS as SETTINGS_ISLANDS, CHIPS as SETTINGS_CHIPS, STARTS as SETTINGS_STARTS, THEMES as SETTINGS_THEMES, SIZES as SETTINGS_SIZES, TOGGLES as SETTINGS_TOGGLES};
+pub use settings::{SettingsView, CORNERS as SETTINGS_CORNERS, ISLANDS as SETTINGS_ISLANDS, CHIPS as SETTINGS_CHIPS, STARTS as SETTINGS_STARTS, THEMES as SETTINGS_THEMES, SIZES as SETTINGS_SIZES, TOGGLES as SETTINGS_TOGGLES};
 
 /// Upcoming events as (day, title), soonest first.
 pub fn events_upcoming(events: &[crate::models::EventItem], from: chrono::NaiveDate, limit: usize) -> Vec<(chrono::NaiveDate, String)> {
@@ -95,6 +95,8 @@ pub enum Action {
     SetTheme(usize),
     SetStart(usize),
     SetIsland(usize),
+    /// Change what a screen corner does (0 top-left … 3 bottom-right).
+    CycleCorner(u8),
     SetSize(u8),
     SetAlways(bool),
     ToggleChip(u8),
