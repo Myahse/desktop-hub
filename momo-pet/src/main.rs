@@ -212,6 +212,35 @@ fn selftest() {
         println!("hinted {l:?} = {}", eyes::hinted(l));
     }
     println!("models: {:?}  pick: {:?}", ollama::models(), ollama::pick(None));
+    if std::env::args().any(|a| a == "--brain") {
+        // notes go to a throw-away notebook (MOMO_TEST_DIR), never the real one
+        if let Some(d) = std::env::var_os("MOMO_TEST_DIR") {
+            std::env::set_var("APPDATA", d);
+        }
+        let (tx, rx) = mpsc::channel();
+        brain::connect(tx);
+        let samples = [
+            "[WhatsApp] Sam: hey are we still on for dinner tomorrow at 7pm at Luigi's?",
+            "[Outlook] Anna Martin: Project review moved to Monday 10:30, please bring the slides",
+            "[Screen: Brave]\nBREAKING: markets fall on Friday\nSubscribe now for 9.99",
+            "[Telegram] Maman: n'oublie pas de m'appeler demain soir vers 20h",
+        ];
+        for t in samples {
+            let t0 = Instant::now();
+            brain::extract(t);
+            let got: Vec<String> = rx.try_iter().filter_map(|s| if let brain::Said::Noted(n) = s { Some(format!("[{}] {} @ {:?}", n.kind, n.text, n.due)) } else { None }).collect();
+            println!("extract {:.1}s {t:?}\n   -> {got:?}", t0.elapsed().as_secs_f32());
+        }
+        for q in ["Hi Momo! What's planned for tomorrow?", "Remind me to buy bread tomorrow at 8am", "the dinner with Sam is cancelled, remove it"] {
+            let t0 = Instant::now();
+            brain::ask(vec![("user".into(), q.into())]);
+            if let Ok(brain::Said::Reply(r)) = rx.recv_timeout(Duration::from_secs(200)) {
+                println!("ask {:.1}s {q:?}\n   -> {r}", t0.elapsed().as_secs_f32());
+            }
+        }
+        println!("notes:\n{}", brain::store().listing(20));
+        return;
+    }
     let mut e = eyes::Eyes::new();
     let t = Instant::now();
     println!("messages: {:?} ({:?})", e.messages(), t.elapsed());
@@ -468,6 +497,14 @@ fn main() {
                         }
                     }
                     _ if gaming => {}
+                    // a line for his chat from another app: the bubble opens (keyboard left alone)
+                    "say" => {
+                        if let Some(t) = ev.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                            chat.show((momo.x, momo.y), height, false);
+                            chat.send(t);
+                            momo.command(if chat.waiting { "think" } else { "chat" }, None);
+                        }
+                    }
                     _ => momo.command(&ev.event, ev.x),
                 }
             }

@@ -288,3 +288,22 @@ pub fn now_line() -> String {
     let n = now();
     format!("{} {}", weekday(n), fmt(n))
 }
+
+/// the next 8 days with their dates, so the model never has to count weekdays itself:
+/// "today = Friday 2026-12-18, tomorrow = Saturday 2026-12-19, Sunday = 2026-12-20, ..."
+pub fn week() -> String {
+    let today = now().div_euclid(1440) * 1440;
+    (0..8)
+        .map(|i| {
+            let d = today + i * 1440;
+            let date = &fmt(d)[..10];
+            match i {
+                0 => format!("today = {} {date}", weekday(d)),
+                1 => format!("tomorrow = {} {date}", weekday(d)),
+                7 => format!("next {} = {date}", weekday(d)),
+                _ => format!("{} = {date}", weekday(d)),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}

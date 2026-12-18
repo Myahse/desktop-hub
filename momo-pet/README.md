@@ -124,6 +124,7 @@ Send one JSON object per text message; he answers `{"ok":true}` (or `{"ok":false
 | `{"event":"walk_to","x":1200}` | walks to that screen x (physical pixels) |
 | `{"event":"drop"}` | falls from above (fun for "look here") |
 | `{"event":"quit"}` | closes the pet |
+| `{"event":"say","text":"remind me to call Sam at 6"}` | opens his chat bubble (without taking the keyboard) and answers that line as if you typed it |
 | `{"event":"subscribe"}` | from then on, that connection carries Momo's notes and reminders **to you**: `{"island":{"title":"Momo noted","body":"Dinner with Sam (tomorrow 19:00)","icon":"note"}}` (icon: `note`, `calendar`, `bell`), and a ping every 25 s |
 
 Sent by **widget_desktop** (`src-tauri/src/momo_link.rs`, hooked in `native_bar/imp/island.rs`):

@@ -51,9 +51,14 @@ pub fn set_watching(on: bool) {
     s.save();
 }
 
+/// Where his answers go (the window thread), without the watcher (for --selftest).
+pub fn connect(tx: Sender<Said>) {
+    let _ = TX.set(Mutex::new(tx));
+}
+
 /// Starts the watcher thread.
 pub fn start(tx: Sender<Said>) {
-    let _ = TX.set(Mutex::new(tx));
+    connect(tx);
     drop(store());
     let _ = std::thread::Builder::new().name("momo-eyes".into()).spawn(watch_loop);
 }
@@ -98,7 +103,7 @@ fn watch_loop() {
 }
 
 /// Asks the model for the plans, dates, to-dos and facts worth keeping in this text.
-fn extract(text: &str) {
+pub fn extract(text: &str) {
     let (model, known) = {
         let s = store();
         (s.model.clone(), s.listing(25))
@@ -108,11 +113,15 @@ fn extract(text: &str) {
         "You help the user by reading bits of their screen and their new chat and email messages, and picking out ONLY what is worth keeping: \
          plans, appointments, meetings, deadlines, events with a day or a time, things the user said they would do or was asked to do, \
          and facts they will clearly need later. Ignore menus, buttons, ads, news, code, prices, and anything vague or already done. \
-         Never keep passwords, codes, card or bank numbers or other secrets. \
-         Now it is {}. Turn relative days and times (tomorrow, Friday, tonight, at 8) into \"YYYY-MM-DD HH:MM\" (local time); no time given: leave the time 09:00. \
-         Answer with JSON only: {{\"items\":[{{\"kind\":\"event|todo|remember\",\"text\":\"a short note, max 14 words, in the language of the text, saying who/what\",\"when\":\"YYYY-MM-DD HH:MM or empty\"}}]}}. \
+         Never keep passwords, codes, card or bank numbers or other secrets.\n\
+         Now it is {}. Calendar: {}. Use this calendar for day names; do not count days yourself. \
+         Write \"when\" as \"YYYY-MM-DD HH:MM\" (local time, 24 h); a day without a time: 09:00; no day: empty.\n\
+         Write each note as the user's own short to-do or agenda line, in the SAME language as the message, naming the person: \
+         e.g. \"Dinner with Sam at Luigi's\", \"Appeler Maman\", \"Bring the slides to the project review (Anna)\". \
+         Answer with JSON only: {{\"items\":[{{\"kind\":\"event|todo|remember\",\"text\":\"...\",\"when\":\"...\"}}]}}. \
          Most of the time there is nothing worth keeping: then answer {{\"items\":[]}}. At most 3 items. Do not repeat what is already noted.",
-        notes::now_line()
+        notes::now_line(),
+        notes::week()
     );
     let user = format!("Already noted:\n{}\n\nNew text:\n{}", if known.is_empty() { "(nothing)".into() } else { known }, text);
     THINKING.store(true, Ordering::Relaxed);
@@ -156,13 +165,17 @@ pub fn ask(history: Vec<(String, String)>) {
         };
         let system = format!(
             "You are Momo, a small, warm, slightly playful red panda who lives on the user's Windows desktop and is their personal assistant. \
-             Everything runs on their own PC. Answer briefly (one to three short sentences), in the user's language, kindly and plainly. \
-             Now it is {}.\n\nYour notes and reminders (id, kind, text, time):\n{}\n\n\
-             When the user asks you to remember something, to note something or to remind them, add one line at the very end: \
-             NOTE: <short note> | <YYYY-MM-DD HH:MM, or empty when there is no time>. \
-             When the user says a note is done or should be removed, add a line: DONE: <id>. \
-             Only use these lines when asked; never invent notes. If asked what is planned, read from your notes.",
+             Everything runs on their own PC. Answer briefly (one to three short sentences), in the user's language, kindly and plainly.\n\
+             Now it is {}. Calendar: {}. Use this calendar for day names; do not count days yourself.\n\n\
+             Your notes and reminders (id, kind, text, time):\n{}\n\n\
+             Only when the user ASKS you to remember, note or remind something, end your answer with one line per new note:\n\
+             NOTE: <the thing itself, short> | <YYYY-MM-DD HH:MM, or nothing when there is no time>\n\
+             Only when the user says a note is done, cancelled or should be removed, end with: DONE: <its id>\n\
+             Example: user \"remind me to call Sam tomorrow at 6pm\" -> \"Sure, I'll remind you!\" then NOTE: Call Sam | <tomorrow's date> 18:00\n\
+             Example: user \"what's on tomorrow?\" -> just answer from your notes, no NOTE line.\n\
+             Never invent notes; never put ids, kinds or the word Reminder in a NOTE.",
             notes::now_line(),
+            notes::week(),
             if listing.is_empty() { "(none yet)".into() } else { listing }
         );
         let mut msgs = vec![("system".to_string(), system)];
@@ -178,7 +191,24 @@ pub fn ask(history: Vec<(String, String)>) {
         // pull out the NOTE: / DONE: lines
         let mut said = Vec::new();
         let mut extra = Vec::new();
+        // the model sometimes writes them at the end of a sentence: split them off wherever they are
+        let mut parts: Vec<String> = Vec::new();
         for line in text.lines() {
+            let mut rest = line.to_string();
+            loop {
+                let cut = [rest.find("NOTE:"), rest.find("DONE:")].into_iter().flatten().filter(|i| *i > 0).min();
+                match cut {
+                    Some(i) => {
+                        let tail = rest.split_off(i);
+                        parts.push(std::mem::replace(&mut rest, tail));
+                    }
+                    None => break,
+                }
+            }
+            parts.push(rest);
+        }
+        for line in &parts {
+            let line = line.as_str();
             let l = line.trim().trim_start_matches(['*', '-', ' ']);
             let upper = l.to_uppercase();
             if upper.starts_with("NOTE:") {
@@ -188,6 +218,10 @@ pub fn ask(history: Vec<(String, String)>) {
                     None => (rest, None),
                 };
                 let kind = if when.is_some() { "reminder" } else { "remember" };
+                let junk = t.contains('#') || ["reminder", "event", "note", "todo", "remember"].iter().any(|w| t.to_lowercase().starts_with(w) && t.split_whitespace().count() <= 3);
+                if junk {
+                    continue;
+                }
                 if let Some(n) = store().add(t, kind, when, "chat") {
                     extra.push(match &n.due {
                         Some(d) => format!("\u{2713} Noted: {} \u{2014} I'll remind you {}.", n.text, notes::nice(d)),
@@ -195,12 +229,12 @@ pub fn ask(history: Vec<(String, String)>) {
                     });
                 }
             } else if upper.starts_with("DONE:") {
-                let id: String = l[5..].chars().filter(|c| c.is_ascii_digit()).collect();
+                let id: String = l[5..].chars().take_while(|c| !c.is_alphabetic()).filter(|c| c.is_ascii_digit()).collect();
                 if let Some(t) = id.parse().ok().and_then(|id| store().finish(id)) {
                     extra.push(format!("\u{2713} Done: {t}"));
                 }
             } else {
-                said.push(line);
+                said.push(line.trim_end());
             }
         }
         let mut out = said.join("\n").trim().to_string();
@@ -208,6 +242,7 @@ pub fn ask(history: Vec<(String, String)>) {
             out.push_str("\r\n");
             out.push_str(&e);
         }
+        let mut out = out.trim().to_string();
         if out.is_empty() {
             out = "\u{1F43E}".into();
         }

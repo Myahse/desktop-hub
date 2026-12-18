@@ -31,9 +31,12 @@ pub struct Event {
     /// screen x for "walk_to"
     #[serde(default)]
     pub x: Option<f32>,
+    /// for "say": a line for Momo's chat, as if typed in his bubble
+    #[serde(default)]
+    pub text: Option<String>,
 }
 
-pub const KNOWN: &[&str] = &["ping", "wave", "hello", "notify", "happy", "jump", "dance", "sleep", "hide", "open_folder", "guitar", "glasses", "music", "eat", "coffee", "walk_to", "game_start", "game_over", "usb", "download_done", "new_song", "drop", "quit", "subscribe"];
+pub const KNOWN: &[&str] = &["ping", "wave", "hello", "notify", "happy", "jump", "dance", "sleep", "hide", "open_folder", "guitar", "glasses", "music", "eat", "coffee", "walk_to", "game_start", "game_over", "usb", "download_done", "new_song", "drop", "quit", "subscribe", "say"];
 
 pub fn start(tx: Sender<Event>) {
     std::thread::spawn(move || {
