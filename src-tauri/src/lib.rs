@@ -53,6 +53,8 @@ mod trash;
 mod shortcuts;
 mod spectrum;
 mod looks;
+mod seethrough;
+mod spotify_here;
 mod bluetooth;
 mod calls;
 mod island_extras;

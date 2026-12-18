@@ -462,6 +462,8 @@ mod imp {
                 if peak > 0.0005 {
                     heard = Instant::now();
                 } else if MEDIA_PLAYING.load(Ordering::SeqCst) && heard.elapsed() > Duration::from_millis(1500) {
+                    // playing, yet silent here: maybe on another device (Spotify Connect)
+                    crate::spotify_here::silence(heard.elapsed());
                     peak = stand_in_beat(started.elapsed().as_secs_f32(), MEDIA_BPM.load(Ordering::SeqCst) as f32);
                 }
                 let now = Instant::now();
@@ -746,6 +748,10 @@ mod imp {
                 }
                 post(WM_APP_DATA);
                 tick = tick.wrapping_add(1);
+                // see-through apps: their newly opened windows too (every few seconds)
+                if tick % 2 == 0 {
+                    crate::seethrough::keep_applied(&app);
+                }
                 std::thread::sleep(Duration::from_millis(1200));
             }
         });
@@ -1589,6 +1595,10 @@ mod imp {
                 }
                 self.media = media;
                 MEDIA_PLAYING.store(self.media.as_ref().is_some_and(|m| m.playing), Ordering::SeqCst);
+                match self.media.as_ref() {
+                    Some(m) => crate::spotify_here::set_now(m.app.as_deref(), &m.title, m.playing),
+                    None => crate::spotify_here::set_now(None, "", false),
+                }
                 if let Some(m) = self.media.as_ref() {
                     // each song gets its own tempo for the stand-in beat
                     let mut h = DefaultHasher::new();
@@ -3416,6 +3426,8 @@ mod imp {
                         Some("ruler") => crate::design::ruler(),
                         Some("overlay") => crate::gamer::toggle_overlay(),
                         Some("notifications") => self.open_notifications(),
+                        Some("seethrough") => crate::seethrough::cycle_foreground(&self.app),
+                        Some("clipboard") => self.open_clipboard_history(),
                         _ => {}
                     }
                     Some(LRESULT(0))
@@ -3748,6 +3760,8 @@ mod imp {
             spawn_data_thread(app.clone(), data);
             let feed = island::start_feeds(&app);
             SetTimer(Some(hwnd), TIMER_TICK, 500, None);
+            // the clipboard history (in memory only, for Spotlight's "clip")
+            crate::notch_panel::start_clipboard_history();
             // the hot corners (the shortcuts are registered with the settings)
             super::overview::start_corners(corner_act);
             // the screen's brightness, as Windows changes it (for the island)

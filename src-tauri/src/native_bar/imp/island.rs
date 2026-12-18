@@ -3328,6 +3328,11 @@ impl Bar {
                         isl.toasts.clear();
                         return;
                     }
+                    if isl.toasts.front().and_then(|t| t.open) == Some("spotify_here") {
+                        isl.toasts.clear();
+                        crate::spotify_here::play_here();
+                        return;
+                    }
                     if isl.toasts.front().and_then(|t| t.open) == Some("update") {
                         isl.toasts.clear();
                         crate::updater::install();

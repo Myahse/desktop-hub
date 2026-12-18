@@ -5,7 +5,9 @@
 use tauri::{AppHandle, Manager};
 
 /// (id, label, the combinations it can have; the first is the default)
-pub const ACTIONS: [(&str, &str, &[&str]); 9] = [
+pub const ACTIONS: [(&str, &str, &[&str]); 11] = [
+    ("clipboard", "Clipboard history", &["Ctrl+Alt+V", "Ctrl+Shift+V", "Ctrl+Alt+H"]),
+    ("seethrough", "See-through window", &["Ctrl+Alt+T", "Ctrl+Alt+9", "Ctrl+Alt+F6"]),
     ("notifications", "Notification center", &["Ctrl+Alt+N", "Ctrl+Shift+N", "Ctrl+Alt+B"]),
     ("spotlight", "Spotlight", &["Alt+Space", "Ctrl+Alt+Space", "Ctrl+Shift+Space"]),
     ("overview", "All windows", &["Ctrl+Alt+Up", "Ctrl+Alt+W", "Ctrl+Shift+Up"]),

@@ -117,3 +117,11 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 - **Notification center** (Ctrl+Alt+N, Spotlight "notifications", or a hot corner): everything waiting, grouped by app; click one to open its app, clear an app's or clear all.
 - **Looks** (Hub → Settings → Looks): save your taskbar style, widgets and wallpaper as one `.dhlook` file to keep or share, put one on, or pick a ready-made look (Midnight, Frost, Sakura, Ocean, Desert).
 - **More than one screen**: the taskbar and island on the main screen, a chosen one, or following your mouse.
+
+## New in 0.3.4 – 0.3.7
+
+- **Pick pictures with File Explorer** in the Photo frame and Slideshow widgets (the folder button), and a **Wallpaper widget** (Design).
+- **See-through windows**: Ctrl+Alt+T (or "see-through" in Spotlight) makes the app in front 90 / 80 / 70 % see-through, then solid again; each app keeps its choice (Hub → Settings → See-through windows). A fade, not a blur.
+- **Clipboard history**: Ctrl+Alt+V, or "clip" in Spotlight: the last 40 texts you copied; pick one to copy it again. In memory only; password managers' copies are never kept.
+- **Music from the browser** (YouTube…): "Artist - Song (Official Video)" by "ArtistVEVO" shows as Song by Artist, so the lyrics are found too. Music apps (Spotify…) come before browsers in the island.
+- **Spotify on another device**: when Spotify plays on your phone and no sound reaches the PC, the island offers to play it here (opens Spotify's device list and picks this PC).

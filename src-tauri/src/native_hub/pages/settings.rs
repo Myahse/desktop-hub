@@ -227,8 +227,31 @@ impl Settings {
             }
         }
 
+        // —— see-through windows ——
+        let see = crate::seethrough::list(ctx.app);
+        let st = rect(a.left, sc.bottom + 18.0, a.right - a.left, 78.0 + see.len() as f32 * 38.0);
+        ui.card(st, 18.0, false);
+        ui.text("See-through windows", rect(st.left + 18.0, st.top + 14.0, 300.0, 20.0), 14.5, 700, th::TEXT);
+        let keys = crate::shortcuts::get(ctx.app, "seethrough");
+        let how = if keys == "Off" {
+            "Turn on its shortcut above, or type “see-through” in Spotlight, with the app in front.".to_string()
+        } else {
+            format!("Press {keys} with an app in front: 90%, 80%, 70%, then solid again. Each app keeps its choice.")
+        };
+        ui.text(&how, rect(st.left + 18.0, st.top + 38.0, st.right - st.left - 36.0, 18.0), 11.5, 500, th::MUTED);
+        if see.is_empty() {
+            ui.text("No app is see-through.", rect(st.left + 18.0, st.top + 56.0, 300.0, 18.0), 11.5, 500, th::MUTED);
+        }
+        for (i, (exe, pct)) in see.iter().enumerate() {
+            let y = st.top + 64.0 + i as f32 * 38.0;
+            ui.text(&format!("{} · {pct}%", crate::seethrough::pretty(exe)), rect(st.left + 18.0, y + 6.0, 300.0, 20.0), 13.0, 600, th::TEXT);
+            if ui.button(rect(st.right - 18.0 - 110.0, y, 110.0, 30.0), "Make solid", Btn::Ghost) {
+                crate::seethrough::clear(ctx.app, exe);
+            }
+        }
+
         // —— below: Momo, updates ——
-        let top = sc.bottom + 18.0;
+        let top = st.bottom + 18.0;
         let momo = rect(a.left, top, half, 128.0);
         ui.card(momo, 18.0, false);
         ui.text("Momo's brain", rect(momo.left + 18.0, momo.top + 14.0, half - 36.0, 20.0), 14.5, 700, th::TEXT);

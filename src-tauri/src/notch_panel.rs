@@ -328,6 +328,11 @@ pub fn start_clipboard_watch() {
             let seq = 0u32;
             if seq != last {
                 last = seq;
+                // a password manager marks its copies private: they are never kept
+                if clip_is_private() {
+                    std::thread::sleep(Duration::from_millis(700));
+                    continue;
+                }
                 if let Some(text) = crate::shelf::clipboard_text().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
                     if let Ok(mut h) = HISTORY.lock() {
                         h.retain(|x| *x != text);
@@ -339,6 +344,46 @@ pub fn start_clipboard_watch() {
             std::thread::sleep(Duration::from_millis(700));
         }
     });
+}
+
+/// The copy asks not to be kept (password managers set these formats).
+fn clip_is_private() -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
+        for name in [windows::core::w!("ExcludeClipboardContentFromMonitorProcessing"), windows::core::w!("Clipboard Viewer Ignore")] {
+            let f = RegisterClipboardFormatW(name);
+            if f != 0 && IsClipboardFormatAvailable(f).is_ok() {
+                return true;
+            }
+        }
+        // "CanIncludeInClipboardHistory" = 0: the app asks it not be kept
+        use windows::Win32::Foundation::{HANDLE, HGLOBAL};
+        use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+        use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+        let f = RegisterClipboardFormatW(windows::core::w!("CanIncludeInClipboardHistory"));
+        if f != 0 && IsClipboardFormatAvailable(f).is_ok() && OpenClipboard(None).is_ok() {
+            let mut no = false;
+            if let Ok(HANDLE(h)) = GetClipboardData(f) {
+                let g = HGLOBAL(h);
+                let p = GlobalLock(g) as *const u32;
+                if !p.is_null() {
+                    no = *p == 0;
+                    let _ = GlobalUnlock(g);
+                }
+            }
+            let _ = CloseClipboard();
+            if no {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Starts keeping the history (Desktop Hub calls it when it starts).
+pub(crate) fn start_clipboard_history() {
+    start_clipboard_watch();
 }
 
 pub(crate) fn clipboard_history() -> Vec<String> {

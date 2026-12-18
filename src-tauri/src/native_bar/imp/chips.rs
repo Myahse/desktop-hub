@@ -48,7 +48,8 @@ pub struct SearchItem {
     pub confirm: Option<&'static str>,
 }
 
-const COMMANDS: [(&[&str], &str, &str, &str, Option<&str>); 13] = [
+const COMMANDS: [(&[&str], &str, &str, &str, Option<&str>); 14] = [
+    (&["see-through", "see through", "transparent", "transparence", "transparent window"], "See-through window (the one behind)", "seethrough", "eye-off", None),
     (&["notifications", "notification center", "notifs", "notifications centre"], "Notification center", "notifications", "bell", None),
     (&["playtest", "play test"], "Start or end a playtest", "playtest", "note", None),
     (&["wallpaper", "next wallpaper", "fond d'écran"], "Next wallpaper", "wallpaper", "desktop", None),
@@ -406,6 +407,17 @@ impl Bar {
             self.search_selected = 0;
             self.take_keyboard();
         }
+    }
+
+    /// The clipboard history's shortcut: Spotlight, already on "clip ".
+    pub(super) fn open_clipboard_history(&mut self) {
+        self.open_spotlight();
+        if let Some(p) = self.popover.as_mut() {
+            if p.kind == Kind::Search {
+                p.input = "clip ".into();
+            }
+        }
+        self.search_changed();
     }
 
     /// The island's Momo button: a box to ask Momo something or jot a note for him.
@@ -841,6 +853,19 @@ impl Bar {
         if let Some(note) = q.strip_prefix("pt ").or_else(|| q.strip_prefix("PT ")).filter(|n| !n.trim().is_empty()) {
             out.push(SearchItem { title: format!("Playtest note: {}", shorten(note.trim(), 50)), hint: "Playtest", icon: None, svg: Some("note"), action: SearchAction::PlaytestNote(note.trim().to_string()), confirm: None });
         }
+        // "clip": what you copied lately; pick one to copy it again (`clip word` filters)
+        if lower == "clip" || lower == "clipboard" || lower.starts_with("clip ") || lower.starts_with("clipboard ") {
+            let filter = lower.split_once(' ').map(|(_, f)| f.trim().to_string()).unwrap_or_default();
+            let all = crate::notch_panel::clipboard_history();
+            if all.is_empty() {
+                out.push(SearchItem { title: "Nothing copied yet".into(), hint: "Clipboard", icon: None, svg: Some("copy"), action: SearchAction::Copy(String::new()), confirm: None });
+            }
+            for text in all.into_iter().filter(|t| filter.is_empty() || t.to_lowercase().contains(&filter)).take(12) {
+                let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                out.push(SearchItem { title: shorten(&one_line, 70), hint: "Copy again", icon: None, svg: Some("copy"), action: SearchAction::Copy(text), confirm: None });
+            }
+            return out;
+        }
         if let Some(value) = crate::native_bar::calc::calculate(&q) {
             out.push(SearchItem { title: format!("= {value}"), hint: "Copy", icon: None, svg: Some("sparkle"), action: SearchAction::Copy(value), confirm: None });
         }
@@ -975,6 +1000,16 @@ impl Bar {
             SearchAction::Power("record") => crate::screen_rec::toggle(),
             SearchAction::Power("update") => crate::updater::check_now(),
             SearchAction::Power("ruler") => crate::design::ruler(),
+            SearchAction::Power("seethrough") => {
+                // Spotlight closes first, so the app behind it is in front again
+                self.close_popover();
+                let app = self.app.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(250));
+                    crate::seethrough::cycle_foreground(&app);
+                });
+                return;
+            }
             SearchAction::Power("notifications") => {
                 self.close_popover();
                 self.open_notifications();
@@ -1003,6 +1038,7 @@ impl Bar {
             SearchAction::WindowsSearch(q) => {
                 let _ = crate::network::open_system_search(app, Some(q));
             }
+            SearchAction::Copy(text) if text.is_empty() => {}
             SearchAction::Copy(text) => {
                 std::thread::spawn(move || {
                     let _ = crate::shelf::copy_text_now(owner, &text);

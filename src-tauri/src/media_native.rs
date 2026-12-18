@@ -243,6 +243,10 @@ fn describe(session: &Session, with_cover: bool) -> windows::core::Result<Option
         }
     }
 
+    // A browser (YouTube…): "Artist - Song (Official Video)" by "ArtistVEVO" → Song by Artist
+    if BROWSERS.iter().any(|b| app.to_lowercase().contains(b)) {
+        (title, artist) = tidy_web(&title, &artist);
+    }
     let key = format!("{app}\u{1}{title}\u{1}{artist}");
     let artwork = if with_cover { cover_for(&key, props.Thumbnail().ok()) } else { None };
 
@@ -326,5 +330,91 @@ fn shrink(bytes: &[u8]) -> Option<String> {
             writer.write_image_data(&pixels).ok()?;
         }
         Some(format!("data:image/png;base64,{}", STANDARD.encode(out)))
+    }
+}
+
+/// Video-site song info made tidy: noise like "(Official Video)" or "[Lyrics]" off the
+/// title, "Artist - Song" split when the artist given is only the channel, and channel
+/// names ("ArtistVEVO", "Artist - Topic") back to the artist.
+pub fn tidy_web(title: &str, artist: &str) -> (String, String) {
+    const NOISE: [&str; 23] = [
+        "official", "video", "audio", "lyric", "lyrics", "visualizer", "visualiser", "clip", "hd", "4k", "mv", "m/v", "paroles", "letra", "remaster", "remastered",
+        "music video", "full album", "explicit", "clean", "1080p", "720p", "hq",
+    ];
+    // the page's own suffix
+    let mut t = title.trim().to_string();
+    for suffix in [" - YouTube", " - YouTube Music", " | YouTube"] {
+        if let Some(x) = t.strip_suffix(suffix) {
+            t = x.trim().to_string();
+        }
+    }
+    // (…) and […] that are only video talk
+    let mut out = String::new();
+    let mut rest = t.as_str();
+    while let Some(i) = rest.find(['(', '[']) {
+        let close = if rest[i..].starts_with('(') { ')' } else { ']' };
+        match rest[i..].find(close) {
+            Some(j) => {
+                let inner = rest[i + 1..i + j].to_lowercase();
+                let noisy = inner.split(|c: char| !c.is_alphanumeric() && c != '/').any(|w| NOISE.contains(&w));
+                out.push_str(&rest[..i]);
+                if !noisy {
+                    out.push_str(&rest[i..i + j + 1]);
+                }
+                rest = &rest[i + j + 1..];
+            }
+            None => break,
+        }
+    }
+    out.push_str(rest);
+    // "| Official Video" tails
+    if let Some(i) = out.find(" | ") {
+        if out[i..].to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| NOISE.contains(&w)) {
+            out.truncate(i);
+        }
+    }
+    let mut t = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    // the channel's name back to the artist's
+    let mut a = artist.trim().to_string();
+    for tail in [" - Topic", "VEVO", "Vevo", " Official", "Official"] {
+        if let Some(x) = a.strip_suffix(tail) {
+            a = x.trim().to_string();
+        }
+    }
+    // "Artist - Song" in the title
+    let norm = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    for sep in [" - ", " – ", " — ", " ~ "] {
+        if let Some((left, right)) = t.split_once(sep) {
+            let (left, right) = (left.trim(), right.trim());
+            let (nl, na) = (norm(left), norm(&a));
+            let channel_only = a.is_empty() || na.contains(&nl) || nl.contains(&na) || !na.is_empty() && norm(right).is_empty();
+            if !left.is_empty() && !right.is_empty() && channel_only {
+                a = left.to_string();
+                t = right.to_string();
+            }
+            break;
+        }
+    }
+    (t, a)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tidy_web;
+
+    #[test]
+    fn youtube_titles() {
+        let t = |a: &str, b: &str| {
+            let (x, y) = tidy_web(a, b);
+            (x, y)
+        };
+        assert_eq!(t("Daft Punk - Get Lucky (Official Audio) ft. Pharrell Williams", "Daft Punk"), ("Get Lucky ft. Pharrell Williams".into(), "Daft Punk".into()));
+        assert_eq!(t("Adele - Hello [Official Music Video]", "AdeleVEVO"), ("Hello".into(), "Adele".into()));
+        assert_eq!(t("Bohemian Rhapsody (Remastered 2011)", "Queen - Topic"), ("Bohemian Rhapsody".into(), "Queen".into()));
+        assert_eq!(t("Stromae - Alors On Danse (Clip officiel)", "Stromae"), ("Alors On Danse".into(), "Stromae".into()));
+        assert_eq!(t("Blinding Lights", "The Weeknd"), ("Blinding Lights".into(), "The Weeknd".into()));
+        assert_eq!(t("Song Name (Live at Wembley)", "Band"), ("Song Name (Live at Wembley)".into(), "Band".into()));
+        assert_eq!(t("Some Song - Remix", "DJ Person"), ("Some Song - Remix".into(), "DJ Person".into()));
+        assert_eq!(t("Rick Astley - Never Gonna Give You Up (Official Music Video) - YouTube", ""), ("Never Gonna Give You Up".into(), "Rick Astley".into()));
     }
 }
