@@ -1,0 +1,340 @@
+//! The chat bubble: click Momo and a little dark bubble opens above him. Type, press Enter,
+//! he answers (with the local model, brain.rs). Esc or a click on Momo closes it.
+//! Reminders also show up here (without taking the keyboard from what you are doing).
+
+use std::sync::atomic::{AtomicIsize, Ordering};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const BG: (u8, u8, u8) = (30, 27, 34);
+const FIELD: (u8, u8, u8) = (44, 40, 50);
+const TEXT: (u8, u8, u8) = (236, 232, 240);
+const DIM: (u8, u8, u8) = (160, 150, 170);
+/// Momo's fur
+const ACCENT: (u8, u8, u8) = (232, 120, 64);
+
+static BG_BRUSH: AtomicIsize = AtomicIsize::new(0);
+static FIELD_BRUSH: AtomicIsize = AtomicIsize::new(0);
+static INPUT_HWND: AtomicIsize = AtomicIsize::new(0);
+static TITLE_FONT: AtomicIsize = AtomicIsize::new(0);
+static HINT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn rgb(c: (u8, u8, u8)) -> COLORREF {
+    COLORREF(c.0 as u32 | (c.1 as u32) << 8 | (c.2 as u32) << 16)
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_CTLCOLOREDIT => {
+            let dc = HDC(wp.0 as _);
+            SetTextColor(dc, rgb(TEXT));
+            SetBkColor(dc, rgb(FIELD));
+            LRESULT(FIELD_BRUSH.load(Ordering::Relaxed))
+        }
+        WM_CTLCOLORSTATIC => {
+            // the read-only conversation
+            let dc = HDC(wp.0 as _);
+            SetTextColor(dc, rgb(TEXT));
+            SetBkColor(dc, rgb(BG));
+            LRESULT(BG_BRUSH.load(Ordering::Relaxed))
+        }
+        WM_ERASEBKGND => {
+            let mut r = RECT::default();
+            let _ = GetClientRect(hwnd, &mut r);
+            FillRect(HDC(wp.0 as _), &r, HBRUSH(BG_BRUSH.load(Ordering::Relaxed) as _));
+            LRESULT(1)
+        }
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let dc = BeginPaint(hwnd, &mut ps);
+            let mut r = RECT::default();
+            let _ = GetClientRect(hwnd, &mut r);
+            let dpi = GetDpiForWindow(hwnd) as i32;
+            let s = |v: i32| v * dpi / 96;
+            SetBkMode(dc, TRANSPARENT);
+            let old = SelectObject(dc, HGDIOBJ(TITLE_FONT.load(Ordering::Relaxed) as _));
+            SetTextColor(dc, rgb(ACCENT));
+            let mut t = wide("Momo");
+            let mut tr = RECT { left: s(12), top: s(8), right: r.right - s(12), bottom: s(30) };
+            DrawTextW(dc, &mut t[..4], &mut tr, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            SetTextColor(dc, rgb(DIM));
+            let hint = HINT.lock().map(|h| h.clone()).unwrap_or_default();
+            let mut h: Vec<u16> = hint.encode_utf16().collect();
+            DrawTextW(dc, &mut h, &mut tr, DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+            SelectObject(dc, old);
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_MOUSEACTIVATE => LRESULT(MA_ACTIVATE as isize),
+        WM_LBUTTONDOWN => {
+            // drag the bubble by its title strip: give the keyboard to the input
+            let i = INPUT_HWND.load(Ordering::Relaxed);
+            if i != 0 {
+                let _ = SetFocus(Some(HWND(i as _)));
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+pub struct Chat {
+    pub hwnd: HWND,
+    log: HWND,
+    input: HWND,
+    pub open: bool,
+    /// (role, text) for the model: "user" / "assistant"
+    pub history: Vec<(String, String)>,
+    shown: String,
+    pub waiting: bool,
+    size: (i32, i32),
+    at: (i32, i32),
+}
+
+impl Chat {
+    pub fn new() -> Chat {
+        unsafe {
+            BG_BRUSH.store(CreateSolidBrush(rgb(BG)).0 as isize, Ordering::Relaxed);
+            FIELD_BRUSH.store(CreateSolidBrush(rgb(FIELD)).0 as isize, Ordering::Relaxed);
+            let hinst: HINSTANCE = GetModuleHandleW(None).unwrap().into();
+            let class = w!("MomoChat");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(proc_),
+                hInstance: hinst,
+                lpszClassName: class,
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                ..Default::default()
+            };
+            RegisterClassW(&wc);
+            let dpi = GetDpiForSystem() as i32;
+            let s = |v: i32| v * dpi / 96;
+            let size = (s(340), s(300));
+            let hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, class, w!("Momo"), WS_POPUP | WS_CLIPCHILDREN, 0, 0, size.0, size.1, None, None, Some(hinst), None).unwrap();
+            // rounded corners and a soft border (Windows 11)
+            let round = DWMWCP_ROUND;
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, 4);
+            let border = rgb(ACCENT);
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border as *const _ as _, 4);
+            let dark: i32 = 1;
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
+
+            let font = |px: i32, weight: i32| {
+                CreateFontW(-s(px), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH.0 as u32, w!("Segoe UI"))
+            };
+            let body = font(14, 400);
+            TITLE_FONT.store(font(14, 700).0 as isize, Ordering::Relaxed);
+            let log = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("EDIT"),
+                w!(""),
+                WS_CHILD | WS_VISIBLE | WS_VSCROLL | WINDOW_STYLE((ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32),
+                s(12),
+                s(34),
+                size.0 - s(18),
+                size.1 - s(34) - s(52),
+                Some(hwnd),
+                None,
+                Some(hinst),
+                None,
+            )
+            .unwrap();
+            let input = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("EDIT"),
+                w!(""),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+                s(12),
+                size.1 - s(42),
+                size.0 - s(24),
+                s(28),
+                Some(hwnd),
+                None,
+                Some(hinst),
+                None,
+            )
+            .unwrap();
+            // dark scroll bar
+            let _ = windows::Win32::UI::Controls::SetWindowTheme(log, w!("DarkMode_Explorer"), PCWSTR::null());
+            for h in [log, input] {
+                SendMessageW(h, WM_SETFONT, Some(WPARAM(body.0 as usize)), Some(LPARAM(1)));
+                // a little room inside the text boxes
+                SendMessageW(h, 0x00D3 /* EM_SETMARGINS */, Some(WPARAM(3)), Some(LPARAM(((s(6) << 16) | s(6)) as isize)));
+            }
+            SendMessageW(input, 0x00C5 /* EM_LIMITTEXT */, Some(WPARAM(600)), None);
+            INPUT_HWND.store(input.0 as isize, Ordering::Relaxed);
+            Chat { hwnd, log, input, open: false, history: Vec::new(), shown: String::new(), waiting: false, size, at: (i32::MIN, 0) }
+        }
+    }
+
+    fn set_hint(&self, h: &str) {
+        if let Ok(mut s) = HINT.lock() {
+            *s = h.to_string();
+        }
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, true);
+        }
+    }
+
+    fn refresh(&self) {
+        let t = wide(&self.shown);
+        unsafe {
+            let _ = SetWindowTextW(self.log, PCWSTR(t.as_ptr()));
+            // scroll to the end
+            let n = self.shown.encode_utf16().count();
+            SendMessageW(self.log, 0x00B1 /* EM_SETSEL */, Some(WPARAM(n)), Some(LPARAM(n as isize)));
+            SendMessageW(self.log, 0x00B7 /* EM_SCROLLCARET */, None, None);
+        }
+    }
+
+    fn add(&mut self, who: &str, text: &str) {
+        if !self.shown.is_empty() {
+            self.shown.push_str("\r\n\r\n");
+        }
+        let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+        self.shown.push_str(&format!("{who}  {text}"));
+        // keep the bubble's text short
+        if self.shown.len() > 12000 {
+            let cut = self.shown.len() - 9000;
+            let cut = (cut..self.shown.len()).find(|i| self.shown.is_char_boundary(*i)).unwrap_or(0);
+            self.shown.drain(..cut);
+        }
+        self.refresh();
+    }
+
+    /// Opens the bubble above Momo (feet at `feet`, `height` tall). `focus`: take the keyboard.
+    pub fn show(&mut self, feet: (f32, f32), height: f32, focus: bool) {
+        if self.shown.is_empty() {
+            let greet = if crate::brain::watching() {
+                "Hi! I'm here. Ask me anything, or tell me what to remember. Say \"notes\" to see what I've written down."
+            } else {
+                "Hi! I'm here. Ask me anything, or tell me what to remember."
+            };
+            self.add("Momo:", greet);
+        }
+        self.open = true;
+        crate::brain::CHAT_OPEN.store(true, Ordering::Relaxed);
+        self.set_hint(if self.waiting { "thinking\u{2026}" } else { "Enter to send \u{00B7} Esc to close" });
+        self.follow(feet, height);
+        unsafe {
+            if focus {
+                let _ = ShowWindow(self.hwnd, SW_SHOW);
+                let _ = SetForegroundWindow(self.hwnd);
+                let _ = SetFocus(Some(self.input));
+            } else {
+                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
+        }
+    }
+
+    pub fn hide(&mut self) {
+        self.open = false;
+        crate::brain::CHAT_OPEN.store(false, Ordering::Relaxed);
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+    }
+
+    /// keeps the bubble just above Momo (or below him near the top of the screen)
+    pub fn follow(&mut self, feet: (f32, f32), height: f32) {
+        if !self.open {
+            return;
+        }
+        unsafe {
+            let mon = MonitorFromPoint(POINT { x: feet.0 as i32, y: feet.1.max(0.0) as i32 }, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(mon, &mut mi);
+            let wa = mi.rcWork;
+            let gap = (height * 0.15) as i32;
+            let mut y = feet.1 as i32 - height as i32 - gap - self.size.1;
+            if y < wa.top {
+                y = feet.1 as i32 + gap;
+            }
+            let y = y.clamp(wa.top, (wa.bottom - self.size.1).max(wa.top));
+            let x = (feet.0 as i32 - self.size.0 / 2).clamp(wa.left, (wa.right - self.size.0).max(wa.left));
+            if self.at.0 == i32::MIN || (x - self.at.0).abs() > 2 || (y - self.at.1).abs() > 2 {
+                self.at = (x, y);
+                let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+    }
+
+    /// A key went down in the bubble (from the main message loop). True: it was handled.
+    pub fn key(&mut self, msg: &MSG) -> Option<String> {
+        if msg.message != WM_KEYDOWN || (msg.hwnd != self.input && msg.hwnd != self.log && msg.hwnd != self.hwnd) {
+            return None;
+        }
+        match VIRTUAL_KEY(msg.wParam.0 as u16) {
+            VK_ESCAPE => {
+                self.hide();
+                Some(String::new())
+            }
+            VK_RETURN if msg.hwnd == self.input => {
+                let mut b = [0u16; 700];
+                let n = unsafe { GetWindowTextW(self.input, &mut b) };
+                let text = String::from_utf16_lossy(&b[..n.max(0) as usize]).trim().to_string();
+                unsafe {
+                    let _ = SetWindowTextW(self.input, w!(""));
+                }
+                Some(text)
+            }
+            _ => None,
+        }
+    }
+
+    /// what you typed: shows it and asks the brain (or answers right here)
+    pub fn send(&mut self, text: &str) {
+        if text.is_empty() || self.waiting {
+            return;
+        }
+        self.add("You:", text);
+        let low = text.to_lowercase();
+        let low = low.trim_matches(|c: char| !c.is_alphanumeric());
+        if matches!(low, "notes" | "my notes" | "show notes" | "reminders" | "list" | "todo" | "todos") {
+            let list = crate::brain::store().listing(40);
+            let shown = if list.is_empty() { "I haven't written anything down yet.".to_string() } else { format!("Here's what I have:\r\n{list}") };
+            self.add("Momo:", &shown);
+            return;
+        }
+        self.history.push(("user".into(), text.to_string()));
+        self.waiting = true;
+        self.add("Momo:", "\u{2026}");
+        self.set_hint("thinking\u{2026}");
+        crate::brain::ask(self.history.clone());
+    }
+
+    /// his answer arrived
+    pub fn reply(&mut self, text: &str) {
+        self.waiting = false;
+        // replace the "…"
+        if self.shown.ends_with("Momo:  \u{2026}") {
+            let n = self.shown.len() - "Momo:  \u{2026}".len();
+            self.shown.truncate(n);
+            self.shown = self.shown.trim_end().to_string();
+        }
+        self.add("Momo:", text);
+        self.history.push(("assistant".into(), text.to_string()));
+        if self.history.len() > 30 {
+            self.history.drain(..self.history.len() - 30);
+        }
+        self.set_hint("Enter to send \u{00B7} Esc to close");
+    }
+
+    /// something he wants to tell you (a reminder, a note he took)
+    pub fn tell(&mut self, text: &str) {
+        self.add("Momo:", text);
+    }
+}

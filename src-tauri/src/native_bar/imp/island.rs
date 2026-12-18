@@ -81,6 +81,8 @@ struct Incoming {
     download: Option<Option<crate::island_signals::IslandDownloadProgress>>,
     hardware: Vec<crate::island_signals::IslandHardwareEvent>,
     badges: Option<Vec<crate::system_notifications::SystemNotificationBadge>>,
+    /// A call started ringing (Some) or stopped (None).
+    call: Option<Option<crate::calls::Call>>,
 }
 
 static INCOMING: Mutex<Option<Incoming>> = Mutex::new(None);
@@ -106,6 +108,7 @@ pub(super) fn start_feeds(app: &AppHandle) -> tauri::EventId {
     if let Some(signals) = app.try_state::<crate::island_signals::IslandSignals>() {
         signals.register_listener();
     }
+    crate::momo_link::listen(); // Momo's notes and reminders
     let id = app.listen_any("island-signals", |event| {
         let Ok(snap) = serde_json::from_str::<crate::island_signals::IslandSignalsSnapshot>(event.payload()) else { return };
         if !ISLAND_ON.load(Ordering::SeqCst) {
@@ -124,6 +127,28 @@ pub(super) fn start_feeds(app: &AppHandle) -> tauri::EventId {
                 incoming(|inc| inc.badges = Some(snap.badges));
             }
             std::thread::sleep(Duration::from_secs(6));
+        }
+    });
+    // Calls ring for under a minute: look more often, and only for calls.
+    let _ = std::thread::Builder::new().name("island-calls".into()).spawn(|| {
+        std::thread::sleep(Duration::from_secs(5));
+        let mut last: Option<u32> = None;
+        while RUNNING.load(Ordering::SeqCst) {
+            if ISLAND_ON.load(Ordering::SeqCst) {
+                let call = crate::calls::ringing().into_iter().next();
+                let id = call.as_ref().map(|c| c.id);
+                if id != last {
+                    last = id;
+                    let call = call.map(|mut c| {
+                        // the app's icon, from the notification badges' last read
+                        let snap = crate::system_notifications::notifications_cached(Duration::from_secs(60));
+                        c.icon = snap.badges.into_iter().find(|b| b.app_id == c.app_id).and_then(|b| b.icon);
+                        c
+                    });
+                    incoming(|inc| inc.call = Some(call));
+                }
+            }
+            std::thread::sleep(crate::calls::EVERY);
         }
     });
     id
@@ -194,11 +219,16 @@ pub(super) enum View {
     GamePeek,
     /// The hello at the start of desktop mode.
     Hello,
+    /// Someone is calling: who, the app, Answer and Decline.
+    Call,
+    /// A timer is running: a ring and the time left.
+    Timer,
+    TimerPeek,
 }
 
 impl View {
     fn grown(self) -> bool {
-        !matches!(self, View::Idle | View::Media | View::Download | View::Game)
+        !matches!(self, View::Idle | View::Media | View::Download | View::Game | View::Timer)
     }
 }
 
@@ -222,6 +252,14 @@ enum IHit {
     Dot(u8),
     /// Open the notch panel (tabs: home, control, clipboard…).
     Panel,
+    /// Start a timer of this many minutes.
+    TimerSet(u16),
+    TimerAdd,
+    TimerCancel,
+    /// Open the notch panel's timer (from the player).
+    TimerPanel,
+    CallAnswer,
+    CallDecline,
 }
 
 impl IHit {
@@ -239,6 +277,10 @@ pub(super) struct Island {
     pub hwnd: HWND,
     /// Where a press started (island y), for swiping a message away.
     press_y: Option<f32>,
+    /// The call ringing now, when it started, and a call swiped away (by its id).
+    call: Option<crate::calls::Call>,
+    call_at: Instant,
+    call_hidden: Option<u32>,
     layer: Layer,
     w: Spring,
     h: Spring,
@@ -327,6 +369,9 @@ impl Island {
             Some(Island {
                 hwnd,
                 press_y: None,
+                call: None,
+                call_at: now,
+                call_hidden: None,
                 layer,
                 w: Spring::at(120.0),
                 h: Spring::at(COMPACT_H),
@@ -430,9 +475,17 @@ fn controls(view: View, w: f32) -> Vec<(IHit, D2D_RECT_F)> {
                 (IHit::Play, rect(w - 80.0, cy - 17.0, 34.0, 34.0)),
                 (IHit::Next, rect(w - 46.0, cy - 16.0, 32.0, 32.0)),
                 (IHit::PopOut, rect(w - 22.0, 4.0, 18.0, 16.0)),
+                (IHit::TimerPanel, rect(w - 44.0, 4.0, 18.0, 16.0)),
             ]
         }
         View::GamePeek => vec![(IHit::Play, rect(w - 52.0, 112.0, 34.0, 30.0))],
+        View::Call => vec![(IHit::CallDecline, rect(w - 106.0, 15.0, 44.0, 44.0)), (IHit::CallAnswer, rect(w - 56.0, 15.0, 44.0, 44.0))],
+        View::TimerPeek => vec![(IHit::TimerAdd, rect(w - 168.0, 24.0, 72.0, 30.0)), (IHit::TimerCancel, rect(w - 88.0, 24.0, 72.0, 30.0))],
+        View::IdlePeek => TIMER_PRESETS
+            .iter()
+            .enumerate()
+            .map(|(i, &m)| (IHit::TimerSet(m), rect(26.0 + i as f32 * 76.0, 70.0, 68.0, 26.0)))
+            .collect(),
         View::MediaOpen => {
             let (cx, cy) = (w / 2.0, 198.0);
             let mut v = vec![
@@ -448,6 +501,18 @@ fn controls(view: View, w: f32) -> Vec<(IHit, D2D_RECT_F)> {
             v
         }
         _ => Vec::new(),
+    }
+}
+
+/// Timers you can start from the island (minutes).
+const TIMER_PRESETS: [u16; 3] = [5, 15, 25];
+
+/// Time left as 4:05, or 1:02:05 past an hour.
+fn left_text(secs: u64) -> String {
+    if secs >= 3600 {
+        format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
+    } else {
+        format!("{}:{:02}", secs / 60, secs % 60)
     }
 }
 
@@ -623,6 +688,9 @@ impl Bar {
         if isl.hello_at.is_some_and(|at| at.elapsed().as_secs_f32() < HELLO_TOTAL) {
             return View::Hello;
         }
+        if isl.call.as_ref().is_some_and(|c| Some(c.id) != isl.call_hidden) && !self.fullscreen {
+            return View::Call;
+        }
         let grow = isl.grow;
         if grow != Grow::Open {
             if isl.toasts.front().is_some_and(|t| t.until.is_some()) {
@@ -633,6 +701,9 @@ impl Bar {
             }
             if self.game.is_some() {
                 return if grow == Grow::Compact { View::Game } else { View::GamePeek };
+            }
+            if crate::notch_native::timer().is_some() {
+                return if grow == Grow::Compact { View::Timer } else { View::TimerPeek };
             }
         }
         match (self.media.is_some(), grow) {
@@ -664,7 +735,13 @@ impl Bar {
                     None => (118.0, COMPACT_H, R_CHIP),
                 }
             }
-            View::IdlePeek => (272.0, 64.0, R_PLAYER),
+            View::IdlePeek => (272.0, 106.0, R_PLAYER),
+            View::Call => {
+                let who = isl.call.as_ref().map(|c| c.who.clone()).unwrap_or_default();
+                ((self.gfx.text_width(&who, 14.5, 700) + 190.0).clamp(330.0, 420.0), 74.0, R_PLAYER + 4.0)
+            }
+            View::Timer => (128.0, COMPACT_H, R_CHIP),
+            View::TimerPeek => (320.0, 78.0, R_PLAYER),
             View::MediaPeek => (330.0, if isl.has_lyrics() { PLAYER_H + 34.0 } else { PLAYER_H }, R_PLAYER),
             View::MediaOpen => (360.0, if isl.page == 0 && isl.has_lyrics() { 304.0 } else { 250.0 }, R_CARD),
             View::Toast => {
@@ -868,6 +945,13 @@ impl Bar {
         if self.badge.as_ref().is_some_and(|(h, _, _)| *h == Hit::Music) {
             busy = true;
         }
+        // a call rings: its rings keep going out (for a minute at most)
+        if isl.view == View::Call {
+            busy = true;
+            if now.duration_since(isl.call_at) > Duration::from_secs(70) {
+                isl.call = None;
+            }
+        }
         busy
     }
 
@@ -935,6 +1019,13 @@ impl Bar {
             }
             isl.download = d;
         }
+        if let Some(call) = inc.call {
+            if call.is_some() {
+                crate::momo_link::send("notify");
+                isl.call_at = Instant::now();
+            }
+            isl.call = call;
+        }
         for (title, body, svg) in inc.notes {
             crate::momo_link::send("notify");
             isl.toasts.push_back(Toast {
@@ -972,7 +1063,9 @@ impl Bar {
             let mut seen = HashMap::new();
             for b in badges {
                 let before = isl.badges.get(&b.app_id).copied().unwrap_or(0);
-                if isl.badges_seeded && b.count > before {
+                let words = format!("{} {}", b.latest_title.as_deref().unwrap_or(""), b.latest_body.as_deref().unwrap_or(""));
+                // a ringing call shows as a call, not as a message too
+                if isl.badges_seeded && b.count > before && !crate::calls::is_call_text(&words) {
                     crate::momo_link::send("notify");
                     let nonempty = |s: Option<String>| s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
                     let body = nonempty(b.latest_body.clone()).unwrap_or_else(|| {
@@ -1274,6 +1367,9 @@ impl Bar {
             View::Game => self.paint_island_game(dc, tw),
             View::GamePeek => self.paint_island_game_peek(isl, dc, tw),
             View::Hello => self.paint_island_hello(isl, dc, tw),
+            View::Call => self.paint_island_call(isl, dc, tw),
+            View::Timer => self.paint_island_timer(dc, tw),
+            View::TimerPeek => self.paint_island_timer_peek(isl, dc, tw),
         }
         unsafe {
             dc.SetTransform(&base);
@@ -1348,6 +1444,18 @@ impl Bar {
             text_right(&mut self.gfx, dc, &format!("{pct}%"), tw - 64.0, 16.0, 18.0, 13.0, 600, rgba(255, 255, 255, 0.95));
             let state = if charging { "Charging" } else { "On battery" };
             text_right(&mut self.gfx, dc, state, tw - 26.0, 36.0, 16.0, 11.0, 500, rgba(235, 235, 245, 0.5));
+        }
+        // start a timer
+        for (i, m) in TIMER_PRESETS.into_iter().enumerate() {
+            let r = rect(26.0 + i as f32 * 76.0, 70.0, 68.0, 26.0);
+            let hot = isl.hot == IHit::TimerSet(m);
+            unsafe {
+                if let Some(b) = self.gfx.solid(rgba(255, 255, 255, if hot { 0.2 } else { 0.1 })) {
+                    dc.FillRoundedRectangle(&rounded(r, 13.0), &b);
+                }
+            }
+            self.gfx.icon(dc, "clock-sm", r.left + 9.0, r.top + 6.5, 13.0, (255, 179, 64, 1.0));
+            text(&mut self.gfx, dc, &format!("{m} min"), rect(r.left + 25.0, r.top, 42.0, 26.0), 11.5, 600, false, rgba(255, 255, 255, 0.92));
         }
         if let Some((day, title)) = next {
             if isl.battery.is_none() {
@@ -1719,6 +1827,97 @@ impl Bar {
         text(&mut self.gfx, dc, &body, rect(58.0, 30.0, tw - 74.0, 19.0), 12.0, 500, false, rgba(235, 235, 245, 0.66));
     }
 
+    /// Someone calling: their picture with rings going out, who and how, Decline and Answer.
+    fn paint_island_call(&mut self, isl: &Island, dc: &ID2D1DeviceContext, tw: f32) {
+        let Some(call) = isl.call.clone() else { return };
+        let t = isl.call_at.elapsed().as_secs_f32();
+        let green = (48u8, 209u8, 88u8);
+        let (cx, cy) = (37.0, 37.0);
+        for k in 0..2 {
+            let p = (t * 0.8 + k as f32 * 0.5).fract();
+            let e = D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: 21.0 + p * 11.0, radiusY: 21.0 + p * 11.0 };
+            unsafe {
+                if let Some(b) = self.gfx.solid(rgba(green.0, green.1, green.2, (1.0 - p) * 0.55)) {
+                    dc.DrawEllipse(&e, &b, 1.6, None);
+                }
+            }
+        }
+        let art = rect(cx - 21.0, cy - 21.0, 42.0, 42.0);
+        match call.icon.as_deref().and_then(|uri| self.icon_bitmap(uri)) {
+            Some(bmp) => {
+                if self.gfx.push_rounded_clip(dc, rounded(art, 21.0)) {
+                    Gfx::draw_bitmap(dc, &bmp, art, 1.0, None);
+                    Gfx::pop_clip(dc);
+                }
+            }
+            None => {
+                unsafe {
+                    if let Some(b) = self.gfx.solid(rgba(green.0, green.1, green.2, 0.2)) {
+                        dc.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: 21.0, radiusY: 21.0 }, &b);
+                    }
+                }
+                self.gfx.icon(dc, if call.video { "video" } else { "phone" }, cx - 10.0, cy - 10.0, 20.0, (green.0, green.1, green.2, 1.0));
+            }
+        }
+        let how = format!("Incoming {} call{}", if call.video { "video" } else { "voice" }, if call.app.is_empty() { String::new() } else { format!(" · {}", call.app) });
+        text(&mut self.gfx, dc, &call.who, rect(72.0, 14.0, tw - 190.0, 24.0), 14.5, 700, false, rgba(255, 255, 255, 1.0));
+        text(&mut self.gfx, dc, &how, rect(72.0, 38.0, tw - 190.0, 20.0), 11.5, 500, false, rgba(235, 235, 245, 0.62));
+        // Decline (red) and Answer (green, gently beating)
+        for (hit, x, col, icon) in [
+            (IHit::CallDecline, tw - 84.0, (255u8, 69u8, 58u8), "phone-down"),
+            (IHit::CallAnswer, tw - 34.0, green, if call.video { "video" } else { "phone" }),
+        ] {
+            let hot = isl.hot == hit;
+            let beat = if hit == IHit::CallAnswer { (t * 5.0).sin().max(0.0) * 1.6 } else { 0.0 };
+            let r = 19.0 + beat + if hot { 1.5 } else { 0.0 };
+            unsafe {
+                if let Some(b) = self.gfx.solid(rgba(col.0, col.1, col.2, if hot { 1.0 } else { 0.9 })) {
+                    dc.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x, Y: 37.0 }, radiusX: r, radiusY: r }, &b);
+                }
+            }
+            self.gfx.icon(dc, icon, x - 10.0, 27.0, 20.0, (255, 255, 255, 1.0));
+        }
+    }
+
+    /// The timer's ring in its colour: what is left of it.
+    fn paint_timer_ring(&mut self, dc: &ID2D1DeviceContext, cx: f32, cy: f32, r: f32, width: f32) {
+        let Some((end, len)) = crate::notch_native::timer() else { return };
+        let left = end.saturating_duration_since(Instant::now()).as_secs_f32();
+        let frac = (left / len.max(1) as f32).clamp(0.0, 1.0);
+        let track = arc(cx, cy, r, 0.0, std::f32::consts::TAU);
+        self.gfx.stroke_path(dc, &track, rgba(255, 255, 255, 0.14), width, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN);
+        if frac > 0.003 {
+            let top = -std::f32::consts::FRAC_PI_2;
+            self.gfx.stroke_path(dc, &arc(cx, cy, r, top, std::f32::consts::TAU * frac), rgba(255, 159, 10, 1.0), width, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN);
+        }
+    }
+
+    fn paint_island_timer(&mut self, dc: &ID2D1DeviceContext, tw: f32) {
+        let Some((end, _)) = crate::notch_native::timer() else { return };
+        let left = end.saturating_duration_since(Instant::now()).as_secs();
+        self.paint_timer_ring(dc, 16.0, COMPACT_H / 2.0, 7.0, 2.2);
+        text_right(&mut self.gfx, dc, &left_text(left), tw - 12.0, 0.0, COMPACT_H, 12.0, 700, rgba(255, 179, 64, 1.0));
+    }
+
+    fn paint_island_timer_peek(&mut self, isl: &Island, dc: &ID2D1DeviceContext, tw: f32) {
+        let Some((end, len)) = crate::notch_native::timer() else { return };
+        let left = end.saturating_duration_since(Instant::now()).as_secs();
+        self.paint_timer_ring(dc, 39.0, 39.0, 20.0, 3.4);
+        self.gfx.icon(dc, "clock-sm", 31.0, 31.0, 16.0, (255, 179, 64, 1.0));
+        text(&mut self.gfx, dc, &left_text(left), rect(72.0, 12.0, 120.0, 34.0), 26.0, 700, false, rgba(255, 255, 255, 1.0));
+        text(&mut self.gfx, dc, &format!("{}-minute timer", (len + 30) / 60), rect(72.0, 46.0, 120.0, 18.0), 11.5, 500, false, rgba(235, 235, 245, 0.55));
+        for (hit, label, col) in [(IHit::TimerAdd, "+1 min", rgba(255, 255, 255, 0.92)), (IHit::TimerCancel, "Cancel", rgba(255, 105, 97, 1.0))] {
+            let Some(r) = controls(View::TimerPeek, tw).into_iter().find(|(h, _)| *h == hit).map(|(_, r)| r) else { continue };
+            let hot = isl.hot == hit;
+            unsafe {
+                if let Some(b) = self.gfx.solid(rgba(255, 255, 255, if hot { 0.2 } else { 0.1 })) {
+                    dc.FillRoundedRectangle(&rounded(r, 15.0), &b);
+                }
+            }
+            text(&mut self.gfx, dc, label, r, 12.0, 600, true, col);
+        }
+    }
+
     fn paint_ring(&mut self, isl: &Island, dc: &ID2D1DeviceContext, cx: f32, cy: f32, r: f32) {
         let indeterminate = isl.download.as_ref().is_some_and(|d| d.indeterminate);
         let track = arc(cx, cy, r, 0.0, std::f32::consts::TAU);
@@ -2005,6 +2204,11 @@ impl Bar {
                 self.gfx.icon(dc, "detach", cx - pop / 2.0, cy - pop / 2.0, pop, (255, 255, 255, a));
                 continue;
             }
+            if *hit == IHit::TimerPanel {
+                let a = if isl.hot == IHit::TimerPanel { 0.95 } else { 0.55 };
+                self.gfx.icon(dc, "clock-sm", cx - pop / 2.0, cy - pop / 2.0, pop, (255, 255, 255, a));
+                continue;
+            }
             if *hit == IHit::Panel {
                 let a = if isl.hot == IHit::Panel { 0.95 } else { 0.55 };
                 self.gfx.icon(dc, "widgets", cx - pop / 2.0, cy - pop / 2.0, pop, (255, 255, 255, a));
@@ -2078,7 +2282,7 @@ impl Bar {
         match msg {
             WM_MOUSEMOVE => {
                 // a message showing: swipe it up to send it away (and any waiting behind it)
-                if wparam.0 & 0x0001 != 0 && isl.view == View::Toast && isl.press_y.is_some_and(|py| py - y > 12.0) {
+                if wparam.0 & 0x0001 != 0 && matches!(isl.view, View::Toast | View::Call) && isl.press_y.is_some_and(|py| py - y > 12.0) {
                     isl.press_y = None;
                     isl.pressed = IHit::None;
                     isl.dismiss_toasts();
@@ -2146,7 +2350,7 @@ impl Bar {
             }
             WM_MOUSEWHEEL => {
                 // scrolling up over a message sends it away
-                if isl.view == View::Toast && ((wparam.0 >> 16) & 0xffff) as i16 > 0 {
+                if matches!(isl.view, View::Toast | View::Call) && ((wparam.0 >> 16) & 0xffff) as i16 > 0 {
                     isl.dismiss_toasts();
                     return Some(LRESULT(0));
                 }
@@ -2183,6 +2387,35 @@ impl Bar {
                 }
                 crate::notch_panel::toggle(&self.app, "home");
             }
+            IHit::TimerSet(m) => {
+                crate::notch_native::timer_start(m as u32 * 60);
+                self.layout();
+                self.moving = true;
+                if let Some(isl) = self.island.as_mut() {
+                    isl.busy = true;
+                }
+            }
+            IHit::TimerAdd => crate::notch_native::timer_add(60),
+            IHit::TimerPanel => {
+                if let Some(isl) = self.island.as_mut() {
+                    isl.grow = Grow::Compact;
+                    isl.hover = false;
+                }
+                crate::notch_panel::toggle(&self.app, "timer");
+            }
+            IHit::TimerCancel => {
+                crate::notch_native::timer_cancel();
+                self.layout();
+                self.moving = true;
+            }
+            IHit::CallAnswer | IHit::CallDecline => {
+                if let Some(isl) = self.island.as_mut() {
+                    if let Some(call) = isl.call.take() {
+                        crate::calls::press(call, hit == IHit::CallAnswer);
+                    }
+                    isl.busy = true;
+                }
+            }
             IHit::Prev => self.click(Hit::Prev),
             IHit::Play => self.click(Hit::Play),
             IHit::Next => self.click(Hit::Next),
@@ -2196,6 +2429,12 @@ impl Bar {
             IHit::Body => {
                 let has_media = self.media.is_some();
                 let Some(isl) = self.island.as_mut() else { return };
+                if isl.view == View::Call {
+                    if let Some(c) = isl.call.as_ref() {
+                        crate::calls::open_app(&c.app_id);
+                    }
+                    return;
+                }
                 if isl.view == View::Toast {
                     if let Some(t) = isl.toasts.front_mut() {
                         t.until = Some(Instant::now());
@@ -2262,8 +2501,15 @@ pub(super) extern "system" fn island_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
 }
 
 impl Island {
+    pub(in crate::native_bar) fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
     /// Sends the messages showing and waiting away, and settles back down.
     fn dismiss_toasts(&mut self) {
+        if self.view == View::Call {
+            self.call_hidden = self.call.as_ref().map(|c| c.id);
+        }
         self.toasts.clear();
         self.toast_gap = None;
         self.grow = Grow::Compact;

@@ -35,6 +35,34 @@ Only *looks*: never touches other apps, never reads what you type (only that key
 Debug: set `MOMO_DEBUG=1` and run the debug exe to print what he senses and what he is doing,
 once a second, to the console.
 
+## Momo the assistant (`src/brain.rs`, `eyes.rs`, `notes.rs`, `chat.rs`, `ollama.rs`)
+
+Everything stays on this PC: his brain is a model in your local **Ollama** (`http://127.0.0.1:11434`).
+He uses the model you set as `"model"` in `notes.json`, else the best one installed (qwen3, gemma3,
+llama3.2, qwen2.5... in that order). No model installed yet: he says so in the chat.
+
+- **Talk to him**: click Momo (or right-click > *Talk to Momo...*). A small chat bubble opens above
+  him; type, Enter sends, Esc closes. He sits down with his glasses while you talk. Ask him to
+  remember something or to remind you ("remind me to call Sam tomorrow at 6") and he writes it down.
+  Tell him a note is done and he crosses it off. Type `notes` (or right-click > *Momo's notes*) to see
+  them all, without the model.
+- **He looks while you work** (right-click > *Momo reads my screen & messages*, on by default):
+  every minute the new chat and mail notifications (WhatsApp, Telegram, Messenger, Discord, Outlook,
+  Gmail..., also those Phone Link brings from your phone), every 3 minutes the window you are
+  working in (Windows' own text recognition, `Windows.Media.Ocr`, nothing downloaded). Only *new*
+  lines with a plan in them (a day, a time, "meeting", "demain", "rdv", "mañana"...) go to the model,
+  which picks out plans, events, to-dos and things to remember. The raw text is never stored.
+- **Never**: while you are away (no input for 90 s), while a game, a video or anything full screen is
+  in front; never a window whose password box has the focus, password managers, sign-in, bank or
+  private-browsing windows; lines that look like codes or passwords are dropped. One background
+  thread at background priority; the model is unloaded from the graphics card 5 minutes after use.
+- **Notes and reminders**: `%APPDATA%\MomoPet\notes.json`. At the right time he runs over, waves, and
+  the reminder shows in his bubble (without taking your keyboard); events get a heads-up 15 minutes
+  before. Each new note and reminder also goes to Desktop Hub's dynamic island (below).
+
+Test helpers: `momo-pet.exe --selftest` (debug build) prints what his eyes read and which model he
+would use; `MOMO_SECOND=1` + `MOMO_PORT=47399` run a second Momo next to the real one.
+
 ## Run
 
 ```powershell
@@ -96,6 +124,7 @@ Send one JSON object per text message; he answers `{"ok":true}` (or `{"ok":false
 | `{"event":"walk_to","x":1200}` | walks to that screen x (physical pixels) |
 | `{"event":"drop"}` | falls from above (fun for "look here") |
 | `{"event":"quit"}` | closes the pet |
+| `{"event":"subscribe"}` | from then on, that connection carries Momo's notes and reminders **to you**: `{"island":{"title":"Momo noted","body":"Dinner with Sam (tomorrow 19:00)","icon":"note"}}` (icon: `note`, `calendar`, `bell`), and a ping every 25 s |
 
 Sent by **widget_desktop** (`src-tauri/src/momo_link.rs`, hooked in `native_bar/imp/island.rs`):
 
@@ -106,6 +135,9 @@ Sent by **widget_desktop** (`src-tauri/src/momo_link.rs`, hooked in `native_bar/
 | a download finished | `download_done` | happy, hearts |
 | the track changed | `new_song` | sits down, headphones, nods |
 | a game started / ended | `game_start` / `game_over` | disappears completely while you play (never over your game) / comes back, wakes, waves |
+
+widget_desktop subscribes (`momo_link::listen`, started with the island's feeds) and shows Momo's
+notes and reminders as island notes (`notch_toast`).
 
 The link never blocks widget_desktop: a background thread sends, and if Momo is not running
 the events are dropped (it tries again every 5 s). No extra dependency (tiny WebSocket client).

@@ -6,8 +6,22 @@
 
 use serde::Deserialize;
 use std::net::TcpListener;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::Mutex;
+use std::time::Duration;
 use tungstenite::{accept, Message};
+
+/// Apps listening for Momo's island notes (widget_desktop sends {"event":"subscribe"}).
+static SUBSCRIBERS: Mutex<Vec<Sender<String>>> = Mutex::new(Vec::new());
+
+/// Sends a note to the apps that subscribed (widget_desktop shows it in its dynamic island):
+/// {"island":{"title":"...","body":"...","icon":"note"}}. Dropped when nobody listens.
+pub fn island(title: &str, body: &str, icon: &str) {
+    let msg = serde_json::json!({ "island": { "title": title, "body": body, "icon": icon } }).to_string();
+    if let Ok(mut subs) = SUBSCRIBERS.lock() {
+        subs.retain(|s| s.send(msg.clone()).is_ok());
+    }
+}
 
 pub const PORT: u16 = 47321;
 
@@ -19,14 +33,16 @@ pub struct Event {
     pub x: Option<f32>,
 }
 
-pub const KNOWN: &[&str] = &["ping", "wave", "hello", "notify", "happy", "jump", "dance", "sleep", "hide", "open_folder", "guitar", "glasses", "music", "eat", "coffee", "walk_to", "game_start", "game_over", "usb", "download_done", "new_song", "drop", "quit"];
+pub const KNOWN: &[&str] = &["ping", "wave", "hello", "notify", "happy", "jump", "dance", "sleep", "hide", "open_folder", "guitar", "glasses", "music", "eat", "coffee", "walk_to", "game_start", "game_over", "usb", "download_done", "new_song", "drop", "quit", "subscribe"];
 
 pub fn start(tx: Sender<Event>) {
     std::thread::spawn(move || {
-        let listener = match TcpListener::bind(("127.0.0.1", PORT)) {
+        // MOMO_PORT: another port, for testing next to a running Momo
+        let port = std::env::var("MOMO_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(PORT);
+        let listener = match TcpListener::bind(("127.0.0.1", port)) {
             Ok(l) => l,
             Err(e) => {
-                eprintln!("momo-pet: websocket port {PORT} busy: {e}");
+                eprintln!("momo-pet: websocket port {port} busy: {e}");
                 return;
             }
         };
@@ -37,6 +53,28 @@ pub fn start(tx: Sender<Event>) {
                 while let Ok(msg) = ws.read() {
                     let reply = match msg {
                         Message::Text(t) => match serde_json::from_str::<Event>(&t) {
+                            Ok(ev) if ev.event == "subscribe" => {
+                                // from now on this connection only carries Momo's notes out
+                                if ws.send(Message::text(r#"{"ok":true}"#)).is_err() {
+                                    break;
+                                }
+                                let (stx, srx) = channel::<String>();
+                                if let Ok(mut subs) = SUBSCRIBERS.lock() {
+                                    subs.push(stx);
+                                }
+                                loop {
+                                    let out = match srx.recv_timeout(Duration::from_secs(25)) {
+                                        Ok(t) => Message::text(t),
+                                        // still there? (a dead connection fails this write)
+                                        Err(RecvTimeoutError::Timeout) => Message::Ping(Default::default()),
+                                        Err(RecvTimeoutError::Disconnected) => break,
+                                    };
+                                    if ws.send(out).is_err() {
+                                        break;
+                                    }
+                                }
+                                break;
+                            }
                             Ok(ev) if KNOWN.contains(&ev.event.as_str()) => {
                                 let ping = ev.event == "ping";
                                 let _ = tx.send(ev);

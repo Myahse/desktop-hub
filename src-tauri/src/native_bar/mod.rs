@@ -738,7 +738,6 @@ mod imp {
         prefs: Prefs,
         popover: Option<Popover>,
         hook: Option<HHOOK>,
-        timer: Option<(Instant, u32)>,
         shelf: Vec<ShelfEntry>,
         dropping: bool,
         note: Option<(String, Instant)>,
@@ -1542,7 +1541,7 @@ mod imp {
                 progress,
                 cover,
                 level: f32::from_bits(LEVEL.load(Ordering::SeqCst)),
-                timer: self.timer,
+                timer: crate::notch_native::timer(),
                 time_long,
                 date_long,
                 local: local_hms(),
@@ -1799,12 +1798,12 @@ mod imp {
                     self.moving = true;
                 }
                 Action::Timer(minutes) => {
-                    self.timer = Some((Instant::now() + Duration::from_secs(minutes as u64 * 60), minutes));
+                    crate::notch_native::timer_start(minutes * 60);
                     self.layout();
                     self.moving = true;
                 }
                 Action::CancelTimer => {
-                    self.timer = None;
+                    crate::notch_native::timer_cancel();
                     self.layout();
                     self.moving = true;
                 }
@@ -2593,7 +2592,7 @@ mod imp {
             }
             let (time, mut date) = self.clock.clone();
             let mut date_color = col(th.muted);
-            if let Some((end, _)) = self.timer {
+            if let Some((end, _)) = crate::notch_native::timer() {
                 // A running timer counts down where the date was.
                 let left = end.saturating_duration_since(Instant::now()).as_secs();
                 date = format!("⏱ {}:{:02}", left / 60, left % 60);
@@ -2864,10 +2863,18 @@ mod imp {
                     Some(LRESULT(0))
                 }
                 WM_TIMER => {
-                    if let Some((end, minutes)) = self.timer {
-                        if Instant::now() >= end {
-                            self.timer = None;
-                            self.layout();
+                    // the island's timer counts down each second
+                    if crate::notch_native::timer().is_some() {
+                        if let Some(i) = self.island.as_mut() {
+                            i.busy = true;
+                        }
+                    }
+                    if let Some(len) = crate::notch_native::timer_take_done() {
+                        self.layout();
+                        let minutes = (len + 30) / 60;
+                        if self.island.as_ref().is_some_and(|i| i.is_enabled()) {
+                            crate::native_bar::notch_toast("Time's up", &format!("Your {minutes}-minute timer is done"), "bell");
+                        } else {
                             let _ = self
                                 .app
                                 .notification()
@@ -3111,7 +3118,6 @@ mod imp {
                 prefs: Prefs::default(),
                 popover: None,
                 hook: None,
-                timer: None,
                 shelf: Vec::new(),
                 dropping: false,
                 note: None,

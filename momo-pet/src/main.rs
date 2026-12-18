@@ -8,7 +8,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod anim;
+mod brain;
+mod chat;
 mod draw;
+mod eyes;
+mod notes;
+mod ollama;
 mod pet;
 mod senses;
 mod ws;
@@ -114,9 +119,13 @@ fn title_of(h: HWND) -> String {
     String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
 
-fn menu(hwnd: HWND, opens_folders: bool) -> u32 {
+fn menu(hwnd: HWND, opens_folders: bool, watching: bool) -> u32 {
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return 0 };
+        let _ = AppendMenuW(m, MF_STRING, 20, w!("Talk to Momo..."));
+        let _ = AppendMenuW(m, MF_STRING, 21, w!("Momo's notes"));
+        let _ = AppendMenuW(m, MF_STRING | if watching { MF_CHECKED } else { MF_UNCHECKED }, 22, w!("Momo reads my screen && messages"));
+        let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(m, MF_STRING, 1, w!("Wave"));
         let _ = AppendMenuW(m, MF_STRING, 2, w!("Jump"));
         let _ = AppendMenuW(m, MF_STRING, 3, w!("Dance"));
@@ -189,11 +198,36 @@ fn about(s: &pet::Soul) {
     });
 }
 
+/// `momo-pet --selftest`: prints what his eyes and brain see (for checking, debug console).
+fn selftest() {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+    }
+    println!("now: {}  nice(+1d 9:00) = {}", notes::now_line(), notes::nice(&notes::fmt(notes::now() + 1440)));
+    for d in ["2026-12-19 18:30", "2026-12-19T08:05", "2026-12-20", "bad"] {
+        println!("parse {d:?} -> {:?}", notes::parse(d).map(notes::fmt));
+    }
+    for l in ["See you tomorrow at 8", "meeting 14:30 room B", "File Edit View", "Total 12.99", "rdv vendredi", "Import bookmarks now", "dinner on 19/12", "n'oublie pas le pain"] {
+        println!("hinted {l:?} = {}", eyes::hinted(l));
+    }
+    println!("models: {:?}  pick: {:?}", ollama::models(), ollama::pick(None));
+    let mut e = eyes::Eyes::new();
+    let t = Instant::now();
+    println!("messages: {:?} ({:?})", e.messages(), t.elapsed());
+    std::thread::sleep(Duration::from_secs(2));
+    let t = Instant::now();
+    println!("screen: {:?} ({:?})", e.screen(), t.elapsed());
+}
+
 fn main() {
+    if std::env::args().any(|a| a == "--selftest") {
+        return selftest();
+    }
     // only one Momo at a time
     unsafe {
         let _m = CreateMutexW(None, true, w!("Local\\MomoPetSingleInstance"));
-        if GetLastError() == ERROR_ALREADY_EXISTS {
+        if GetLastError() == ERROR_ALREADY_EXISTS && std::env::var_os("MOMO_SECOND").is_none() {
             return;
         }
     }
@@ -220,6 +254,8 @@ fn main() {
 
     let (events_tx, events) = mpsc::channel();
     ws::start(events_tx);
+    let (said_tx, said) = mpsc::channel();
+    brain::start(said_tx);
 
     unsafe {
         let hinst: HINSTANCE = GetModuleHandleW(None).unwrap().into();
@@ -285,6 +321,10 @@ fn main() {
         let mut last_log = Instant::now();
         let mut beats = 0u32;
         let mut canvas = draw::Canvas::new(cw, ch);
+        let mut chat = chat::Chat::new();
+        let mut last_due = Instant::now();
+        // his own island notes come back as "notify" from widget_desktop: don't jump at those
+        let mut quiet_until = Instant::now();
 
         let mut last = Instant::now();
         let mut down_at: Option<(Instant, (f32, f32))> = None;
@@ -295,6 +335,17 @@ fn main() {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
                     break 'run;
+                }
+                if let Some(text) = chat.key(&msg) {
+                    if text.is_empty() && !chat.open {
+                        momo.command("chat_end", None);
+                    } else if !text.is_empty() {
+                        chat.send(&text);
+                        if chat.waiting {
+                            momo.command("think", None);
+                        }
+                    }
+                    continue;
                 }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -340,11 +391,37 @@ fn main() {
                         if momo.is_held() {
                             momo.release();
                         } else if down_at.is_some() {
-                            momo.poke();
+                            // a click: open (or close) the chat bubble
+                            if chat.open && GetForegroundWindow() == chat.hwnd {
+                                chat.hide();
+                                momo.command("chat_end", None);
+                            } else {
+                                momo.poke();
+                                chat.show((momo.x, momo.y), height, true);
+                                momo.command("chat", None);
+                            }
                         }
                         down_at = None;
                     }
-                    Input::Menu => match menu(hwnd, momo.soul.opens_folders) {
+                    Input::Menu => match menu(hwnd, momo.soul.opens_folders, brain::watching()) {
+                        20 => {
+                            chat.show((momo.x, momo.y), height, true);
+                            momo.command("chat", None);
+                        }
+                        21 => {
+                            chat.show((momo.x, momo.y), height, true);
+                            chat.send("notes");
+                        }
+                        22 => {
+                            let on = !brain::watching();
+                            brain::set_watching(on);
+                            chat.show((momo.x, momo.y), height, false);
+                            chat.tell(if on {
+                                "Okay! Every few minutes I'll peek at the window you work in and at new chat and mail notifications, and write down plans, dates and to-dos. Never passwords. All on this PC."
+                            } else {
+                                "Okay, I won't look at your screen or messages. You can still tell me what to remember."
+                            });
+                        }
                         1 => momo.command("wave", None),
                         2 => momo.command("jump", None),
                         3 => momo.command("dance", None),
@@ -382,6 +459,7 @@ fn main() {
                         gaming = true;
                         let _ = ShowWindow(hwnd, SW_HIDE);
                     }
+                    "notify" if Instant::now() < quiet_until => {}
                     "game_over" => {
                         if gaming {
                             gaming = false;
@@ -393,11 +471,45 @@ fn main() {
                     _ => momo.command(&ev.event, ev.x),
                 }
             }
+            brain::IDLE_SECS.store(user_idle() as u32, std::sync::atomic::Ordering::Relaxed);
+            brain::BUSY.store(gaming || s.video, std::sync::atomic::Ordering::Relaxed);
             if gaming {
                 std::thread::sleep(Duration::from_millis(100));
                 last = Instant::now();
                 continue;
             }
+
+            // the assistant: answers, notes he took, reminders that are due
+            while let Ok(said) = said.try_recv() {
+                match said {
+                    brain::Said::Reply(t) => {
+                        chat.reply(&t);
+                        momo.command(if chat.open { "answer" } else { "happy" }, None);
+                    }
+                    brain::Said::Noted(n) => {
+                        let when = n.due.as_deref().map(|d| format!(" ({})", notes::nice(d))).unwrap_or_default();
+                        quiet_until = Instant::now() + Duration::from_secs(3);
+                        ws::island("Momo noted", &format!("{}{when}", n.text), if n.kind == "event" { "calendar" } else { "note" });
+                        momo.command("noted", None);
+                        if chat.open {
+                            chat.tell(&format!("I noted from {}: {}{when}", n.source, n.text));
+                        }
+                    }
+                }
+            }
+            if last_due.elapsed() > Duration::from_secs(5) {
+                last_due = Instant::now();
+                let due = brain::store().due();
+                for (early, n) in due {
+                    let line = if early { format!("In 15 minutes: {}", n.text) } else { format!("Reminder: {}", n.text) };
+                    quiet_until = Instant::now() + Duration::from_secs(3);
+                    ws::island(if early { "Coming up" } else { "Momo reminds you" }, &n.text, if n.kind == "event" { "calendar" } else { "bell" });
+                    chat.show((momo.x, momo.y), height, false);
+                    chat.tell(&format!("\u{23F0} {line}"));
+                    momo.command("remind", None);
+                }
+            }
+            chat.follow((momo.x, momo.y), height);
 
             beats += world.beat as u32;
             momo.update(&anims, &world, dt);

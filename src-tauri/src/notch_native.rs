@@ -13,6 +13,50 @@ use std::sync::Mutex;
 use tauri::AppHandle;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// The one running timer, shared by the notch panel, the taskbar clock and the island:
+/// when it ends and its length in seconds.
+static TIMER: Mutex<Option<(std::time::Instant, u32)>> = Mutex::new(None);
+
+/// The running timer: when it ends and its length in seconds.
+pub fn timer() -> Option<(std::time::Instant, u32)> {
+    TIMER.lock().ok().and_then(|t| *t)
+}
+
+/// Starts (or restarts) the timer for `secs` seconds.
+pub fn timer_start(secs: u32) {
+    if let Ok(mut t) = TIMER.lock() {
+        *t = Some((std::time::Instant::now() + std::time::Duration::from_secs(secs as u64), secs));
+    }
+}
+
+/// Adds `secs` seconds to the running timer.
+pub fn timer_add(secs: u32) {
+    if let Ok(mut t) = TIMER.lock() {
+        if let Some((end, len)) = t.as_mut() {
+            *end += std::time::Duration::from_secs(secs as u64);
+            *len += secs;
+        }
+    }
+}
+
+pub fn timer_cancel() {
+    if let Ok(mut t) = TIMER.lock() {
+        *t = None;
+    }
+}
+
+/// The timer has just run out: its length in seconds (once; whoever asks first rings it).
+pub fn timer_take_done() -> Option<u32> {
+    let mut t = TIMER.lock().ok()?;
+    match *t {
+        Some((end, len)) if std::time::Instant::now() >= end => {
+            *t = None;
+            Some(len)
+        }
+        _ => None,
+    }
+}
 static PANEL: AtomicIsize = AtomicIsize::new(0);
 static ASKS: Mutex<Vec<Ask>> = Mutex::new(Vec::new());
 
@@ -315,9 +359,6 @@ mod imp {
         Outputs,
         Qr(String),
     }
-
-    /// The running timer: when it ends and how long it was.
-    static TIMER: Mutex<Option<(Instant, u32)>> = Mutex::new(None);
 
     thread_local! {
         static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
@@ -768,11 +809,7 @@ mod imp {
 
         fn tick(&mut self) {
             // the timer rings wherever you are
-            let done = TIMER.lock().ok().and_then(|t| *t).filter(|(end, _)| Instant::now() >= *end);
-            if let Some((_, len)) = done {
-                if let Ok(mut t) = TIMER.lock() {
-                    *t = None;
-                }
+            if let Some(len) = super::timer_take_done() {
                 crate::native_bar::notch_toast("Time's up", &format!("Your {}-minute timer is done", (len + 30) / 60), "bell");
             }
             if let Some(Some(id)) = NOTE_OUT.lock().ok().and_then(|mut o| o.take()).map(|(id, _)| id) {

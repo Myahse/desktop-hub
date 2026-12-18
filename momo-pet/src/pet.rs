@@ -1224,6 +1224,25 @@ impl Pet {
                 s.extend([once("sit_down"), for_("read", 8.0), once("stand_up")]);
                 self.plan(s);
             }
+            // the assistant (brain.rs): sits with his glasses on while you chat
+            "chat" if grounded => {
+                let mut s = wake;
+                s.extend([once("sit_down"), for_("read", 600.0)]);
+                self.plan(s);
+            }
+            "chat_end" if grounded => self.plan(vec![once("happy"), once("stand_up")]),
+            "think" if grounded => {
+                let mut s = wake;
+                s.extend([once("think"), for_("read", 600.0)]);
+                self.plan(s);
+            }
+            "answer" if grounded => self.plan(vec![once("happy"), for_("read", 600.0)]),
+            "noted" if grounded && !self.asleep => self.plan(vec![once("think"), once("happy")]),
+            "remind" if grounded => {
+                let mut s = wake;
+                s.extend([once("surprised"), once("wave"), once("wave")]);
+                self.plan(s);
+            }
             "jump" if grounded => self.hop(0.0, -1000.0 * self.k, false),
             "hide" => self.want = Some("hide"),
             "open_folder" if grounded && self.soul.opens_folders => {

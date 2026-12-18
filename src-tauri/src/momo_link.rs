@@ -8,10 +8,14 @@
 //! `send` never blocks and never fails: a background thread does the talking, and when Momo is
 //! not running the events are simply dropped (it tries to reach him again every few seconds).
 //! A tiny hand-written WebSocket client (text frames only), so no new dependency.
+//!
+//! The other way round, `listen` keeps one connection open on which Momo sends his notes and
+//! reminders ({"island":{"title","body","icon"}}); they are shown in the island.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::mpsc::{channel, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -112,6 +116,73 @@ fn drain(s: &mut TcpStream) {
     while let Ok(n) = s.read(&mut buf) {
         if n == 0 {
             break;
+        }
+    }
+}
+
+/// Listens for Momo's notes and reminders and shows them in the island (started once).
+pub fn listen() {
+    static ON: AtomicBool = AtomicBool::new(false);
+    if ON.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("momo-notes".into()).spawn(|| loop {
+        if let Some(mut s) = connect() {
+            // Momo pings every 25 s: a minute of silence means he is gone
+            let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
+            if write_text(&mut s, r#"{"event":"subscribe"}"#).is_ok() {
+                while let Some(text) = read_text(&mut s) {
+                    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+                    let Some(n) = v.get("island") else { continue };
+                    let title = n["title"].as_str().unwrap_or("Momo");
+                    let body = n["body"].as_str().unwrap_or("");
+                    let icon = match n["icon"].as_str() {
+                        Some("bell") => "bell",
+                        Some("calendar") => "calendar",
+                        Some("mail") => "mail",
+                        _ => "note",
+                    };
+                    #[cfg(windows)]
+                    crate::native_bar::notch_toast(title, body, icon);
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_secs(10));
+    });
+}
+
+/// the next text message from Momo (pings skipped); None when the connection ends
+fn read_text(s: &mut TcpStream) -> Option<String> {
+    loop {
+        let mut h = [0u8; 2];
+        s.read_exact(&mut h).ok()?;
+        let op = h[0] & 0x0f;
+        let mut len = (h[1] & 0x7f) as u64;
+        if len == 126 {
+            let mut b = [0u8; 2];
+            s.read_exact(&mut b).ok()?;
+            len = u16::from_be_bytes(b) as u64;
+        } else if len == 127 {
+            let mut b = [0u8; 8];
+            s.read_exact(&mut b).ok()?;
+            len = u64::from_be_bytes(b);
+        }
+        if len > 1 << 20 {
+            return None;
+        }
+        let mut mask = [0u8; 4];
+        if h[1] & 0x80 != 0 {
+            s.read_exact(&mut mask).ok()?;
+        }
+        let mut data = vec![0u8; len as usize];
+        s.read_exact(&mut data).ok()?;
+        if h[1] & 0x80 != 0 {
+            data.iter_mut().enumerate().for_each(|(i, c)| *c ^= mask[i % 4]);
+        }
+        match op {
+            0x1 => return String::from_utf8(data).ok(),
+            0x8 => return None,
+            _ => {} // ping, pong
         }
     }
 }
