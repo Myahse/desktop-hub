@@ -112,3 +112,52 @@ fn strip_think(s: &str) -> String {
         _ => s.to_string(),
     }
 }
+
+/// Downloads `model` into Ollama, calling `progress(done bytes, total bytes, status)` as it
+/// goes. Ollama keeps what it already has, so a stopped download picks up where it was.
+pub fn pull(model: &str, mut progress: impl FnMut(u64, u64, &str)) -> Result<(), String> {
+    use std::collections::HashMap;
+    let addr: SocketAddr = HOST.parse().unwrap();
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(600)).map_err(|_| "Ollama is not running".to_string())?;
+    // a quiet network for 2 minutes means it's stuck
+    let _ = s.set_read_timeout(Some(Duration::from_secs(120)));
+    let body = json!({ "model": model, "stream": true }).to_string();
+    let req = format!(
+        "POST /api/pull HTTP/1.0\r\nHost: {HOST}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    let mut buf: Vec<u8> = Vec::new();
+    let mut head_done = false;
+    let mut parts: HashMap<String, (u64, u64)> = HashMap::new();
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        let n = s.read(&mut chunk).map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err("the connection closed early".into());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if !head_done {
+            let Some(split) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+            buf.drain(..split + 4);
+            head_done = true;
+        }
+        // one JSON object per line
+        while let Some(nl) = buf.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = buf.drain(..=nl).collect();
+            let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
+            if let Some(e) = v.get("error").and_then(|e| e.as_str()) {
+                return Err(e.to_string());
+            }
+            let status = v["status"].as_str().unwrap_or("");
+            if status == "success" {
+                return Ok(());
+            }
+            if let (Some(d), Some(t)) = (v["digest"].as_str(), v["total"].as_u64()) {
+                parts.insert(d.to_string(), (v["completed"].as_u64().unwrap_or(0), t));
+            }
+            let (done, total) = parts.values().fold((0, 0), |(a, b), (c, t)| (a + c, b + t));
+            progress(done, total, status);
+        }
+    }
+}

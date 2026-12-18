@@ -21,6 +21,22 @@ pub enum Said {
     Reply(String, bool),
     /// a short line for Desktop Hub's island: title, body, icon
     Island(String, String, String),
+    /// the brain setup says something in his bubble
+    Setup(String),
+    /// the brain setup's progress, under the bubble ("" when it's done)
+    SetupHint(String),
+}
+
+pub fn say_setup(text: &str) {
+    say(Said::Setup(text.to_string()));
+}
+
+pub fn setup_hint(text: &str) {
+    say(Said::SetupHint(text.to_string()));
+}
+
+pub fn island(title: &str, body: &str, icon: &str) {
+    say(Said::Island(title.into(), body.into(), icon.into()));
 }
 
 static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
@@ -156,15 +172,8 @@ pub fn ask(history: Vec<(String, String)>, island: bool) {
         };
         let model = match ollama::pick(chosen.as_deref()) {
             Ok(m) => m,
-            Err(e) if e.contains("not running") => {
-                return say(Said::Reply("I can't reach my brain: Ollama isn't running. Start Ollama and talk to me again!".into(), island))
-            }
-            Err(_) => {
-                return say(Said::Reply(
-                    "I don't have a brain yet: no model is installed in Ollama. Once one is (for example `ollama pull qwen3:4b`), I can chat, take notes and remind you.".into(),
-                    island,
-                ))
-            }
+            // no brain yet (or Ollama asleep): he offers to set it up himself
+            Err(_) => return say(Said::Reply(crate::setup::offer(), island)),
         };
         let system = format!(
             "You are Momo, a small, warm, slightly playful red panda who lives on the user's Windows desktop and is their personal assistant. \

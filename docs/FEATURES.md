@@ -93,7 +93,9 @@ thrown. Turn him on with the **Shijima** widget → **Let them out**. He hides d
 | **Memory page** | Right-click → **What I remember…**: edit, finish or delete notes, clear the chat. |
 | **Nudges** | After 1 h 40 of work without a break, he asks you to stretch. |
 
-Nothing leaves your computer: the AI runs locally through Ollama (see the README).
+Nothing leaves your computer: the AI runs locally through Ollama. Right-click Momo →
+**Give Momo a brain…** sets it all up (finds or installs Ollama, downloads a model that fits
+the PC, shows the progress); see the README.
 
 ## Light on the PC
 

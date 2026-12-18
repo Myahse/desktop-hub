@@ -84,18 +84,17 @@ tucks himself away.
 
 **Give him a brain (optional).** Momo can chat, take notes and remind you. He thinks on
 your own PC with [Ollama](https://ollama.com), so nothing you say or see leaves your
-computer, and there's no account or cost:
+computer, and there's no account or cost. He sets it up himself:
 
-1. Install Ollama from [ollama.com/download](https://ollama.com/download).
-2. Download a model once (in PowerShell):
+- Right-click Momo → **Give Momo a brain…** (or just chat with him: he offers, you type
+  *yes*).
+- If Ollama isn't installed he opens its download page; install it and he carries on by
+  himself. If it's installed but stopped, he starts it.
+- He downloads a model that fits the PC (qwen3:8b, about 5 GB, with 16 GB of RAM;
+  qwen3:4b, 2.5 GB, with 8 GB; qwen3:1.7b below that), showing the progress in his
+  bubble. A dropped download picks up where it stopped.
 
-   ```powershell
-   ollama pull qwen3:8b
-   ```
-
-   That's about 5 GB and works best with 16 GB of RAM. On a smaller PC use
-   `ollama pull qwen3:4b` (about 2.5 GB); Momo picks whichever is installed.
-3. Click Momo and say hi.
+By hand instead: install Ollama, then `ollama pull qwen3:8b`.
 
 Without Ollama he's still a pet: he walks, plays and reacts, and tells you how to give him
 a brain if you try to chat.

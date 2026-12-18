@@ -17,6 +17,7 @@ mod notes;
 mod ollama;
 mod pet;
 mod senses;
+mod setup;
 mod ws;
 
 use std::cell::RefCell;
@@ -125,6 +126,7 @@ fn menu(hwnd: HWND, opens_folders: bool, watching: bool) -> u32 {
         let Ok(m) = CreatePopupMenu() else { return 0 };
         let _ = AppendMenuW(m, MF_STRING, 20, w!("Talk to Momo..."));
         let _ = AppendMenuW(m, MF_STRING, 21, w!("What I remember..."));
+        let _ = AppendMenuW(m, MF_STRING, 23, w!("Give Momo a brain..."));
         let _ = AppendMenuW(m, MF_STRING | if watching { MF_CHECKED } else { MF_UNCHECKED }, 22, w!("Momo reads my screen && messages"));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(m, MF_STRING, 1, w!("Wave"));
@@ -472,6 +474,10 @@ fn main() {
                             momo.command("chat", None);
                         }
                         21 => memory.show((momo.x, momo.y)),
+                        23 => {
+                            chat.show((momo.x, momo.y), height, false);
+                            setup::start();
+                        }
                         22 => {
                             let on = !brain::watching();
                             brain::set_watching(on);
@@ -529,6 +535,11 @@ fn main() {
                     }
                     _ if gaming => {}
                     // a line for his chat from another app: the bubble opens (keyboard left alone)
+                    // another app (the island) asks him to set up his brain
+                    "brain_setup" => {
+                        chat.show((momo.x, momo.y), height, false);
+                        setup::start();
+                    }
                     "say" => {
                         if let Some(t) = ev.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
                             chat.show((momo.x, momo.y), height, false);
@@ -581,6 +592,12 @@ fn main() {
                         ws::island(&title, &body, &icon);
                         momo.command("happy", None);
                     }
+                    brain::Said::Setup(t) => {
+                        chat.show((momo.x, momo.y), height, false);
+                        chat.tell(&t);
+                        momo.command("happy", None);
+                    }
+                    brain::Said::SetupHint(h) => chat.progress(&h),
                     brain::Said::Noted(n) => {
                         let when = n.due.as_deref().map(|d| format!(" \u{2014} {}", notes::nice(d))).unwrap_or_default();
                         memory.refresh();

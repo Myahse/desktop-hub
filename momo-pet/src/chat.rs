@@ -186,6 +186,15 @@ impl Chat {
         }
     }
 
+    /// The line under the bubble: the setup's progress, or back to the usual hint ("").
+    pub fn progress(&self, h: &str) {
+        if h.is_empty() {
+            self.set_hint(if self.waiting { "thinking\u{2026}" } else { "Enter to send \u{00B7} Esc to close" });
+        } else {
+            self.set_hint(h);
+        }
+    }
+
     fn set_hint(&self, h: &str) {
         if let Ok(mut s) = HINT.lock() {
             *s = h.to_string();
@@ -307,6 +316,11 @@ impl Chat {
             return;
         }
         self.add("You:", text);
+        // "yes" to setting up his brain
+        if crate::setup::OFFERED.load(std::sync::atomic::Ordering::SeqCst) && crate::setup::is_yes(text) {
+            crate::setup::start();
+            return;
+        }
         let low = text.to_lowercase();
         let low = low.trim_matches(|c: char| !c.is_alphanumeric());
         if matches!(low, "notes" | "my notes" | "show notes" | "reminders" | "list" | "todo" | "todos") {
