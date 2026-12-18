@@ -674,6 +674,12 @@ pub fn overlay_on(app: &AppHandle) -> bool {
 }
 
 static OVERLAY_LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Its shortcut (Ctrl+Shift+O by default) hides or shows it.
+pub fn toggle_overlay() {
+    let was = OVERLAY_HIDDEN.load(std::sync::atomic::Ordering::SeqCst);
+    OVERLAY_HIDDEN.store(!was, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Ctrl+Shift+O hid it for this game.
 static OVERLAY_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -694,7 +700,6 @@ unsafe fn overlay_run(app: AppHandle) {
     use windows::Win32::Foundation::*;
     use windows::Win32::Graphics::Gdi::*;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT};
     use windows::Win32::UI::WindowsAndMessaging::*;
 
     unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -754,7 +759,6 @@ unsafe fn overlay_run(app: AppHandle) {
         return;
     };
     let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 205, LWA_ALPHA);
-    let _ = RegisterHotKey(Some(hwnd), 0x0B01, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, b'O' as u32);
     SetTimer(Some(hwnd), 1, 1000, None);
     let mut shown = false;
     let mut was_game = false;

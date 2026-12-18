@@ -50,6 +50,8 @@ mod gamer;
 mod wallpaper;
 mod devtools;
 mod trash;
+mod shortcuts;
+mod spectrum;
 mod bluetooth;
 mod calls;
 mod island_extras;

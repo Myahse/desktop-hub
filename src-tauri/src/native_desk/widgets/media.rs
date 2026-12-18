@@ -477,6 +477,8 @@ struct Meter {
     channels: Vec<f32>,
     history: VecDeque<f32>,
     t: f32,
+    /// The music's five bands (bass first) when they're heard.
+    bands: Option<[f32; 5]>,
 }
 
 static METER: Mutex<Option<Meter>> = Mutex::new(None);
@@ -492,6 +494,9 @@ fn meter_live() -> Meter {
             unsafe {
                 let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
             }
+            // the desktop's own ear, used when the taskbar isn't already listening
+            let mut ear: Option<crate::spectrum::Spectrum> = None;
+            let mut tried = Instant::now() - Duration::from_secs(10);
             loop {
                 let want = METER_WANT.lock().ok().and_then(|w| *w);
                 if want.map_or(true, |t| t.elapsed() > Duration::from_millis(1500)) {
@@ -502,13 +507,31 @@ fn meter_live() -> Meter {
                     let m = g.get_or_insert_with(Meter::default);
                     m.peak = if s.peak.is_finite() { s.peak.clamp(0.0, 1.0) } else { 0.0 };
                     m.channels = s.channels;
+                    m.bands = crate::spectrum::now();
+                    if m.bands.is_none() {
+                        if ear.is_none() && m.peak > 0.01 && tried.elapsed() > Duration::from_secs(3) {
+                            tried = Instant::now();
+                            ear = crate::spectrum::Spectrum::open();
+                        }
+                        if let Some(e) = ear.as_mut() {
+                            match e.read() {
+                                Ok(b) if e.hearing() => m.bands = Some(b.bars),
+                                Ok(_) => {}
+                                Err(()) => ear = None,
+                            }
+                        }
+                    } else {
+                        ear = None;
+                    }
                     m.history.push_back(m.peak);
                     while m.history.len() > 48 {
                         m.history.pop_front();
                     }
                     m.t += 1.0;
                 }
-                std::thread::sleep(Duration::from_millis(100));
+                // quicker while the music's bands are moving the bars
+                let fast = METER.lock().ok().and_then(|g| g.as_ref().map(|m| m.bands.is_some())).unwrap_or(false);
+                std::thread::sleep(Duration::from_millis(if fast { 33 } else { 100 }));
             }
             METER_RUN.store(false, Ordering::SeqCst);
         });
@@ -521,11 +544,21 @@ fn meter_fake(now_ms: i64) -> Meter {
     let fake = |t: f32| (0.42 + 0.3 * (t * 0.45).sin() * (t * 0.13 + 1.0).sin() + 0.18 * (t * 1.7).sin().abs()).clamp(0.0, 1.0);
     let t = ((now_ms / 140) % 1_000_000) as f32;
     let history: VecDeque<f32> = (0..48).map(|i| fake(t - 47.0 + i as f32)).collect();
-    Meter { peak: fake(t), channels: Vec::new(), history, t }
+    Meter { peak: fake(t), channels: Vec::new(), history, t, bands: None }
 }
 
 /// Spread one level into `n` lively bars (a hump in the low-mids, a bit of jitter).
 fn bar_levels(m: &Meter, n: usize, active: bool) -> Vec<f32> {
+    // the real music, bass on the left, when it's heard
+    if let Some(b) = m.bands.filter(|_| active) {
+        return (0..n)
+            .map(|i| {
+                let x = if n > 1 { i as f32 / (n - 1) as f32 * 4.0 } else { 2.0 };
+                let (k, f) = ((x as usize).min(3), x - (x as usize).min(3) as f32);
+                (b[k] * (1.0 - f) + b[k + 1] * f).max(0.05)
+            })
+            .collect();
+    }
     (0..n)
         .map(|i| {
             if !active {

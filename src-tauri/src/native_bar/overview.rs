@@ -423,6 +423,7 @@ pub enum Corner {
     Desktop,
     Start,
     Search,
+    Notifications,
 }
 
 static CORNERS_ON: AtomicBool = AtomicBool::new(false);
@@ -435,6 +436,7 @@ pub fn set_corners(ids: &[String; 4]) {
         "desktop" => Corner::Desktop,
         "start" => Corner::Start,
         "search" => Corner::Search,
+        "notifications" => Corner::Notifications,
         _ => Corner::Nothing,
     };
     if let Ok(mut m) = CORNER_MAP.lock() {

@@ -179,6 +179,26 @@ impl Settings {
                 opts.push((i.to_string(), format!("Screen {i}")));
             }
         }
+        // the music bars' timing, nudged by ear (earbuds differ)
+        {
+            let ms = crate::spectrum::OFFSET_MS.load(std::sync::atomic::Ordering::SeqCst);
+            let label = match ms {
+                0 => "Music bars: in time".to_string(),
+                m if m > 0 => format!("Music bars: {m} ms later"),
+                m => format!("Music bars: {} ms earlier", -m),
+            };
+            let rx = scr.right - 18.0 - 2.0 * 84.0 - 8.0;
+            ui.text(&label, rect(rx - 220.0, scr.top + 62.0, 212.0, 18.0), 12.0, 600, th::MUTED);
+            for (i, (txt, step)) in [("Earlier", -30), ("Later", 30)].into_iter().enumerate() {
+                if ui.button(rect(rx + i as f32 * 92.0, scr.top + 56.0, 84.0, 30.0), txt, Btn::Ghost) {
+                    let v = (ms + step).clamp(-240, 480);
+                    crate::spectrum::OFFSET_MS.store(v, std::sync::atomic::Ordering::SeqCst);
+                    if let Some(db) = ctx.app.try_state::<crate::db::DbState>() {
+                        let _ = crate::db::set_setting(&db.lock(), "bars_offset", &v.to_string());
+                    }
+                }
+            }
+        }
         let mut x = scr.left + 18.0;
         for (id, label) in opts {
             let w = ui.width(&label, 12.5, 600) + 30.0;
@@ -188,8 +208,27 @@ impl Settings {
             x += w + 8.0;
         }
 
+        // —— shortcuts: click one to change it ——
+        let rows = crate::shortcuts::ACTIONS.len().div_ceil(2) as f32;
+        let sc = rect(a.left, scr.bottom + 18.0, a.right - a.left, 60.0 + rows * 40.0);
+        ui.card(sc, 18.0, false);
+        ui.text("Shortcuts", rect(sc.left + 18.0, sc.top + 14.0, 300.0, 20.0), 14.5, 700, th::TEXT);
+        ui.text("Click one to change it (or switch it off).", rect(sc.left + 120.0, sc.top + 15.0, 400.0, 18.0), 11.5, 500, th::MUTED);
+        let colw = (sc.right - sc.left - 54.0) / 2.0;
+        for (i, (id, label, _)) in crate::shortcuts::ACTIONS.iter().enumerate() {
+            let (cx, cy) = (sc.left + 18.0 + (i % 2) as f32 * (colw + 18.0), sc.top + 46.0 + (i / 2) as f32 * 40.0);
+            ui.text(label, rect(cx, cy, colw - 170.0, 32.0), 13.0, 600, th::TEXT);
+            let keys = crate::shortcuts::get(ctx.app, id);
+            if crate::shortcuts::is_taken(id) {
+                ui.text("used by another app", rect(cx + colw - 300.0, cy + 8.0, 134.0, 16.0), 11.0, 600, th::MUTED);
+            }
+            if ui.button(rect(cx + colw - 160.0, cy, 160.0, 32.0), &keys, if keys == "Off" { Btn::Ghost } else { Btn::Primary }) {
+                crate::shortcuts::cycle(ctx.app, id);
+            }
+        }
+
         // —— below: Momo, updates ——
-        let top = scr.bottom + 18.0;
+        let top = sc.bottom + 18.0;
         let momo = rect(a.left, top, half, 128.0);
         ui.card(momo, 18.0, false);
         ui.text("Momo's brain", rect(momo.left + 18.0, momo.top + 14.0, half - 36.0, 20.0), 14.5, 700, th::TEXT);

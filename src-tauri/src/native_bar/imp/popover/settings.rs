@@ -78,7 +78,7 @@ pub const TOGGLES: [(&str, &str, &str); 4] = [
 ];
 
 /// What a hot corner can do: (id, label), in the order a click cycles through.
-pub const CORNERS: [(&str, &str); 5] = [("off", "Off"), ("overview", "All windows"), ("desktop", "Desktop"), ("start", "Start"), ("search", "Spotlight")];
+pub const CORNERS: [(&str, &str); 6] = [("off", "Off"), ("overview", "All windows"), ("desktop", "Desktop"), ("start", "Start"), ("search", "Spotlight"), ("notifications", "Notifications")];
 
 /// What the settings card shows, gathered by the bar.
 #[derive(Clone, Default)]

@@ -242,9 +242,16 @@ impl Bar {
                 (0.5, g.light(on * (0.26 + 0.18 * lv))),
                 (1.0, g.light(0.0)),
             ]) {
+                let bands = crate::spectrum::spread(n);
                 for i in 0..n {
                     let cx = x0 + (i as f32 + 0.5) * bw / n as f32;
-                    let wob = 0.5 + 0.5 * (t * (1.1 + (i % 4) as f32 * 0.45) + i as f32 * 1.7).sin();
+                    // each blob follows its part of the music (bass on the left) when it's
+                    // heard; otherwise a slow breath
+                    let wob = match &bands {
+                        Some(b) => b[i] / lv.max(0.25),
+                        None => 0.5 + 0.5 * (t * (1.1 + (i % 4) as f32 * 0.45) + i as f32 * 1.7).sin(),
+                    }
+                    .min(1.6);
                     let near = music.is_some_and(|m| cx - x0 >= m.left - 30.0 && cx - x0 <= m.right + 30.0);
                     let swell = if near { 1.5 } else { 1.0 };
                     let rx = bw / n as f32 * 0.95 + 14.0;

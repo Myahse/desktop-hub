@@ -238,6 +238,18 @@ pub(super) fn start_feeds(app: &AppHandle) -> tauri::EventId {
             }
         });
     }
+    // LUCENT_PROBE_NOTIF=1: opens the notification centre (with made-up notifications)
+    if std::env::var("LUCENT_PROBE_NOTIF").is_ok_and(|v| v == "1") {
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(8));
+            let h = super::BAR_HWND.load(Ordering::SeqCst);
+            if h != 0 {
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(h as *mut _)), super::WM_APP_CORNER_PUB, WPARAM(3), LPARAM(0));
+                }
+            }
+        });
+    }
     // LUCENT_PROBE_REC=1: records the screen for 6 seconds (testing)
     if std::env::var("LUCENT_PROBE_REC").is_ok_and(|v| v == "1") {
         let _ = std::thread::spawn(|| {
@@ -577,6 +589,8 @@ pub(super) struct Island {
     line_at: Instant,
     /// Smoothed sound level (0..1).
     glow: f32,
+    /// The meter's five bars (bass first), following the music's bands.
+    bars: [f32; 5],
     battery: Option<(u8, bool)>,
     battery_at: Instant,
     /// Switched on in settings (off when the top bar is the minimal bar).
@@ -671,6 +685,7 @@ impl Island {
                 page_at: now,
                 line_at: now,
                 glow: 0.0,
+                bars: [0.0; 5],
                 battery: battery_now(),
                 battery_at: now,
                 enabled: true,
@@ -1320,9 +1335,29 @@ impl Bar {
         }
 
         let playing = self.media.as_ref().is_some_and(|m| m.playing);
-        let level = if playing && LEVEL_ON.load(Ordering::SeqCst) { f32::from_bits(LEVEL.load(Ordering::SeqCst)) } else { 0.0 };
-        let rate = if level > isl.glow { 26.0 } else { 5.0 };
+        let heard = playing && LEVEL_ON.load(Ordering::SeqCst) && BANDS_ON.load(Ordering::SeqCst);
+        // the glow swells on the kick when the bands are heard, else with the loudness
+        let level = if heard {
+            f32::from_bits(BANDS[5].load(Ordering::SeqCst)) * 0.5
+        } else if playing && LEVEL_ON.load(Ordering::SeqCst) {
+            f32::from_bits(LEVEL.load(Ordering::SeqCst))
+        } else {
+            0.0
+        };
+        let rate = if level > isl.glow { 24.0 } else { if heard { 6.0 } else { 5.0 } };
         isl.glow += (level - isl.glow) * (1.0 - (-dt * rate).exp());
+        // each bar jumps up with its band and falls back a little slower
+        for i in 0..5 {
+            let to = if heard { f32::from_bits(BANDS[i].load(Ordering::SeqCst)) } else { -1.0 };
+            if to < 0.0 {
+                isl.bars[i] = -1.0; // not heard: the meter falls back to the loudness
+                continue;
+            }
+            let from = isl.bars[i].max(0.0);
+            // up quickly (a hit is a hit), down gently: lively, not nervous
+            let r = if to > from { 22.0 } else { 6.5 };
+            isl.bars[i] = from + (to - from) * (1.0 - (-dt * r).exp());
+        }
 
         let k = 1.0 - (-dt * 4.0).exp();
         let a = &mut isl.accent;
@@ -2076,7 +2111,14 @@ impl Bar {
             let brush: ID2D1Brush = b.into();
             for (i, (speed, phase)) in [(7.1f32, 0.0f32), (9.3, 1.3), (6.4, 2.1), (8.2, 0.7), (10.1, 2.7)].into_iter().enumerate() {
                 let wobble = 0.5 + 0.5 * (t * speed + phase).sin();
-                let v = if media.playing { 0.14 + 0.86 * level * (0.3 + 0.7 * wobble) } else { 0.12 };
+                let v = if !media.playing {
+                    0.12
+                } else if isl.bars[i] >= 0.0 {
+                    // the real band (bass on the left, treble on the right)
+                    0.12 + 0.88 * isl.bars[i]
+                } else {
+                    0.14 + 0.86 * level * (0.3 + 0.7 * wobble)
+                };
                 let bh = (max_h * v).max(2.5);
                 let x = tw - 36.0 + i as f32 * 4.8;
                 unsafe { g_bar(dc, &brush, x, COMPACT_H / 2.0 - bh / 2.0, 3.0, bh) };
@@ -3127,6 +3169,11 @@ impl Bar {
             }
             _ => None,
         }
+    }
+
+    /// Focus on / off (its shortcut).
+    pub(super) fn toggle_focus(&mut self) {
+        self.island_click(IHit::Focus);
     }
 
     fn island_click(&mut self, hit: IHit) {

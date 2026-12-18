@@ -89,15 +89,24 @@ impl Bar {
         let playing = self.visible && self.media.as_ref().is_some_and(|m| m.playing);
         // The raw level straight from the reader (not the glow's slow one), so the wave
         // jumps with each hit and drops in the gaps.
-        let raw = if playing && LEVEL_ON.load(Ordering::SeqCst) { f32::from_bits(LEVEL.load(Ordering::SeqCst)) } else { 0.0 };
+        // How loud the music really is (the same scale for every song): the five bands
+        // when they're heard, else Windows' meter.
+        let raw = if !(playing && LEVEL_ON.load(Ordering::SeqCst)) {
+            0.0
+        } else if BANDS_ON.load(Ordering::SeqCst) {
+            let b: Vec<f32> = (0..5).map(|i| f32::from_bits(BANDS[i].load(Ordering::SeqCst))).collect();
+            // the drums and bass carry the wave; the voices and cymbals add to it
+            (0.32 * b[0] + 0.24 * b[1] + 0.2 * b[2] + 0.14 * b[3] + 0.1 * b[4]).min(1.0)
+        } else {
+            (f32::from_bits(LEVEL.load(Ordering::SeqCst)) / 0.45).min(1.0)
+        };
         let on = self.glow.as_ref().map(|g| g.on).unwrap_or(0.0);
         let k = if raw > self.wave_level { 40.0 } else { 14.0 };
         self.wave_level += (raw - self.wave_level) * (1.0 - (-dt * k).exp());
-        // measured against the loudest moment lately (it eases down over a few seconds)
-        self.wave_peak = (self.wave_peak * (-dt * 0.25).exp()).max(self.wave_level).max(0.04);
-        let norm = (self.wave_level / self.wave_peak).clamp(0.0, 1.0);
+        // on a fixed scale, so a calm song makes a calm wave and a loud one a tall one
+        let norm = self.wave_level.clamp(0.0, 1.0);
         // contrast: the gaps go almost flat, the hits stand tall
-        let level = norm * norm * on;
+        let level = norm.powf(1.4) * on;
         let target = level;
         let rate = if target > self.wave_a { 30.0 } else { 9.0 };
         self.wave_a += (target - self.wave_a) * (1.0 - (-dt * rate).exp());

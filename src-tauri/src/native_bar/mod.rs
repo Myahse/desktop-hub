@@ -215,14 +215,19 @@ mod imp {
     const WM_APP_OUTSIDE: u32 = WM_APP + 44;
     /// A hot corner asks for Start (wparam 1) or Spotlight (2).
     const WM_APP_CORNER: u32 = WM_APP + 46;
+    pub(super) const WM_APP_CORNER_PUB: u32 = WM_APP_CORNER;
+    /// The notifications were read again: repaint the centre.
+    const WM_APP_NOTIFS: u32 = WM_APP + 47;
     /// Alt+Space opens Spotlight.
-    const HOTKEY_SPOT: i32 = 0xB001;
+    /// The shortcuts' ids: HOTKEY_BASE + their place in `shortcuts::ACTIONS`.
+    const HOTKEY_BASE: i32 = 0xB100;
 
     /// A hot corner fired (on its own thread): Start and Spotlight open on the bar's thread.
     fn corner_act(c: super::overview::Corner) {
         let w = match c {
             super::overview::Corner::Start => 1,
             super::overview::Corner::Search => 2,
+            super::overview::Corner::Notifications => 3,
             _ => return,
         };
         let h = BAR_HWND.load(Ordering::SeqCst);
@@ -236,6 +241,7 @@ mod imp {
     /// Sound level for the music popover's bars (f32 bits), and whether to keep reading it.
     static LEVEL: AtomicU32 = AtomicU32::new(0);
     static LEVEL_ON: AtomicBool = AtomicBool::new(false);
+    use crate::spectrum::{BANDS, BANDS_ON};
     /// Music is playing (as Windows reports it), for the level reader's stand-in beat.
     static MEDIA_PLAYING: AtomicBool = AtomicBool::new(false);
     /// The stand-in beat's tempo (beats a minute), picked per song.
@@ -403,21 +409,48 @@ mod imp {
             // Windows measures the sound before it reaches your ears: Bluetooth adds about
             // a fifth of a second. The level is held back by that much, so the wave moves
             // when you hear the beat, not before.
-            let mut queue: std::collections::VecDeque<(Instant, f32)> = std::collections::VecDeque::new();
+            let mut queue: std::collections::VecDeque<(Instant, f32, Option<crate::spectrum::Bands>)> = std::collections::VecDeque::new();
+            // what the music sounds like (bass to treble), when Windows lets us hear it
+            let mut spectrum = crate::spectrum::Spectrum::open();
+            let mut reopen = Instant::now();
             while LEVEL_ON.load(Ordering::SeqCst) && RUNNING.load(Ordering::SeqCst) {
                 let (mut peak, bluetooth) = crate::system_control::audio_level_fast();
+                let mut bands = None;
+                if let Some(sp) = spectrum.as_mut() {
+                    match sp.read() {
+                        Ok(b) if sp.hearing() => bands = Some(b),
+                        Ok(_) => {}
+                        Err(()) => spectrum = None,
+                    }
+                }
+                // the output changed (earbuds, speakers…), or it never opened: listen again
+                if bands.is_none() && peak > 0.01 && reopen.elapsed() > Duration::from_secs(2) {
+                    reopen = Instant::now();
+                    spectrum = crate::spectrum::Spectrum::open();
+                }
                 if peak > 0.0005 {
                     heard = Instant::now();
                 } else if MEDIA_PLAYING.load(Ordering::SeqCst) && heard.elapsed() > Duration::from_millis(1500) {
                     peak = stand_in_beat(started.elapsed().as_secs_f32(), MEDIA_BPM.load(Ordering::SeqCst) as f32);
                 }
                 let now = Instant::now();
-                queue.push_back((now, peak));
-                let delay = Duration::from_millis(if bluetooth { 190 } else { 25 });
+                // test switch: the bands, ten times a second, for a few seconds
+                if std::env::var_os("LUCENT_PROBE_BANDS").is_some() && started.elapsed() < Duration::from_secs(8) && started.elapsed().as_millis() % 100 < 16 {
+                    let line = match bands {
+                        Some(b) => format!("bands {:.2} {:.2} {:.2} {:.2} {:.2} beat {:.2} db {:.0} {:.0} {:.0}", b.bars[0], b.bars[1], b.bars[2], b.bars[3], b.bars[4], b.beat, b.db[0], b.db[2], b.db[4]),
+                        None => format!("bands none, peak {peak:.2}, open {}", spectrum.is_some()),
+                    };
+                    crate::boot_log::step(&line);
+                }
+                queue.push_back((now, peak, bands));
+                // Bluetooth earbuds play about a quarter second late; the user can nudge it
+                let base = if bluetooth { 250 } else { 40 };
+                let delay = Duration::from_millis((base + crate::spectrum::OFFSET_MS.load(Ordering::SeqCst)).clamp(0, 800) as u64);
                 let mut out = None;
-                while let Some(&(t, v)) = queue.front() {
+                while let Some(&(t, v, b)) = queue.front() {
                     if now.duration_since(t) >= delay {
                         out = Some(v);
+                        crate::spectrum::publish(b);
                         queue.pop_front();
                     } else {
                         break;
@@ -429,6 +462,7 @@ mod imp {
                 std::thread::sleep(Duration::from_millis(15));
             }
             LEVEL.store(0f32.to_bits(), Ordering::SeqCst);
+            crate::spectrum::publish(None);
         });
     }
 
@@ -881,7 +915,6 @@ mod imp {
         wave_only: bool,
         /// The loudest level lately (falls slowly): the wave measures the music against
         /// it, so quiet and loud songs both use the wave's whole range.
-        wave_peak: f32,
         /// The level, quickly smoothed (no flicker, but no lag you can see).
         wave_level: f32,
         region_key: Option<(i32, i32, i32, i32)>,
@@ -930,6 +963,100 @@ mod imp {
                 let dpi = if dx > 0 { dx } else { GetDpiForWindow(self.hwnd) };
                 self.scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
                 crate::menubar::set_bar_monitor(&self.app, self.mon.left, self.mon.top, self.mon.right, self.mon.bottom);
+            }
+        }
+
+        /// The notification centre, above the right end of the bar (or closes it).
+        fn open_notifications(&mut self) {
+            if self.popover.as_ref().is_some_and(|p| p.kind == Kind::Notifications && p.closing.is_none()) {
+                self.close_popover();
+                return;
+            }
+            let w = self.rects.width;
+            let anchor = D2D_RECT_F { left: w - 2.0, top: 0.0, right: w, bottom: 1.0 };
+            self.open_popover(Kind::Notifications, anchor, 0);
+            self.refresh_notifications();
+        }
+
+        /// Reads the notifications again (off this thread), then repaints the centre.
+        fn refresh_notifications(&self) {
+            let h = self.hwnd.0 as isize;
+            std::thread::spawn(move || {
+                let _ = crate::system_notifications::notifications_cached(Duration::from_secs(2));
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(h as *mut _)), WM_APP_NOTIFS, WPARAM(0), LPARAM(0));
+                }
+            });
+        }
+
+        fn notif_action(&mut self, action: Action) {
+            // test mode shows made-up notifications: never touch real ones
+            if std::env::var("LUCENT_PROBE_NOTIF").is_ok_and(|v| v == "1") {
+                return;
+            }
+            let groups: Vec<_> = crate::system_notifications::peek().map(|s| s.badges.into_iter().filter(|b| b.count > 0).collect()).unwrap_or_default();
+            let clear = |b: &crate::system_notifications::SystemNotificationBadge, ids: Vec<u32>| {
+                let id = b.app_id.clone();
+                std::thread::spawn(move || {
+                    let _ = crate::system_notifications::clear_system_app_notifications(id, ids);
+                });
+            };
+            match action {
+                Action::NotifOpen(g, i) => {
+                    if let Some(b) = groups.get(g) {
+                        crate::system_notifications::open_app(&b.app_id);
+                        let id = b.recent.get(i).map(|t| t.id).or_else(|| b.notification_ids.first().copied());
+                        if let Some(id) = id {
+                            clear(b, vec![id]);
+                        }
+                    }
+                    self.close_popover();
+                    return;
+                }
+                Action::NotifClear(g) => {
+                    if let Some(b) = groups.get(g) {
+                        clear(b, b.notification_ids.clone());
+                    }
+                }
+                Action::NotifClearAll => {
+                    for b in &groups {
+                        clear(b, b.notification_ids.clone());
+                    }
+                }
+                Action::NotifAccess => {
+                    std::thread::spawn(|| {
+                        let _ = crate::system_notifications::request_system_notification_access();
+                    });
+                }
+                _ => {}
+            }
+            // read again a moment later, so the cleared ones go away
+            let h = self.hwnd.0 as isize;
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(400));
+                let _ = crate::system_notifications::notifications_cached(Duration::ZERO);
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(h as *mut _)), WM_APP_NOTIFS, WPARAM(0), LPARAM(0));
+                }
+            });
+        }
+
+        /// (Re)registers every shortcut from the settings.
+        fn register_shortcuts(&self) {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS};
+            if self.hwnd.is_invalid() {
+                return;
+            }
+            for (i, (id, _, _)) in crate::shortcuts::ACTIONS.iter().enumerate() {
+                let hk = HOTKEY_BASE + i as i32;
+                unsafe {
+                    let _ = UnregisterHotKey(Some(self.hwnd), hk);
+                    let taken = match crate::shortcuts::parse(&crate::shortcuts::get(&self.app, id)) {
+                        Some((mods, vk)) => RegisterHotKey(Some(self.hwnd), hk, HOT_KEY_MODIFIERS(mods), vk).is_err(),
+                        None => false,
+                    };
+                    crate::shortcuts::set_taken(id, taken);
+                }
             }
         }
 
@@ -992,8 +1119,12 @@ mod imp {
 
         fn reload_settings(&mut self) {
             let screen_was = self.prefs.screen.clone();
+            if let Some(ms) = setting(&self.app, "bars_offset").and_then(|v| v.trim_matches('"').parse::<i32>().ok()) {
+                crate::spectrum::OFFSET_MS.store(ms, Ordering::SeqCst);
+            }
             self.prefs = parse_prefs(setting(&self.app, "dock_always"), setting(&self.app, "dock_bar_prefs"));
             super::overview::set_corners(&self.prefs.corners);
+            self.register_shortcuts();
             if self.prefs.screen != screen_was && !self.hwnd.is_invalid() {
                 self.follow_mon = 0;
                 self.monitor();
@@ -1988,6 +2119,7 @@ mod imp {
                     self.close_popover();
                 }
                 Action::TrayIcon(i) => self.click_tray(i),
+                Action::NotifOpen(..) | Action::NotifClear(_) | Action::NotifClearAll | Action::NotifAccess => self.notif_action(action),
                 Action::ShelfOpen(_)
                 | Action::ShelfCopy(_)
                 | Action::ShelfReveal(_)
@@ -3159,14 +3291,36 @@ mod imp {
                     Some(LRESULT(0))
                 }
                 // WM_HOTKEY
-                0x0312 if wparam.0 as i32 == HOTKEY_SPOT => {
-                    self.open_spotlight();
+                // WM_HOTKEY: one of the shortcuts (Hub → Settings → Shortcuts)
+                0x0312 if (HOTKEY_BASE..HOTKEY_BASE + 16).contains(&(wparam.0 as i32)) => {
+                    let i = (wparam.0 as i32 - HOTKEY_BASE) as usize;
+                    match crate::shortcuts::ACTIONS.get(i).map(|(id, _, _)| *id) {
+                        Some("spotlight") => self.open_spotlight(),
+                        Some("overview") => super::overview::toggle(),
+                        Some("record") => crate::screen_rec::toggle(),
+                        Some("clip") => crate::gamer::clip(),
+                        Some("focus") => self.toggle_focus(),
+                        Some("momo") => {
+                            if crate::pet::is_running() {
+                                self.open_momo_box();
+                            }
+                        }
+                        Some("ruler") => crate::design::ruler(),
+                        Some("overlay") => crate::gamer::toggle_overlay(),
+                        Some("notifications") => self.open_notifications(),
+                        _ => {}
+                    }
+                    Some(LRESULT(0))
+                }
+                WM_APP_NOTIFS => {
+                    self.moving = true;
                     Some(LRESULT(0))
                 }
                 WM_APP_CORNER => {
                     match wparam.0 {
                         1 => self.open_start(),
                         2 => self.open_spotlight(),
+                        3 => self.open_notifications(),
                         _ => {}
                     }
                     Some(LRESULT(0))
@@ -3456,7 +3610,6 @@ mod imp {
                 region_at: None,
                 drawn_sig: 0,
                 wave_only: false,
-                wave_peak: 0.05,
                 wave_level: 0.0,
                 region_key: None,
                 drag_out: None,
@@ -3483,13 +3636,7 @@ mod imp {
             spawn_data_thread(app.clone(), data);
             let feed = island::start_feeds(&app);
             SetTimer(Some(hwnd), TIMER_TICK, 500, None);
-            // Alt+Space: Spotlight; and the hot corners
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::RegisterHotKey(
-                Some(hwnd),
-                HOTKEY_SPOT,
-                windows::Win32::UI::Input::KeyboardAndMouse::MOD_ALT | windows::Win32::UI::Input::KeyboardAndMouse::MOD_NOREPEAT,
-                0x20,
-            );
+            // the hot corners (the shortcuts are registered with the settings)
             super::overview::start_corners(corner_act);
             // the screen's brightness, as Windows changes it (for the island)
             let _ = windows::Win32::System::Power::RegisterPowerSettingNotification(

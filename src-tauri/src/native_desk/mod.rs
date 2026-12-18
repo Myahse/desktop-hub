@@ -119,8 +119,16 @@ pub(crate) fn fetch_bytes_later(url: &str) {
     });
 }
 
+/// A finished download, handed over once: the raw file isn't kept next to the picture made
+/// from it (a failed one stays, so it isn't asked for again and again).
 fn take_download(url: &str) -> Option<Vec<u8>> {
-    DOWNLOADS.lock().ok()?.as_mut()?.get(url).cloned().flatten()
+    let mut g = DOWNLOADS.lock().ok()?;
+    let map = g.as_mut()?;
+    if map.get(url)?.is_some() {
+        // keep the key (with no bytes) so it isn't fetched a second time
+        return map.insert(url.to_string(), Some(Vec::new())).flatten().filter(|b| !b.is_empty());
+    }
+    None
 }
 
 #[tauri::command]

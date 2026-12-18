@@ -81,6 +81,43 @@ pub fn notifications_cached(max_age: std::time::Duration) -> SystemNotifications
     fetch_notifications()
 }
 
+/// The last read, without reading again (None before the first one).
+pub fn peek() -> Option<SystemNotificationsSnapshot> {
+    // LUCENT_PROBE_NOTIF=1: made-up notifications (to test the centre without real messages)
+    if std::env::var("LUCENT_PROBE_NOTIF").is_ok_and(|v| v == "1") {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let t = |id: u32, title: &str, body: &str, ago: i64| RecentToast { id, title: Some(title.into()), body: Some(body.into()), attr: None, time: Some(now - ago) };
+        let g = |id: &str, name: &str, recent: Vec<RecentToast>, count: u32| SystemNotificationBadge {
+            app_id: id.into(),
+            app_name: name.into(),
+            count,
+            icon: None,
+            notification_ids: recent.iter().map(|r| r.id).collect(),
+            latest_title: None,
+            latest_body: None,
+            recent,
+        };
+        return Some(SystemNotificationsSnapshot {
+            access: "allowed".into(),
+            badges: vec![
+                g("Sample.Chat", "Chat app", vec![t(1, "Sample contact", "Sample message, just for testing", 40), t(2, "Another sample", "A second test line", 600)], 5),
+                g("Sample.Mail", "Mail", vec![t(3, "Weekly report", "Your test report is ready", 3_700)], 1),
+                g("Sample.Store", "Store", vec![t(4, "Updates installed", "3 apps were updated", 90_000)], 1),
+            ],
+        });
+    }
+    CACHE.lock().ok()?.as_ref().map(|(_, s)| s.clone())
+}
+
+/// Opens the app a notification came from.
+pub fn open_app(app_id: &str) {
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("explorer.exe").arg(format!("shell:AppsFolder\\{app_id}")).creation_flags(CREATE_NO_WINDOW).spawn();
+    }
+}
+
 #[tauri::command]
 pub fn get_system_notifications() -> SystemNotificationsSnapshot {
     // Badges only show in desktop mode; outside it, answer from the last read.

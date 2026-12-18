@@ -50,6 +50,8 @@ pub enum Kind {
     Quick,
     /// Taskbar settings (right-click the bar).
     Settings,
+    /// The notification centre: everything waiting, grouped by app.
+    Notifications,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -111,6 +113,12 @@ pub enum Action {
     LiveAdding,
     /// Puts an app taken out of the bar back (index into the removed list).
     RestoreApp(usize),
+    /// Notification centre: open notification (app, which), clear an app's, clear all,
+    /// ask Windows for access.
+    NotifOpen(usize, usize),
+    NotifClear(usize),
+    NotifClearAll,
+    NotifAccess,
 }
 
 /// The app whose windows a preview shows.
@@ -241,6 +249,13 @@ pub const PREVIEW_MAX: usize = 5;
 pub const OUT_ROW: f32 = 38.0;
 const SHELF_MAX_ROWS: usize = 8;
 
+/// The notification centre: its height, an app's header, one notification, and how many
+/// of an app's are shown.
+const NOTIF_H: f32 = 560.0;
+const NOTIF_HEAD: f32 = 28.0;
+const NOTIF_ROW: f32 = 60.0;
+const NOTIF_PER_APP: usize = 3;
+
 fn size_of(kind: Kind, rows: usize) -> (f32, f32) {
     match kind {
         Kind::Start => (start::START_W, start::START_H),
@@ -249,6 +264,7 @@ fn size_of(kind: Kind, rows: usize) -> (f32, f32) {
         Kind::Clock => (316.0, 236.0),
         Kind::Search => (420.0, PAD + 40.0 + 8.0 + rows.clamp(1, SEARCH_MAX) as f32 * 36.0 + PAD),
         Kind::Calendar => (580.0, 372.0),
+        Kind::Notifications => (380.0, NOTIF_H),
         Kind::System => (340.0, PAD + 74.0 + rows as f32 * 50.0 + 50.0 + PAD),
         // `rows`: how many outputs are listed under the slider
         Kind::Volume => (320.0, PAD + 18.0 + 8.0 + 36.0 + 10.0 + if rows > 0 { 24.0 + rows as f32 * OUT_ROW } else { 16.0 } + PAD),
@@ -581,6 +597,7 @@ impl Popover {
             Kind::Tray => self.paint_tray(gfx, &dc, ctx),
             Kind::Quick => self.paint_quick(gfx, &dc, ctx),
             Kind::Settings => self.paint_settings(gfx, &dc, ctx),
+            Kind::Notifications => self.paint_notifications(gfx, &dc),
         }
         let _ = self.layer.end(gfx);
         if self.kind == Kind::Preview {
@@ -667,6 +684,104 @@ impl Popover {
     fn fill(gfx: &Gfx, dc: &ID2D1DeviceContext, r: D2D_RECT_F, radius: f32, color: (u8, u8, u8, f32)) {
         if let Some(b) = gfx.solid(rgba(color.0, color.1, color.2, color.3)) {
             unsafe { dc.FillRoundedRectangle(&rounded(r, radius), &b) };
+        }
+    }
+
+    // —— Notification centre ——
+
+    fn paint_notifications(&mut self, gfx: &mut Gfx, dc: &ID2D1DeviceContext) {
+        let inner = self.w - 2.0 * PAD;
+        let muted = fade(self.th.text, 0.6);
+        Self::text(gfx, dc, "Notifications", rect(PAD, PAD - 2.0, inner - 90.0, 24.0), 17.0, 700, false, self.th.text);
+        let snap = crate::system_notifications::peek();
+        let groups: Vec<_> = snap.as_ref().map(|s| s.badges.iter().filter(|b| b.count > 0).cloned().collect()).unwrap_or_default();
+        if !groups.is_empty() {
+            let r = rect(self.w - PAD - 74.0, PAD - 1.0, 74.0, 24.0);
+            let hover = self.is_hover(Action::NotifClearAll);
+            Self::fill(gfx, dc, r, 12.0, self.veil(if hover { 0.18 } else { 0.09 }));
+            Self::text(gfx, dc, "Clear all", r, 12.0, 600, true, self.th.text);
+            self.controls.push((r, Action::NotifClearAll));
+        }
+        let top = PAD + 36.0;
+        let bottom = self.h - PAD;
+        let mid = (top + bottom) / 2.0;
+        // nothing to show: say why
+        let access = snap.as_ref().map(|s| s.access.as_str()).unwrap_or("loading");
+        if groups.is_empty() {
+            gfx.icon(dc, "bell", self.w / 2.0 - 16.0, mid - 50.0, 32.0, fade(self.th.text, 0.35));
+            let (line, sub) = match access {
+                "loading" => ("Looking…", ""),
+                "allowed" => ("You're all caught up", "New notifications from your apps show up here."),
+                _ => ("Desktop Hub can't see notifications", "Windows asks you once to allow it."),
+            };
+            Self::text(gfx, dc, line, rect(PAD, mid - 6.0, inner, 22.0), 14.5, 600, true, self.th.text);
+            Self::text(gfx, dc, sub, rect(PAD, mid + 18.0, inner, 18.0), 12.0, 400, true, muted);
+            if access != "allowed" && access != "loading" {
+                let r = rect(self.w / 2.0 - 60.0, mid + 48.0, 120.0, 30.0);
+                let hover = self.is_hover(Action::NotifAccess);
+                Self::fill(gfx, dc, r, 15.0, fade(self.th.accent, if hover { 1.0 } else { 0.85 }));
+                Self::text(gfx, dc, "Allow", r, 12.5, 600, true, (255, 255, 255, 1.0));
+                self.controls.push((r, Action::NotifAccess));
+            }
+            return;
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let ago = |t: Option<i64>| -> String {
+            let Some(t) = t else { return String::new() };
+            let s = (now - t).max(0);
+            match s {
+                0..=59 => "now".into(),
+                60..=3599 => format!("{} min", s / 60),
+                3600..=86399 => format!("{} h", s / 3600),
+                _ => format!("{} d", s / 86400),
+            }
+        };
+        let mut y = top;
+        let mut hidden = 0u32;
+        'groups: for (g, b) in groups.iter().enumerate() {
+            if y + NOTIF_HEAD + NOTIF_ROW > bottom {
+                hidden += b.count;
+                continue;
+            }
+            // the app: its name, how many, and × to clear them
+            Self::text(gfx, dc, &b.app_name, rect(PAD + 2.0, y + 4.0, inner - 80.0, 18.0), 12.0, 700, false, muted);
+            let more = b.count.saturating_sub(b.recent.len().min(NOTIF_PER_APP) as u32);
+            if more > 0 {
+                Self::text(gfx, dc, &format!("+{more}"), rect(self.w - PAD - 64.0, y + 4.0, 30.0, 18.0), 11.5, 600, true, muted);
+            }
+            let x = rect(self.w - PAD - 26.0, y + 1.0, 24.0, 24.0);
+            let hover = self.is_hover(Action::NotifClear(g));
+            Self::fill(gfx, dc, x, 12.0, self.veil(if hover { 0.18 } else { 0.0 }));
+            Self::text(gfx, dc, "✕", x, 11.0, 600, true, if hover { self.th.text } else { muted });
+            self.controls.push((x, Action::NotifClear(g)));
+            y += NOTIF_HEAD;
+            let rows: Vec<_> = if b.recent.is_empty() {
+                vec![crate::system_notifications::RecentToast { title: b.latest_title.clone(), body: b.latest_body.clone(), ..Default::default() }]
+            } else {
+                b.recent.iter().take(NOTIF_PER_APP).cloned().collect()
+            };
+            for (i, t) in rows.iter().enumerate() {
+                if y + NOTIF_ROW > bottom {
+                    hidden += b.count.saturating_sub(i as u32);
+                    continue 'groups;
+                }
+                let card = rect(PAD, y, inner, NOTIF_ROW - 6.0);
+                let action = Action::NotifOpen(g, i);
+                let hover = self.is_hover(action);
+                Self::fill(gfx, dc, card, 12.0, self.veil(if hover { 0.14 } else { 0.07 }));
+                let when = ago(t.time);
+                let title = t.title.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| b.app_name.clone());
+                Self::text(gfx, dc, &title, rect(card.left + 12.0, card.top + 8.0, inner - 24.0 - 44.0, 18.0), 13.0, 600, false, self.th.text);
+                Self::text(gfx, dc, &when, rect(card.right - 52.0, card.top + 9.0, 42.0, 16.0), 11.0, 500, false, muted);
+                let body = [t.body.clone(), t.attr.clone()].into_iter().flatten().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join(" · ");
+                Self::text(gfx, dc, &body.replace('\n', " "), rect(card.left + 12.0, card.top + 27.0, inner - 24.0, 17.0), 12.0, 400, false, muted);
+                self.controls.push((card, action));
+                y += NOTIF_ROW;
+            }
+            y += 6.0;
+        }
+        if hidden > 0 {
+            Self::text(gfx, dc, &format!("{hidden} more"), rect(PAD, bottom - 14.0, inner, 16.0), 11.5, 600, true, muted);
         }
     }
 
@@ -768,9 +883,11 @@ impl Popover {
         // Foot: live sound bars, and Detach.
         let level = if media.playing { ctx.level.clamp(0.0, 1.0) } else { 0.0 };
         let t = ctx.local.2;
+        let bands = if media.playing { crate::spectrum::now() } else { None };
         for i in 0..5 {
             let wobble = ((t * (4.4 + i as f32 * 0.6) + i as f32 * 1.2).sin() * 0.5 + 0.5) * 0.6 + 0.4;
-            let h = 3.0 + 15.0 * level * wobble;
+            // the real band (bass first) when it's heard, else the loudness
+            let h = 3.0 + 15.0 * bands.map(|b| b[i]).unwrap_or(level * wobble);
             let color = if media.playing { (96, 205, 255, 1.0) } else { self.veil(0.28) };
             Self::fill(gfx, dc, rect(PAD + i as f32 * 5.0, y + 22.0 - h, 3.0, h), 1.0, color);
         }

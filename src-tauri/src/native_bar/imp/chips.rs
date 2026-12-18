@@ -48,7 +48,8 @@ pub struct SearchItem {
     pub confirm: Option<&'static str>,
 }
 
-const COMMANDS: [(&[&str], &str, &str, &str, Option<&str>); 12] = [
+const COMMANDS: [(&[&str], &str, &str, &str, Option<&str>); 13] = [
+    (&["notifications", "notification center", "notifs", "notifications centre"], "Notification center", "notifications", "bell", None),
     (&["playtest", "play test"], "Start or end a playtest", "playtest", "note", None),
     (&["wallpaper", "next wallpaper", "fond d'écran"], "Next wallpaper", "wallpaper", "desktop", None),
     (&["clip", "save clip", "replay"], "Save a clip of the last moments", "clip", "camera", None),
@@ -974,6 +975,11 @@ impl Bar {
             SearchAction::Power("record") => crate::screen_rec::toggle(),
             SearchAction::Power("update") => crate::updater::check_now(),
             SearchAction::Power("ruler") => crate::design::ruler(),
+            SearchAction::Power("notifications") => {
+                self.close_popover();
+                self.open_notifications();
+                return;
+            }
             SearchAction::Power("clip") => crate::gamer::clip(),
             SearchAction::Power("playtest") => crate::devtools::playtest_toggle(),
             SearchAction::PlaytestNote(text) => crate::devtools::playtest_note(&text),
