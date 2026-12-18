@@ -1,0 +1,107 @@
+# Desktop Hub: everything it does, and how
+
+Desktop Hub replaces the Windows desktop with a macOS-style one: a floating taskbar, a
+"dynamic island" at the top of the screen, desktop widgets, and Momo, a red panda who
+lives on your desktop. Everything is native Rust (Direct2D / DirectComposition), with no
+web views, so it stays light. Your wallpaper is never changed.
+
+Turn it on: open **Desktop Hub** → **Enable widgets**, or start it with `--desktop`.
+
+---
+
+## The taskbar
+
+| Feature | How it works |
+|---|---|
+| **Apps** | Your open and pinned apps. Click to open or switch, hover for live window previews. |
+| **Window animation** | Minimizing shrinks a window into its icon; restoring grows it back out. |
+| **Drag an app off** | Drag an icon out of the bar onto the desktop: it glides into place as a desktop tile. Removed apps can be added back in settings. |
+| **Start menu** | Apps in folders, search, and buttons at the bottom (Add widgets, Taskbar settings, lock, sleep, power). |
+| **Music chip** | What's playing, with controls. Pull it off the bar to get a floating mini player. |
+| **Music that moves** | While music plays, the whole bar ripples with the song and glows in the album's colours. |
+| **Live chips** | More than 100: CPU, memory, GPU, weather, world clocks, Spotify, WhatsApp, Telegram, Snapchat, Messenger, Instagram, Claude usage… |
+| **Message cards** | A new message pops a card you can reply from. Swipe it up, scroll up or wait 8 s to close it. |
+| **Sound card** | Volume slider and the **outputs**: speakers, headphones, Bluetooth earbuds (with battery). Click one to play there, **Connect** a paired one, **×** to disconnect. |
+| **Quick settings** | Wi-Fi, Bluetooth, airplane mode and more; volume and brightness; battery; a **Bluetooth** section with your devices, their batteries, connect/disconnect. |
+| **Themes** | Twelve, including a clear **Glass** theme (see-through, frosted). Start button colours, three sizes, auto-hide. |
+| **Work area** | Maximized windows stop above the bar; when the bar is hidden they fill the screen. |
+
+**Settings:** Start → Taskbar settings (theme, Start colour, island colour, hot corners,
+size, visibility, which chips are on the bar).
+
+## Spotlight, all windows, hot corners
+
+| Feature | How it works |
+|---|---|
+| **Spotlight** | **Alt+Space** opens a big search: apps, open windows, quick maths (`12*7`), websites, Windows search, the web, system commands (lock, sleep, restart, **record**). |
+| **All windows** | Every open window laid out side by side, live. Click one to go to it, Esc to close. |
+| **Hot corners** | Rest the pointer in a corner: top-left **all windows**, top-right **show desktop**, bottom-left **Start**, bottom-right **Spotlight**. Change each in Taskbar settings → Hot corners. Quiet during full-screen games and videos. |
+| **Window snapping** | Windows' own Snap (kept on purpose). |
+
+## The island (top of the screen)
+
+Hover it to grow it; click it to open the player. Swipe up or scroll up on any notice to
+close it.
+
+| Shows | How it works |
+|---|---|
+| **Now playing** | Cover, song, artist, controls, live lyrics; a big player with vinyl and cassette pages. A button on the player moves the sound to the next output. |
+| **Colours** | Black, the album's colours, the bar's theme, clear glass, or a colour (Taskbar settings → Island). |
+| **Messages** | New notifications from your apps (and your phone through Phone Link). |
+| **Calls** | WhatsApp, Phone Link, Teams… ring in the island with **Answer** and **Decline** (they press the real call buttons). |
+| **Timer** | 5 / 15 / 25 minutes from the hover view (or the notch panel); a countdown ring, **+1 min**, **Cancel**, "Time's up". |
+| **Focus** | The moon button: messages wait, and you get a summary when it ends ("3 messages · WhatsApp 2…"). Calls still ring. |
+| **Volume & brightness** | A slider while you change them; with earbuds on, their icon and battery. |
+| **Mic / camera / screen lights** | Orange, green and purple dots while an app uses them (Windows' own privacy record). |
+| **Next meeting** | From Windows' calendar: "in 8 min", its time, a **Join** button for Teams / Zoom / Meet links, "Starting now". |
+| **Weather** | Next to the date when you hover; "Rain in about 15 min"; a "Good morning" card once a day. Uses the weather chip's city, or Windows' location rounded to ~10 km. |
+| **Clipboard** | "Copied" with the text; click it for the history. Password managers' copies are never shown. |
+| **Charging** | A card with the battery filling when you plug in. |
+| **Bluetooth devices** | A card when earbuds/headsets connect, with their battery (AirPods: left, right and case); a notice at 20% and 10%. |
+| **Downloads, USB, games** | Download progress, devices plugged in or out, the game you're playing. |
+| **Screen recording** | **Record** (hover view, or "record" in Spotlight): a red dot and the time while it records; click to stop. Saved as MP4 in `Videos\Desktop Hub` (video only for now). |
+| **Ask Momo** | A button with Momo's face: ask him anything, start with `note:` to jot something down, or type `memory` for his memory page. |
+
+The **notch panel** (the grid button on the open player) has tabs: Home, Clipboard,
+Shelf, Note, Timer, Weather and Control.
+
+## Desktop widgets
+
+More than 200, from clocks and calendars to system stats, notes, app chips and fun ones.
+
+| Feature | How it works |
+|---|---|
+| **Add** | Start → Add widgets, or right-click a widget → **＋ Add widgets**. |
+| **Edit** | Right-click a widget: move, resize, remove, and a glass background on or off (**BG**) per widget. |
+| **Widget sets** | **Work**, **Home**, **Gaming** in the edit bar: switching keeps your current widgets in their set and puts out the other set's. |
+| **Desktop stacks** | Your Desktop folder's files in piles by type (Images, Documents, Videos…); click a pile to open it. |
+| **Bluetooth devices** | Every connected device and its battery (AirPods: L, R, case). |
+
+## Momo, the desktop pet
+
+A pixel-art red panda who walks on the taskbar and your windows, naps, dances to your
+music, runs over when a message comes in, hides in folders, and can be picked up and
+thrown. Turn him on with the **Shijima** widget → **Let them out**. He hides during games.
+
+**His brain (optional, on your own PC):**
+
+| Feature | How it works |
+|---|---|
+| **Chat** | Click him and type; he answers in a bubble. The chat is kept between restarts. |
+| **Notes and reminders** | "Remind me to call Sam tomorrow at 6pm": he notes it and reminds you on time (bubble and island). |
+| **Watching (opt-in)** | Reads new messages, emails and the screen every few minutes for plans and dates, and notes them. Switch it off in his right-click menu. Never reads password fields. |
+| **Memory page** | Right-click → **What I remember…**: edit, finish or delete notes, clear the chat. |
+| **Nudges** | After 1 h 40 of work without a break, he asks you to stretch. |
+
+Nothing leaves your computer: the AI runs locally through Ollama (see the README).
+
+## Light on the PC
+
+About 2–3 % of one processor core when idle, 30 frames a second when only the music moves,
+and every reader (notifications, devices, weather, calendar) runs only while it's needed.
+
+## Testing switches
+
+`LUCENT_PROBE_ISLAND=1` (each island card once), `LUCENT_PROBE_BT=1` (a Bluetooth connect
+and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--desktop`
+(start straight in desktop mode).

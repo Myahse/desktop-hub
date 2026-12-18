@@ -12,6 +12,8 @@ shrinking into their icon.
 
 ## What's in it
 
+**Everything, and how each part works: [docs/FEATURES.md](docs/FEATURES.md).** In short:
+
 - **Taskbar**: your apps, a Start menu with folders and search, a music chip, and live chips
   (CPU, weather, world clocks, Spotify, WhatsApp, Telegram, Snapchat, Messenger, Instagram,
   Claude usage and more than 100 others). Twelve themes, including a clear **Glass** theme:
@@ -79,6 +81,24 @@ hides in folder windows, and lets you pick him up and throw him. He's his own li
 Once out, he comes back by himself whenever desktop mode starts. Right-click him for his
 menu (wave, jump, dance, hide and seek, nap, guitar, about him…). While you play a game he
 tucks himself away.
+
+**Give him a brain (optional).** Momo can chat, take notes and remind you. He thinks on
+your own PC with [Ollama](https://ollama.com), so nothing you say or see leaves your
+computer, and there's no account or cost:
+
+1. Install Ollama from [ollama.com/download](https://ollama.com/download).
+2. Download a model once (in PowerShell):
+
+   ```powershell
+   ollama pull qwen3:8b
+   ```
+
+   That's about 5 GB and works best with 16 GB of RAM. On a smaller PC use
+   `ollama pull qwen3:4b` (about 2.5 GB); Momo picks whichever is installed.
+3. Click Momo and say hi.
+
+Without Ollama he's still a pet: he walks, plays and reacts, and tells you how to give him
+a brain if you try to chat.
 
 More about how he's made and what he notices: [`momo-pet/README.md`](momo-pet/README.md).
 
