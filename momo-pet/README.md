@@ -46,6 +46,14 @@ llama3.2, qwen2.5... in that order). No model installed yet: he says so in the c
   remember something or to remind you ("remind me to call Sam tomorrow at 6") and he writes it down.
   Tell him a note is done and he crosses it off. Type `notes` to see them all, without the model.
   Your talk with him is kept in `%APPDATA%\MomoPet\chat.json` (last 40 lines).
+- **He talks out loud** (right-click > *Momo talks out loud*, off until you turn it on, `src/voice.rs`):
+  his chat answers and reminders are spoken with Windows' own offline voices (SAPI), a female voice in
+  the language of the answer when one is installed (here: Zira for English, Hortense for French),
+  pitched up a little; he nods his head (`bop`) while he speaks. Typing, Esc or closing the bubble stops him.
+- **Hold to talk**: hold the round mic button in his chat bubble, speak, let go: Windows' offline
+  dictation turns it into text, sent as if you typed it. The microphone is open only while you
+  hold the button. On this PC the only installed recogniser is French (an English one comes with
+  the English speech pack in Settings › Time & language › Speech); no recogniser: he says so.
 - **His memory page** (right-click > *What I remember...*, `src/memory.rs`): his notes with their
   time and kind; pick one to change its text or time (`YYYY-MM-DD HH:MM`, or just `18:30` for
   today), mark it done / not done, or delete it; write a new one with nothing picked; your recent
@@ -65,7 +73,8 @@ llama3.2, qwen2.5... in that order). No model installed yet: he says so in the c
   before. Each new note and reminder also goes to Desktop Hub's dynamic island (below).
 
 Test helpers: `momo-pet.exe --selftest` (debug build) prints what his eyes read and which model he
-would use; `MOMO_SECOND=1` + `MOMO_PORT=47399` run a second Momo next to the real one.
+would use; `--selftest --voice` lists the voices and says two lines, `--listen-file x.wav` runs
+dictation on a recording; `MOMO_SECOND=1` + `MOMO_PORT=47399` run a second Momo next to the real one.
 
 ## Run
 

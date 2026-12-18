@@ -43,11 +43,14 @@ pub struct Store {
     /// the Ollama model to use (None: the best one installed)
     #[serde(default)]
     pub model: Option<String>,
+    /// Momo says his answers and reminders out loud (off until you turn it on)
+    #[serde(default)]
+    pub talk: bool,
 }
 
 impl Default for Store {
     fn default() -> Self {
-        Store { notes: Vec::new(), next_id: 1, watch: true, model: None }
+        Store { notes: Vec::new(), next_id: 1, watch: true, model: None, talk: false }
     }
 }
 

@@ -18,6 +18,7 @@ mod ollama;
 mod pet;
 mod senses;
 mod setup;
+mod voice;
 mod ws;
 
 use std::cell::RefCell;
@@ -121,13 +122,14 @@ fn title_of(h: HWND) -> String {
     String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
 
-fn menu(hwnd: HWND, opens_folders: bool, watching: bool) -> u32 {
+fn menu(hwnd: HWND, opens_folders: bool, watching: bool, talking: bool) -> u32 {
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return 0 };
         let _ = AppendMenuW(m, MF_STRING, 20, w!("Talk to Momo..."));
         let _ = AppendMenuW(m, MF_STRING, 21, w!("What I remember..."));
         let _ = AppendMenuW(m, MF_STRING, 23, w!("Give Momo a brain..."));
         let _ = AppendMenuW(m, MF_STRING | if watching { MF_CHECKED } else { MF_UNCHECKED }, 22, w!("Momo reads my screen && messages"));
+        let _ = AppendMenuW(m, MF_STRING | if talking { MF_CHECKED } else { MF_UNCHECKED }, 24, w!("Momo talks out loud"));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(m, MF_STRING, 1, w!("Wave"));
         let _ = AppendMenuW(m, MF_STRING, 2, w!("Jump"));
@@ -201,6 +203,16 @@ fn about(s: &pet::Soul) {
     });
 }
 
+/// Says it out loud when "Momo talks out loud" is on, nodding along. False: he stays quiet.
+fn speak(momo: &mut pet::Pet, chat: &chat::Chat, text: &str) -> bool {
+    if !brain::store().talk {
+        return false;
+    }
+    voice::say(text);
+    momo.command(if chat.open { "speak_chat" } else { "speak" }, Some(voice::secs_for(text)));
+    true
+}
+
 /// the first two sentences of an answer, for the island (his "✓ Noted" lines kept apart)
 fn short(t: &str) -> String {
     let main: Vec<&str> = t.lines().filter(|l| !l.trim_start().starts_with('\u{2713}')).collect();
@@ -244,6 +256,35 @@ fn selftest() {
         println!("hinted {l:?} = {}", eyes::hinted(l));
     }
     println!("models: {:?}  pick: {:?}", ollama::models(), ollama::pick(None));
+    if std::env::args().any(|a| a == "--voice") {
+        println!("{}", voice::report());
+        let rx = voice::start();
+        for t in ["Hi! I'm Momo. I'll remind you to call Sam tomorrow at six.", "Coucou ! Je te rappelle d'appeler Maman demain soir."] {
+            voice::say(t);
+            std::thread::sleep(Duration::from_millis(400));
+            let t0 = Instant::now();
+            while voice::SPEAKING.load(std::sync::atomic::Ordering::Relaxed) && t0.elapsed() < Duration::from_secs(15) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            println!("spoke {:.1}s: {t}", t0.elapsed().as_secs_f32() + 0.4);
+        }
+        if let Some(f) = std::env::args().skip_while(|a| a != "--listen-file").nth(1) {
+            println!("from {f}: {:?}", voice::listen_file(&f));
+        }
+        if std::env::args().any(|a| a == "--listen") {
+            println!("listening 5 s...");
+            voice::listen(true);
+            std::thread::sleep(Duration::from_secs(5));
+            voice::listen(false);
+            match rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(voice::Heard::Text(t)) => println!("heard: {t:?}"),
+                Ok(voice::Heard::Nothing) => println!("heard nothing"),
+                Ok(voice::Heard::Problem(p)) => println!("problem: {p}"),
+                Err(_) => println!("no answer from the ears"),
+            }
+        }
+        return;
+    }
     if std::env::args().any(|a| a == "--brain") {
         // notes go to a throw-away notebook (MOMO_TEST_DIR), never the real one
         if let Some(d) = std::env::var_os("MOMO_TEST_DIR") {
@@ -317,6 +358,7 @@ fn main() {
     ws::start(events_tx);
     let (said_tx, said) = mpsc::channel();
     brain::start(said_tx);
+    let heard = voice::start();
 
     unsafe {
         let hinst: HINSTANCE = GetModuleHandleW(None).unwrap().into();
@@ -403,8 +445,10 @@ fn main() {
                 }
                 if let Some(text) = chat.key(&msg) {
                     if text.is_empty() && !chat.open {
+                        voice::hush();
                         momo.command("chat_end", None);
                     } else if !text.is_empty() {
+                        voice::hush();
                         chat.send(&text);
                         if chat.waiting {
                             momo.command("think", None);
@@ -458,6 +502,7 @@ fn main() {
                         } else if down_at.is_some() {
                             // a click: open (or close) the chat bubble
                             if chat.open && GetForegroundWindow() == chat.hwnd {
+                                voice::hush();
                                 chat.hide();
                                 momo.command("chat_end", None);
                             } else {
@@ -468,7 +513,24 @@ fn main() {
                         }
                         down_at = None;
                     }
-                    Input::Menu => match menu(hwnd, momo.soul.opens_folders, brain::watching()) {
+                    Input::Menu => match menu(hwnd, momo.soul.opens_folders, brain::watching(), brain::store().talk) {
+                        24 => {
+                            let on = {
+                                let mut st = brain::store();
+                                st.talk = !st.talk;
+                                st.save();
+                                st.talk
+                            };
+                            chat.show((momo.x, momo.y), height, false);
+                            if on {
+                                let t = "Okay! I'll say my answers and reminders out loud now.";
+                                chat.tell(t);
+                                speak(&mut momo, &chat, t);
+                            } else {
+                                voice::hush();
+                                chat.tell("Okay, I'll stay quiet and just write.");
+                            }
+                        }
                         20 => {
                             chat.show((momo.x, momo.y), height, true);
                             momo.command("chat", None);
@@ -577,14 +639,18 @@ fn main() {
                 match said {
                     brain::Said::Reply(t, false) => {
                         chat.reply(&t);
-                        momo.command(if chat.open { "answer" } else { "happy" }, None);
+                        if !speak(&mut momo, &chat, &t) {
+                            momo.command(if chat.open { "answer" } else { "happy" }, None);
+                        }
                         memory.refresh();
                     }
                     brain::Said::Reply(t, true) => {
                         chat.reply_quiet(&t);
                         quiet_until = Instant::now() + Duration::from_secs(3);
                         ws::island("Momo", &short(&t), "momo");
-                        momo.command(if chat.open { "answer" } else { "chat_end" }, None);
+                        if !speak(&mut momo, &chat, &short(&t)) {
+                            momo.command(if chat.open { "answer" } else { "chat_end" }, None);
+                        }
                         memory.refresh();
                     }
                     brain::Said::Island(title, body, icon) => {
@@ -620,9 +686,26 @@ fn main() {
                     chat.show((momo.x, momo.y), height, false);
                     chat.tell(&format!("\u{23F0} {line}"));
                     momo.command("remind", None);
+                    if brain::store().talk {
+                        voice::say(&line);
+                    }
                 }
             }
             chat.follow((momo.x, momo.y), height);
+            // what he heard while you held the mic button
+            while let Ok(h) = heard.try_recv() {
+                chat.ready();
+                match h {
+                    voice::Heard::Text(t) => {
+                        chat.send(&t);
+                        if chat.waiting {
+                            momo.command("think", None);
+                        }
+                    }
+                    voice::Heard::Nothing => chat.tell("I didn't catch that. Hold the mic while you talk, and let go when you're done."),
+                    voice::Heard::Problem(p) => chat.tell(&p),
+                }
+            }
             if memory::CLEAR_CHAT.swap(false, std::sync::atomic::Ordering::Relaxed) {
                 chat.clear_history();
             }

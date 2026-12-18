@@ -1237,6 +1237,17 @@ impl Pet {
                 self.plan(s);
             }
             "answer" if grounded => self.plan(vec![once("happy"), for_("read", 600.0)]),
+            // talking out loud (voice.rs): he nods along while he speaks
+            "speak" if grounded => {
+                let secs = x.unwrap_or(3.0).clamp(1.0, 12.0);
+                let mut s = wake;
+                s.extend([once("sit_down"), for_("bop", secs), once("stand_up")]);
+                self.plan(s);
+            }
+            "speak_chat" if grounded => {
+                let secs = x.unwrap_or(3.0).clamp(1.0, 12.0);
+                self.plan(vec![for_("bop", secs), for_("read", 600.0)]);
+            }
             "noted" if grounded && !self.asleep => self.plan(vec![once("think"), once("happy")]),
             "remind" if grounded => {
                 let mut s = wake;

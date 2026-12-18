@@ -2,7 +2,7 @@
 //! he answers (with the local model, brain.rs). Esc or a click on Momo closes it.
 //! Reminders also show up here (without taking the keyboard from what you are doing).
 
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -24,6 +24,25 @@ static FIELD_BRUSH: AtomicIsize = AtomicIsize::new(0);
 static INPUT_HWND: AtomicIsize = AtomicIsize::new(0);
 static TITLE_FONT: AtomicIsize = AtomicIsize::new(0);
 static HINT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// the "hold to talk" button, in client pixels: left, top, right, bottom
+static MIC: [AtomicI32; 4] = [AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0)];
+static MIC_FONT: AtomicIsize = AtomicIsize::new(0);
+/// the mic button is held down
+static MIC_HELD: AtomicBool = AtomicBool::new(false);
+const READY: &str = "Enter to send \u{00B7} hold the mic to talk";
+
+fn mic_rect() -> RECT {
+    RECT { left: MIC[0].load(Ordering::Relaxed), top: MIC[1].load(Ordering::Relaxed), right: MIC[2].load(Ordering::Relaxed), bottom: MIC[3].load(Ordering::Relaxed) }
+}
+
+fn set_hint_now(hwnd: HWND, h: &str) {
+    if let Ok(mut s) = HINT.lock() {
+        *s = h.to_string();
+    }
+    unsafe {
+        let _ = InvalidateRect(Some(hwnd), None, true);
+    }
+}
 
 fn rgb(c: (u8, u8, u8)) -> COLORREF {
     COLORREF(c.0 as u32 | (c.1 as u32) << 8 | (c.2 as u32) << 16)
@@ -72,10 +91,64 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             let mut h: Vec<u16> = hint.encode_utf16().collect();
             DrawTextW(dc, &mut h, &mut tr, DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
             SelectObject(dc, old);
+            // hold to talk: a round button, warm while listening
+            let m = mic_rect();
+            if m.right > m.left {
+                let on = MIC_HELD.load(Ordering::Relaxed) || crate::voice::LISTENING.load(Ordering::Relaxed);
+                let fill = if on { ACCENT } else { FIELD };
+                let b = CreateSolidBrush(rgb(fill));
+                let p = CreatePen(PS_SOLID, 1, rgb(fill));
+                let ob = SelectObject(dc, b.into());
+                let op = SelectObject(dc, p.into());
+                let _ = Ellipse(dc, m.left, m.top, m.right, m.bottom);
+                SelectObject(dc, ob);
+                SelectObject(dc, op);
+                let _ = DeleteObject(b.into());
+                let _ = DeleteObject(p.into());
+                let of = SelectObject(dc, HGDIOBJ(MIC_FONT.load(Ordering::Relaxed) as _));
+                SetTextColor(dc, rgb(if on { (255, 255, 255) } else { TEXT }));
+                let mut g: Vec<u16> = vec![0xE720]; // the microphone in Windows' icon font
+                let mut mr = m;
+                DrawTextW(dc, &mut g, &mut mr, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+                SelectObject(dc, of);
+            }
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_ACTIVATE as isize),
+        WM_LBUTTONDOWN if {
+            let (x, y) = ((lp.0 & 0xffff) as i16 as i32, ((lp.0 >> 16) & 0xffff) as i16 as i32);
+            let m = mic_rect();
+            x >= m.left && x < m.right && y >= m.top && y < m.bottom
+        } =>
+        {
+            // hold to talk: the microphone opens while the button is held
+            let _ = SetCapture(hwnd);
+            MIC_HELD.store(true, Ordering::Relaxed);
+            crate::voice::listen(true);
+            set_hint_now(hwnd, "listening\u{2026} let go when you're done");
+            LRESULT(0)
+        }
+        WM_LBUTTONUP | WM_CAPTURECHANGED if MIC_HELD.load(Ordering::Relaxed) => {
+            MIC_HELD.store(false, Ordering::Relaxed);
+            if msg == WM_LBUTTONUP {
+                let _ = ReleaseCapture();
+            }
+            crate::voice::listen(false);
+            set_hint_now(hwnd, "hmm, let me see\u{2026}");
+            LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            let _ = ScreenToClient(hwnd, &mut p);
+            let m = mic_rect();
+            if (wp.0 as isize) == hwnd.0 as isize && p.x >= m.left && p.x < m.right && p.y >= m.top && p.y < m.bottom {
+                let _ = SetCursor(LoadCursorW(None, IDC_HAND).ok());
+                return LRESULT(1);
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
         WM_LBUTTONDOWN => {
             // drag the bubble by its title strip: give the keyboard to the input
             let i = INPUT_HWND.load(Ordering::Relaxed);
@@ -159,7 +232,7 @@ impl Chat {
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
                 s(12),
                 size.1 - s(42),
-                size.0 - s(24),
+                size.0 - s(24) - s(36),
                 s(28),
                 Some(hwnd),
                 None,
@@ -176,6 +249,14 @@ impl Chat {
             }
             SendMessageW(input, 0x00C5 /* EM_LIMITTEXT */, Some(WPARAM(600)), None);
             INPUT_HWND.store(input.0 as isize, Ordering::Relaxed);
+            let (ml, mt) = (size.0 - s(12) - s(30), size.1 - s(43));
+            for (i, v) in [ml, mt, ml + s(30), mt + s(30)].into_iter().enumerate() {
+                MIC[i].store(v, Ordering::Relaxed);
+            }
+            MIC_FONT.store(
+                CreateFontW(-s(15), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH.0 as u32, w!("Segoe MDL2 Assets")).0 as isize,
+                Ordering::Relaxed,
+            );
             let mut chat = Chat { hwnd, log, input, open: false, history: load_history(), shown: String::new(), waiting: false, size, at: (i32::MIN, 0) };
             // the last few lines of your talk, so the bubble picks up where you left it
             let recent: Vec<(String, String)> = chat.history.iter().rev().take(6).rev().cloned().collect();
@@ -189,7 +270,7 @@ impl Chat {
     /// The line under the bubble: the setup's progress, or back to the usual hint ("").
     pub fn progress(&self, h: &str) {
         if h.is_empty() {
-            self.set_hint(if self.waiting { "thinking\u{2026}" } else { "Enter to send \u{00B7} Esc to close" });
+            self.set_hint(if self.waiting { "thinking\u{2026}" } else { READY });
         } else {
             self.set_hint(h);
         }
@@ -242,7 +323,7 @@ impl Chat {
         }
         self.open = true;
         crate::brain::CHAT_OPEN.store(true, Ordering::Relaxed);
-        self.set_hint(if self.waiting { "thinking\u{2026}" } else { "Enter to send \u{00B7} Esc to close" });
+        self.set_hint(if self.waiting { "thinking\u{2026}" } else { READY });
         self.follow(feet, height);
         unsafe {
             if focus {
@@ -352,7 +433,7 @@ impl Chat {
             self.history.drain(..self.history.len() - 40);
         }
         save_history(&self.history);
-        self.set_hint("Enter to send \u{00B7} Esc to close");
+        self.set_hint(READY);
     }
 
     /// a question from Desktop Hub's island: answered there, kept in the talk (bubble stays shut)
@@ -379,6 +460,11 @@ impl Chat {
         save_history(&self.history);
         self.shown.clear();
         self.refresh();
+    }
+
+    /// his ears are done: back to the usual hint
+    pub fn ready(&self) {
+        self.set_hint(if self.waiting { "thinking\u{2026}" } else { READY });
     }
 
     /// something he wants to tell you (a reminder, a note he took)
