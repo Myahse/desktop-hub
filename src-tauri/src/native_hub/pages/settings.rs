@@ -308,8 +308,55 @@ impl Settings {
             });
         }
 
+        // —— looks: the taskbar, widgets and wallpaper as one file ——
+        let lk = rect(a.left, setup.bottom + 18.0, a.right - a.left, 128.0);
+        ui.card(lk, 18.0, false);
+        ui.text("Looks", rect(lk.left + 18.0, lk.top + 14.0, 300.0, 20.0), 14.5, 700, th::TEXT);
+        ui.para_lines(
+            "Save your taskbar style, widgets and wallpaper as one file to keep or share, or put one on. Your old wallpaper is remembered.",
+            lk.left + 18.0,
+            lk.top + 38.0,
+            lk.right - lk.left - 380.0,
+            11.5,
+            500,
+            th::MUTED,
+            3,
+        );
+        if ui.button(rect(lk.right - 350.0, lk.top + 33.0, 160.0, 34.0), "Save my look", Btn::Primary) {
+            let app = ctx.app.clone();
+            std::thread::spawn(move || match crate::looks::save(&app) {
+                Ok(p) => {
+                    let _ = std::process::Command::new("explorer.exe").arg(format!("/select,{}", p.display())).spawn();
+                    backup_note(format!("Look saved: {}", p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()));
+                }
+                Err(e) => backup_note(format!("Couldn't save the look ({e})")),
+            });
+        }
+        if ui.button(rect(lk.right - 178.0, lk.top + 33.0, 160.0, 34.0), "Put on a look…", Btn::Ghost) {
+            let app = ctx.app.clone();
+            std::thread::spawn(move || {
+                let Some(path) = crate::backup::pick_file_of("Desktop Hub look", "*.dhlook", "Put on a Desktop Hub look") else { return };
+                match crate::looks::load(&app, &path) {
+                    Ok(()) => backup_note("Look put on.".into()),
+                    Err(e) => backup_note(format!("Couldn't put it on ({e})")),
+                }
+            });
+        }
+        // ready-made: the taskbar and island only
+        let mut x = lk.left + 18.0;
+        ui.text("Ready-made:", rect(x, lk.top + 92.0, 90.0, 18.0), 12.0, 600, th::MUTED);
+        x += 90.0;
+        for (i, (name, _, _, _)) in crate::looks::PRESETS.iter().enumerate() {
+            let w = ui.width(name, 12.5, 600) + 30.0;
+            if ui.button(rect(x, lk.top + 86.0, w, 30.0), name, Btn::Ghost) {
+                crate::looks::apply_preset(ctx.app, i);
+                RELOAD.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            x += w + 8.0;
+        }
+
         // —— anime & manga ——
-        let ani = rect(a.left, setup.bottom + 18.0, a.right - a.left, 92.0);
+        let ani = rect(a.left, lk.bottom + 18.0, a.right - a.left, 92.0);
         ui.card(ani, 18.0, false);
         ui.text("Anime & manga", rect(ani.left + 18.0, ani.top + 14.0, 300.0, 20.0), 14.5, 700, th::TEXT);
         ui.para_lines(

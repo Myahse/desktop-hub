@@ -107,3 +107,11 @@ and every reader (notifications, devices, weather, calendar) runs only while it'
 `LUCENT_PROBE_ISLAND=1` (each island card once), `LUCENT_PROBE_BT=1` (a Bluetooth connect
 and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--desktop`
 (start straight in desktop mode).
+
+## New in 0.3.0
+
+- **Music that really moves with the song**: the island's bars, the taskbar's wave and glow, the music popover and the desktop music widgets listen to what's playing (locally, only while music plays) and split it from bass to treble. Loud songs and instruments stand tall, quiet ones stay low, and the glow pulses on the kick drum. Earbuds lag a little: Hub → Settings → Screens → Music bars Earlier / Later lines it up.
+- **Shortcuts** (Hub → Settings → Shortcuts): every shortcut in one place; click one to change it or switch it off. It tells you when another app already uses it.
+- **Notification center** (Ctrl+Alt+N, Spotlight "notifications", or a hot corner): everything waiting, grouped by app; click one to open its app, clear an app's or clear all.
+- **Looks** (Hub → Settings → Looks): save your taskbar style, widgets and wallpaper as one `.dhlook` file to keep or share, put one on, or pick a ready-made look (Midnight, Frost, Sakura, Ocean, Desert).
+- **More than one screen**: the taskbar and island on the main screen, a chosen one, or following your mouse.

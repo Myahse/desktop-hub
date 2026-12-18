@@ -226,6 +226,9 @@ pub(super) fn start_feeds(app: &AppHandle) -> tauri::EventId {
             }
         }
     });
+    if std::env::var("LUCENT_PROBE_LOOK").is_ok_and(|v| v == "1") {
+        crate::looks::probe(app);
+    }
     // LUCENT_PROBE_ISLAND=1: shows each kind of card once, for testing and screenshots
     // LUCENT_PROBE_BT=1: a real "earbuds connected" event for the first connected audio
     // device (through the real battery lookup), and a 95% low-battery limit

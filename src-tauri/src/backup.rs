@@ -152,16 +152,23 @@ pub fn import(app: &AppHandle, path: &Path) -> Result<(), String> {
 /// Windows' own "Open" box for `.dhub` files.
 #[cfg(windows)]
 pub fn pick_file() -> Option<PathBuf> {
-    use windows::core::{w, HSTRING};
+    pick_file_of("Desktop Hub backup", "*.dhub", "Restore a Desktop Hub backup")
+}
+
+/// Windows' own "Open" box for one kind of file.
+#[cfg(windows)]
+pub fn pick_file_of(kind: &str, pattern: &str, title: &str) -> Option<PathBuf> {
+    use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        let types = [COMDLG_FILTERSPEC { pszName: w!("Desktop Hub backup"), pszSpec: w!("*.dhub") }];
+        let (k, p) = (HSTRING::from(kind), HSTRING::from(pattern));
+        let types = [COMDLG_FILTERSPEC { pszName: PCWSTR(k.as_ptr()), pszSpec: PCWSTR(p.as_ptr()) }];
         let _ = dlg.SetFileTypes(&types);
-        let _ = dlg.SetTitle(&HSTRING::from("Restore a Desktop Hub backup"));
+        let _ = dlg.SetTitle(&HSTRING::from(title));
         dlg.Show(None).ok()?;
         let item = dlg.GetResult().ok()?;
         let p = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
@@ -172,6 +179,6 @@ pub fn pick_file() -> Option<PathBuf> {
 }
 
 #[cfg(not(windows))]
-pub fn pick_file() -> Option<PathBuf> {
+pub fn pick_file_of(_: &str, _: &str, _: &str) -> Option<PathBuf> {
     None
 }
