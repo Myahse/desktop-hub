@@ -204,6 +204,12 @@ fn read() -> Vec<BtDevice> {
             }
         }
     }
+    // Xbox controllers (their battery comes through XInput, not Bluetooth)
+    for (name, battery, _wired) in crate::gamer::controllers() {
+        if !out.iter().any(|d| d.name.to_lowercase().contains("xbox")) {
+            out.push(BtDevice { name, battery, kind: "input", pods: None });
+        }
+    }
     // earbuds and headsets first
     out.sort_by_key(|d| match d.kind {
         "audio" => 0,

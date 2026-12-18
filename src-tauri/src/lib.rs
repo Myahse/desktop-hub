@@ -46,6 +46,8 @@ mod autostart;
 mod backup;
 mod otaku;
 mod design;
+mod gamer;
+mod wallpaper;
 mod bluetooth;
 mod calls;
 mod island_extras;
@@ -186,6 +188,9 @@ pub fn run() {
             boot_log::step("setup:tray");
             updater::start(app.handle().clone());
             otaku::start_alerts(app.handle().clone());
+            gamer::start_alerts(app.handle().clone());
+            gamer::start_overlay(app.handle().clone());
+            wallpaper::start(app.handle().clone());
             // the first start: the welcome tour (once)
             {
                 let h = app.handle().clone();

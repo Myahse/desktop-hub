@@ -24,6 +24,10 @@ pub struct Settings {
     loaded: bool,
     note: Option<String>,
     anilist: String,
+    steam_id: String,
+    steam_key: String,
+    boost: bool,
+    overlay: bool,
 }
 
 /// (key in the taskbar's settings, label, hint, default)
@@ -42,7 +46,7 @@ const LOOK: [(&str, &str, &str, bool); 3] = [
 
 impl Settings {
     pub fn new() -> Self {
-        Self { prefs: serde_json::Map::new(), startup: false, momo: false, loaded: false, note: None, anilist: String::new() }
+        Self { prefs: serde_json::Map::new(), startup: false, momo: false, loaded: false, note: None, anilist: String::new(), steam_id: String::new(), steam_key: String::new(), boost: true, overlay: true }
     }
 
     fn load(&mut self, app: &tauri::AppHandle) {
@@ -51,6 +55,10 @@ impl Settings {
         self.momo = get("shimeji_enabled").as_deref() == Some("1");
         self.startup = crate::autostart::is_on();
         self.anilist = get("anilist_user").unwrap_or_default();
+        self.steam_id = get("steam_id").unwrap_or_default();
+        self.steam_key = get("steam_key").unwrap_or_default();
+        self.boost = get("game_boost").as_deref() != Some("0");
+        self.overlay = get("game_overlay").as_deref() != Some("0");
         self.loaded = true;
     }
 
@@ -87,6 +95,9 @@ impl Settings {
         }
         let a = ctx.area;
         let y = header(ui, a, "Settings", &format!("Desktop Hub {}", crate::updater::current()));
+        // the cards scroll under the header
+        let view = rect(a.left - 4.0, y - 4.0, a.right - a.left + 8.0, a.bottom - y + 4.0);
+        ui.begin_scroll("settings-page", view);
         let half = (a.right - a.left - 18.0) / 2.0;
         const ROW: f32 = 50.0;
 
@@ -249,8 +260,85 @@ impl Settings {
             self.note = Some(if self.anilist.trim().is_empty() { "AniList name removed".into() } else { format!("Saved: {}", self.anilist.trim()) });
         }
 
-        let foot = ani.bottom + 16.0;
+        // —— gaming ——
+        let gm = rect(a.left, ani.bottom + 18.0, a.right - a.left, 150.0);
+        ui.card(gm, 18.0, false);
+        let (gx, gw) = (gm.left + 18.0, (gm.right - gm.left - 54.0) / 2.0);
+        ui.text("Gaming", rect(gx, gm.top + 14.0, 300.0, 20.0), 14.5, 700, th::TEXT);
+        let set = |app: &tauri::AppHandle, k: &str, v: &str| {
+            if let Some(db) = app.try_state::<crate::db::DbState>() {
+                let _ = crate::db::set_setting(&db.lock(), k, v);
+            }
+        };
+        if Self::row(ui, gx, gm.top + 42.0, gw, "Game boost", "Best-performance power plan and Focus while you play", self.boost, "set-boost") {
+            self.boost = !self.boost;
+            set(ctx.app, "game_boost", if self.boost { "1" } else { "0" });
+        }
+        if Self::row(ui, gx, gm.top + 92.0, gw, "In-game overlay", "Usage, temperature, time · Ctrl+Shift+O hides it", self.overlay, "set-overlay") {
+            self.overlay = !self.overlay;
+            set(ctx.app, "game_overlay", if self.overlay { "1" } else { "0" });
+        }
+        let fx = gx + gw + 18.0;
+        ui.text("Steam friends (optional)", rect(fx, gm.top + 42.0, gw, 18.0), 12.0, 600, th::SOFT);
+        let (_, e1) = ui.field("set-steamid", rect(fx, gm.top + 64.0, gw * 0.5 - 4.0, 32.0), &mut self.steam_id, "Steam ID (17 digits)");
+        let (_, e2) = ui.field("set-steamkey", rect(fx + gw * 0.5 + 4.0, gm.top + 64.0, gw * 0.5 - 4.0, 32.0), &mut self.steam_key, "Web API key");
+        if ui.button(rect(fx, gm.top + 104.0, 90.0, 32.0), "Save", Btn::Ghost) || e1 || e2 {
+            set(ctx.app, "steam_id", self.steam_id.trim());
+            set(ctx.app, "steam_key", self.steam_key.trim());
+            self.note = Some("Steam saved (kept on this PC only)".into());
+        }
+        if ui.button(rect(fx + 98.0, gm.top + 104.0, 150.0, 32.0), "Get a key", Btn::Ghost) {
+            use tauri_plugin_opener::OpenerExt;
+            let _ = ctx.app.opener().open_url("https://steamcommunity.com/dev/apikey", None::<&str>);
+        }
+
+        // —— wallpaper ——
+        let wp = rect(a.left, gm.bottom + 18.0, a.right - a.left, 128.0);
+        ui.card(wp, 18.0, false);
+        ui.text("Wallpaper", rect(wp.left + 18.0, wp.top + 14.0, 300.0, 20.0), 14.5, 700, th::TEXT);
+        let folder = crate::wallpaper::folder(ctx.app);
+        let every = crate::wallpaper::every(ctx.app);
+        let state = match &folder {
+            Some(f) if every > 0 => format!("Rotating {} · {}", f.rsplit('\\').next().unwrap_or(f), match every { 15 => "every 15 min", 60 => "every hour", _ => "every day" }),
+            Some(f) => format!("Folder: {}", f.rsplit('\\').next().unwrap_or(f)),
+            None => "Change it only when you want; your old one is kept.".into(),
+        };
+        ui.text(&state, rect(wp.left + 18.0, wp.top + 38.0, wp.right - wp.left - 36.0, 18.0), 11.5, 500, th::MUTED);
+        let by = wp.top + 70.0;
+        if ui.button(rect(wp.left + 18.0, by, 160.0, 34.0), "Choose a picture…", Btn::Ghost) {
+            let app = ctx.app.clone();
+            std::thread::spawn(move || {
+                if let Some(p) = crate::wallpaper::pick(false) {
+                    backup_note(if crate::wallpaper::set(&app, &p) { "Wallpaper changed".into() } else { "Couldn't set that picture".into() });
+                }
+            });
+        }
+        if ui.button(rect(wp.left + 186.0, by, 160.0, 34.0), "Rotate a folder…", Btn::Ghost) {
+            let app = ctx.app.clone();
+            std::thread::spawn(move || {
+                if let Some(d) = crate::wallpaper::pick(true) {
+                    let mins = match crate::wallpaper::every(&app) { 0 => 60, m => m };
+                    backup_note(if crate::wallpaper::set_folder(&app, &d, mins) { "Rotating that folder".into() } else { "No pictures in that folder".into() });
+                }
+            });
+        }
+        let mut x = wp.left + 362.0;
+        for (label, mins) in [("15 min", 15u32), ("1 hour", 60), ("1 day", 1440)] {
+            let kind = if every == mins && folder.is_some() { Btn::Primary } else { Btn::Ghost };
+            if ui.button(rect(x, by, 84.0, 34.0), label, kind) {
+                if let Some(f) = folder.clone() {
+                    crate::wallpaper::set_folder(ctx.app, std::path::Path::new(&f), mins);
+                }
+            }
+            x += 92.0;
+        }
+        if ui.button(rect(wp.right - 178.0, by, 160.0, 34.0), "Back to my old one", Btn::Ghost) {
+            self.note = Some(if crate::wallpaper::restore(ctx.app) { "Your old wallpaper is back".into() } else { "Nothing to put back".into() });
+        }
+
+        let foot = wp.bottom + 16.0;
         let line = self.note.clone().unwrap_or_else(|| "The taskbar's theme, island colours and chips are in Start → Taskbar settings.".into());
         ui.text(&line, rect(a.left, foot, a.right - a.left, 20.0), 12.0, 500, if self.note.is_some() { th::ACCENT } else { th::MUTED });
+        ui.end_scroll("settings-page", foot + 40.0 - view.top);
     }
 }

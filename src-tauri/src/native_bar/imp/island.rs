@@ -2733,9 +2733,11 @@ impl Bar {
         // Game mode follows the game: in when one starts, out when it ends.
         if game.is_some() {
             crate::game_mode::enter(&self.app);
+            crate::gamer::boost(&self.app);
             crate::momo_link::send("game_start"); // Momo tucks himself away while you play
         } else {
             crate::momo_link::send("game_over");
+            crate::gamer::unboost();
             let missed = crate::game_mode::leave(&self.app);
             if !missed.is_empty() {
                 let mut who: Vec<String> = Vec::new();
@@ -2748,6 +2750,11 @@ impl Bar {
                 let body = format!("{n} notification{} · {}", if n == 1 { "" } else { "s" }, who.iter().take(3).cloned().collect::<Vec<_>>().join(", "));
                 self.toast_now(None, "bell", "While you played".into(), body, (120, 170, 255), 8);
             }
+        }
+        // this week's play time
+        crate::gamer::session_end(&self.app);
+        if let Some(g) = &game {
+            crate::gamer::session_start(&g.name);
         }
         if let (Some(old), Some(since)) = (self.game.take(), self.game_since.take()) {
             let mins = since.elapsed().as_secs() / 60;

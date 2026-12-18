@@ -12,7 +12,7 @@ use tauri::{AppHandle, Manager};
 
 const TABLES: [&str; 5] = ["notes", "events", "feeds", "topics", "youtube_channels"];
 /// Settings that belong to this screen, not to you.
-const SKIP: [&str; 6] = ["pin_x", "pin_y", "pin_w", "pin_h", "pin_layer", "pin_source"];
+const SKIP: [&str; 7] = ["pin_x", "pin_y", "pin_w", "pin_h", "pin_layer", "pin_source", "steam_key"];
 const MOMO_FILES: [&str; 3] = ["notes.json", "chat.json", "soul.json"];
 
 fn momo_dir() -> Option<PathBuf> {

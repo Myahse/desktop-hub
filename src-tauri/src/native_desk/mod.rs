@@ -242,7 +242,7 @@ mod imp {
         previews: HashMap<String, Box<dyn Widget>>,
     }
 
-    const CATS: [(&str, &str, &str); 12] = [
+    const CATS: [(&str, &str, &str); 13] = [
         ("time", "Time", "🕒"),
         ("system", "System", "🖥️"),
         ("productivity", "Productivity", "✅"),
@@ -252,6 +252,7 @@ mod imp {
         ("apps", "Apps", "🧩"),
         ("ai", "AI", "🤖"),
         ("social", "Messaging", "💬"),
+        ("games", "Gaming", "🎮"),
         ("anime", "Anime", "🌸"),
         ("design", "Design", "🎨"),
         ("dev", "Game dev", "🎮"),

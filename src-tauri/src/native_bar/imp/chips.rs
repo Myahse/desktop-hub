@@ -47,7 +47,9 @@ pub struct SearchItem {
     pub confirm: Option<&'static str>,
 }
 
-const COMMANDS: [(&[&str], &str, &str, &str, Option<&str>); 9] = [
+const COMMANDS: [(&[&str], &str, &str, &str, Option<&str>); 11] = [
+    (&["wallpaper", "next wallpaper", "fond d'écran"], "Next wallpaper", "wallpaper", "desktop", None),
+    (&["clip", "save clip", "replay"], "Save a clip of the last moments", "clip", "camera", None),
     (&["ruler", "measure", "règle"], "Screen ruler", "ruler", "edit", None),
     (&["settings", "preferences", "paramètres", "réglages"], "Desktop Hub settings", "settings", "settings", None),
     (&["update", "check for updates", "mise à jour"], "Check for updates", "update", "refresh", None),
@@ -835,6 +837,12 @@ impl Bar {
         if let Some(value) = crate::native_bar::calc::calculate(&q) {
             out.push(SearchItem { title: format!("= {value}"), hint: "Copy", icon: None, svg: Some("sparkle"), action: SearchAction::Copy(value), confirm: None });
         }
+        // installed games (Steam, Epic, GOG): launch them from here
+        if lower.chars().count() >= 2 {
+            for g in crate::gamer::library().into_iter().filter(|g| g.name.to_lowercase().contains(&lower)).take(3) {
+                out.push(SearchItem { title: g.name.clone(), hint: g.store, icon: None, svg: Some("chip"), action: SearchAction::Url(g.launch.clone()), confirm: None });
+            }
+        }
         for hit in &self.search_hits {
             out.push(SearchItem { title: hit.name.clone(), hint: "App", icon: hit.icon.clone(), svg: None, action: SearchAction::OpenPath(hit.path.clone()), confirm: None });
         }
@@ -960,6 +968,15 @@ impl Bar {
             SearchAction::Power("record") => crate::screen_rec::toggle(),
             SearchAction::Power("update") => crate::updater::check_now(),
             SearchAction::Power("ruler") => crate::design::ruler(),
+            SearchAction::Power("clip") => crate::gamer::clip(),
+            SearchAction::Power("wallpaper") => {
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    if !crate::wallpaper::next(&app) {
+                        crate::native_hub::open_page(&app, "settings");
+                    }
+                });
+            }
             SearchAction::Power("settings") => crate::native_hub::open_page(&app, "settings"),
             SearchAction::Power(action) => {
                 std::thread::spawn(move || {
