@@ -385,6 +385,12 @@ impl<'a> Cx<'a> {
     /// Settings shown while editing: a dark strip at the bottom with labelled fields.
     /// Each (id, label, value, placeholder); ids must be ≥ SETTINGS_IDS.
     pub fn settings(&mut self, fields: &[(u32, &str, String, &str)]) {
+        self.settings_with(fields, &[]);
+    }
+
+    /// `settings`, with a folder button after the fields in `browse`: it opens File
+    /// Explorer to pick a picture (its click comes as `Ev::Click(id + BROWSE)`).
+    pub fn settings_with(&mut self, fields: &[(u32, &str, String, &str)], browse: &[u32]) {
         if !self.edit || fields.is_empty() || self.preview {
             return;
         }
@@ -396,7 +402,17 @@ impl<'a> Cx<'a> {
             let y = top + 4.0 + i as f32 * (row + 4.0);
             let lw = (self.w * 0.32).min(90.0);
             self.text(label, r(2.0, y, lw, row), 11.0, 600, Al::Left, DIM);
-            self.field(*id, r(lw + 6.0, y, self.w - lw - 8.0, row), value, ph);
+            let fw = self.w - lw - 8.0;
+            if browse.contains(id) {
+                self.field(*id, r(lw + 6.0, y, fw - row - 4.0, row), value, ph);
+                let b = r(self.w - 2.0 - row, y, row, row);
+                let hot = self.hover == Some(id + BROWSE);
+                self.hit(id + BROWSE, b);
+                self.fill(b, 7.0, if hot { (10, 132, 255, 0.9) } else { (255, 255, 255, 0.16) });
+                self.icon("folder", b.left + row * 0.2, b.top + row * 0.2, row * 0.6, WHITE);
+            } else {
+                self.field(*id, r(lw + 6.0, y, fw, row), value, ph);
+            }
         }
     }
 
@@ -442,6 +458,67 @@ impl<'a> Cx<'a> {
 
 /// Hit ids from here up are settings fields: they stay live while editing.
 pub const SETTINGS_IDS: u32 = 10_000;
+/// A settings field's folder button: its id is the field's plus this.
+pub const BROWSE: u32 = 500;
+
+/// Pictures chosen in File Explorer, waiting for the desktop to save them:
+/// (widget, setting, value).
+static PICKS: std::sync::Mutex<Vec<(String, String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// What was picked since the last frame (the desktop saves it into the widgets).
+pub(crate) fn take_picks() -> Vec<(String, String, String)> {
+    PICKS.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default()
+}
+
+/// Opens File Explorer to choose a picture (or several, `many`) for widget `tile`; the
+/// choice is saved to its setting `key` (several joined with "; "). Runs on its own
+/// thread, so the desktop keeps drawing.
+pub fn pick_pictures(tile: String, key: &'static str, many: bool) {
+    std::thread::spawn(move || {
+        #[cfg(windows)]
+        unsafe {
+            use windows::core::{w, HSTRING};
+            use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+            use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+            use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, SIGDN_FILESYSPATH};
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let Ok(dlg) = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) else { return };
+            let types = [COMDLG_FILTERSPEC { pszName: w!("Pictures"), pszSpec: w!("*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp") }];
+            let _ = dlg.SetFileTypes(&types);
+            let _ = dlg.SetTitle(&HSTRING::from(if many { "Choose pictures" } else { "Choose a picture" }));
+            let mut flags = dlg.GetOptions().unwrap_or_default() | FOS_FILEMUSTEXIST;
+            if many {
+                flags |= FOS_ALLOWMULTISELECT;
+            }
+            let _ = dlg.SetOptions(flags);
+            if dlg.Show(None).is_err() {
+                return; // closed without choosing
+            }
+            let mut paths = Vec::new();
+            if let Ok(items) = dlg.GetResults() {
+                for i in 0..items.GetCount().unwrap_or(0) {
+                    if let Ok(item) = items.GetItemAt(i) {
+                        if let Ok(p) = item.GetDisplayName(SIGDN_FILESYSPATH) {
+                            if let Ok(s) = p.to_string() {
+                                paths.push(s);
+                            }
+                            CoTaskMemFree(Some(p.0 as *const _));
+                        }
+                    }
+                }
+            }
+            if paths.is_empty() {
+                return;
+            }
+            if let Ok(mut q) = PICKS.lock() {
+                q.push((tile, key.to_string(), paths.join("; ")));
+            }
+            crate::native_desk::wake();
+        }
+        #[cfg(not(windows))]
+        let _ = (tile, key, many);
+    });
+}
 
 /// What happened to a widget.
 pub enum Ev {
@@ -459,6 +536,8 @@ pub enum Ev {
 /// What a widget may do when it handles an event.
 pub struct Act<'a> {
     pub app: &'a tauri::AppHandle,
+    /// The widget's id on the desktop.
+    pub tile: &'a str,
     /// The widget's settings: change them and they are saved with the layout.
     pub opts: &'a mut Value,
     pub(crate) opts_changed: bool,

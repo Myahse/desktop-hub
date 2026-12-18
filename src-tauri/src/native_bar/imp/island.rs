@@ -227,6 +227,13 @@ pub(super) fn start_feeds(app: &AppHandle) -> tauri::EventId {
             }
         }
     });
+    // LUCENT_PROBE_EDIT=1: widget editing on, shortly after start (to test widget settings)
+    if std::env::var("LUCENT_PROBE_EDIT").is_ok_and(|v| v == "1") {
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(10));
+            crate::native_desk::edit(true);
+        });
+    }
     if std::env::var("LUCENT_PROBE_LOOK").is_ok_and(|v| v == "1") {
         crate::looks::probe(app);
     }

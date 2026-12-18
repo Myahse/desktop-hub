@@ -210,8 +210,110 @@ fn day() -> u32 {
     (d.year() as u32) * 400 + d.ordinal()
 }
 
+// —— Wallpaper ——
+
+const WP_CHOOSE: u32 = 300;
+const WP_FOLDER: u32 = 301;
+const WP_NEXT: u32 = 302;
+const WP_BACK: u32 = 303;
+
+/// Change the wallpaper from the desktop: a picture, a folder that turns every hour, the
+/// next one, or back to the one you had.
+#[derive(Default)]
+struct Wallpaper;
+
+impl Widget for Wallpaper {
+    fn paint(&mut self, cx: &mut Cx) {
+        let (w, h) = (cx.w, cx.h);
+        // the wallpaper itself, dimmed, behind the buttons
+        if let Some(path) = crate::desktop_icons::wallpaper_path() {
+            if let Some(bmp) = cx.image(&path) {
+                cx.draw_image(&bmp, r(0.0, 0.0, w, h), 12.0);
+                cx.fill(r(0.0, 0.0, w, h), 12.0, (0, 0, 0, 0.45));
+            }
+        }
+        let folder = if cx.preview { None } else { crate::wallpaper::folder(cx.app).filter(|f| !f.is_empty()) };
+        let status = match &folder {
+            Some(f) => {
+                let name = std::path::Path::new(f).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                format!("Changes every hour from “{name}”")
+            }
+            None => "Your old one is always kept".into(),
+        };
+        let tall = h >= 150.0;
+        cx.text("Wallpaper", r(10.0, 8.0, w - 20.0, 20.0), 14.0, 700, Al::Left, WHITE);
+        if tall {
+            cx.text(&status, r(10.0, 28.0, w - 20.0, 16.0), 11.0, 500, Al::Left, alpha(WHITE, 0.75));
+        }
+        let mut buttons = vec![(WP_CHOOSE, "Choose…"), (WP_FOLDER, "Folder…")];
+        if folder.is_some() {
+            buttons.push((WP_NEXT, "Next"));
+        }
+        buttons.push((WP_BACK, "My old one"));
+        // two to a row at the bottom; a short widget puts them all in one row
+        let per = if tall { 2 } else { buttons.len() };
+        let rows = buttons.len().div_ceil(per) as f32;
+        let bh = 28.0;
+        let top = h - 10.0 - rows * (bh + 6.0) + 6.0;
+        let bw = (w - 20.0 - 6.0 * (per as f32 - 1.0)) / per as f32;
+        for (i, (id, label)) in buttons.into_iter().enumerate() {
+            let b = r(10.0 + (i % per) as f32 * (bw + 6.0), top + (i / per) as f32 * (bh + 6.0), bw, bh);
+            let hot = cx.hit(id, b);
+            cx.fill(b, 9.0, if id == WP_CHOOSE { (10, 132, 255, if hot { 1.0 } else { 0.85 }) } else { (255, 255, 255, if hot { 0.28 } else { 0.16 }) });
+            cx.text(label, b, 12.0, 600, Al::Center, WHITE);
+        }
+    }
+
+    fn event(&mut self, ev: Ev, act: &mut Act) {
+        let app = act.app.clone();
+        match ev {
+            // File Explorer opens on its own thread: the desktop keeps drawing
+            Ev::Click(WP_CHOOSE) => {
+                std::thread::spawn(move || {
+                    if let Some(p) = crate::wallpaper::pick(false) {
+                        crate::wallpaper::set(&app, &p);
+                    }
+                });
+            }
+            Ev::Click(WP_FOLDER) => {
+                std::thread::spawn(move || {
+                    if let Some(d) = crate::wallpaper::pick(true) {
+                        crate::wallpaper::set_folder(&app, &d, 60);
+                    }
+                });
+            }
+            Ev::Click(WP_NEXT) => {
+                std::thread::spawn(move || {
+                    crate::wallpaper::next(&app);
+                });
+            }
+            Ev::Click(WP_BACK) => {
+                std::thread::spawn(move || {
+                    crate::wallpaper::restore(&app);
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn interval_ms(&self) -> u32 {
+        5000
+    }
+}
+
 pub fn defs() -> Vec<Def> {
     vec![
+        Def {
+            id: "design.wallpaper",
+            label: "Wallpaper",
+            blurb: "Change your wallpaper: a picture, a folder that turns every hour, or back to your old one",
+            icon: "🖼️",
+            category: "design",
+            sizes: &["medium", "large"],
+            styles: &[],
+            glass: true,
+            make: |_: Value| Box::<Wallpaper>::default(),
+        },
         Def {
             id: "design.palette",
             label: "Palette",

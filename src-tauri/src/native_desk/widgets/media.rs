@@ -2081,14 +2081,15 @@ impl Widget for Photo {
                 }
             },
         }
-        let mut fields = vec![(PH_SRC, "Picture", raw, "https://… or C:\\Pictures\\me.jpg")];
+        let mut fields = vec![(PH_SRC, "Picture", raw, "Click the folder, or paste a link")];
         if look == "polaroid" {
             fields.push((PH_CAPTION, "Caption", caption, "A few words"));
         }
-        cx.settings(&fields);
+        cx.settings_with(&fields, &[PH_SRC]);
     }
     fn event(&mut self, ev: Ev, act: &mut Act) {
         match ev {
+            Ev::Click(id) if id == PH_SRC + BROWSE => pick_pictures(act.tile.to_string(), "src", false),
             Ev::Char(PH_SRC, _) | Ev::Key(PH_SRC, _) => {
                 let cur = photo_raw(act.opts);
                 type_into(act, "src", &cur, &ev);
@@ -2150,12 +2151,12 @@ impl Widget for Slides {
         let count = if cx.preview { 4 } else { list.len() };
         self.count = count;
         let secs_text = cx.opts.get("seconds").map(|v| v.as_f64().map(|f| format!("{}", f as i64)).or_else(|| v.as_str().map(str::to_string)).unwrap_or_default()).unwrap_or_else(|| "8".into());
-        let fields = [(SL_SRCS, "Pictures", raw.clone(), "https://…; C:\\Pictures\\a.jpg"), (SL_SECS, "Seconds", secs_text, "8")];
+        let fields = [(SL_SRCS, "Pictures", raw.clone(), "Click the folder, or paste links"), (SL_SECS, "Seconds", secs_text, "8")];
         if count == 0 {
             self.fast = 1000;
             let hint = if cx.edit { "Add pictures below" } else { "Edit widgets to add pictures" };
             idle(cx, "Slideshow", hint, Some("🎞️"));
-            cx.settings(&fields);
+            cx.settings_with(&fields, &[SL_SRCS]);
             return;
         }
         let period = if cx.preview { 4.0 } else { secs };
@@ -2223,7 +2224,7 @@ impl Widget for Slides {
             }
             cx.hit(SL_STAGE, r(b.left, b.top, b.right - b.left, b.bottom - b.top));
         }
-        cx.settings(&fields);
+        cx.settings_with(&fields, &[SL_SRCS]);
     }
     fn event(&mut self, ev: Ev, act: &mut Act) {
         match ev {
@@ -2235,6 +2236,7 @@ impl Widget for Slides {
                 let to = self.idx + 1;
                 self.go(to);
             }
+            Ev::Click(id) if id == SL_SRCS + BROWSE => pick_pictures(act.tile.to_string(), "srcs", true),
             Ev::Char(SL_SRCS, _) | Ev::Key(SL_SRCS, _) => {
                 let cur = opt_str(act.opts, "srcs");
                 type_into(act, "srcs", &cur, &ev);

@@ -721,6 +721,21 @@ mod imp {
                 self.data = d;
             }
             self.ensure_wall();
+            // pictures chosen in File Explorer (a widget's folder button)
+            let picks = super::kit::take_picks();
+            if !picks.is_empty() {
+                for (tile, key, value) in picks {
+                    if let Some(i) = self.view_index(&tile) {
+                        if !self.views[i].opts.is_object() {
+                            self.views[i].opts = serde_json::json!({});
+                        }
+                        if let Some(m) = self.views[i].opts.as_object_mut() {
+                            m.insert(key, Value::String(value));
+                        }
+                    }
+                }
+                self.save_layout();
+            }
             // pictures downloaded since the last frame
             let waiting: Vec<String> = self.images.iter().filter(|(k, v)| v.is_none() && k.starts_with("http")).map(|(k, _)| k.clone()).collect();
             for url in waiting {
@@ -1522,7 +1537,7 @@ mod imp {
             let Some(i) = self.view_index(id) else { return };
             let Some(widget) = self.widgets.get_mut(id) else { return };
             let mut opts = self.views[i].opts.clone();
-            let mut act = Act { app: &self.app, opts: &mut opts, opts_changed: false, focus: None, save: None };
+            let mut act = Act { app: &self.app, tile: id, opts: &mut opts, opts_changed: false, focus: None, save: None };
             widget.event(ev, &mut act);
             let (changed, focus, save) = (act.opts_changed, act.focus, act.save);
             if changed {
