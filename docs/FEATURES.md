@@ -94,7 +94,7 @@ thrown. Turn him on with the **Shijima** widget → **Let them out**. He hides d
 | **Nudges** | After 1 h 40 of work without a break, he asks you to stretch. |
 
 Nothing leaves your computer: the AI runs locally through Ollama. Right-click Momo →
-**Give Momo a brain…** sets it all up (finds or installs Ollama, downloads a model that fits
+**Give Momo a brain…** sets it all up out of sight (installs Ollama quietly if it's missing, wakes it hidden, downloads a model that fits
 the PC, shows the progress); see the README.
 
 ## Light on the PC

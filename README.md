@@ -88,8 +88,9 @@ computer, and there's no account or cost. He sets it up himself:
 
 - Right-click Momo → **Give Momo a brain…** (or just chat with him: he offers, you type
   *yes*).
-- If Ollama isn't installed he opens its download page; install it and he carries on by
-  himself. If it's installed but stopped, he starts it.
+- If the engine his brain runs in (Ollama) isn't there, he downloads and installs it
+  quietly himself: no windows, no tray icon, nothing starting with Windows. If it's
+  installed but asleep, he wakes it hidden whenever you talk to him.
 - He downloads a model that fits the PC (qwen3:8b, about 5 GB, with 16 GB of RAM;
   qwen3:4b, 2.5 GB, with 8 GB; qwen3:1.7b below that), showing the progress in his
   bubble. A dropped download picks up where it stopped.

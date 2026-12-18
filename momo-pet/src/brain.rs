@@ -170,6 +170,12 @@ pub fn ask(history: Vec<(String, String)>, island: bool) {
             let s = store();
             (s.model.clone(), s.listing(30))
         };
+        // his brain is installed but asleep: wake it quietly first
+        if ollama::models().is_err() && crate::setup::installed() {
+            setup_hint("waking up my brain\u{2026}");
+            crate::setup::wake();
+            setup_hint("");
+        }
         let model = match ollama::pick(chosen.as_deref()) {
             Ok(m) => m,
             // no brain yet (or Ollama asleep): he offers to set it up himself

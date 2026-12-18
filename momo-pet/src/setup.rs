@@ -73,32 +73,19 @@ pub fn start() {
 }
 
 fn run() {
-    // 1. Ollama
+    // 1. the engine his brain runs in (Ollama, kept out of sight)
     if ollama::models().is_err() {
-        if let Some(exe) = installed_ollama() {
-            brain::say_setup("Waking up Ollama, the app my brain lives in\u{2026}");
-            start_ollama(&exe);
-        } else {
-            brain::say_setup(
-                "First I need Ollama, the free app my brain runs in. I opened its download page: install it, and I'll carry on by myself once it's there.",
-            );
-            let _ = std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", "https://ollama.com/download/windows"]).spawn();
-        }
-        // wait for it to answer (an install can take a while)
-        let since = Instant::now();
-        while ollama::models().is_err() {
-            if since.elapsed() > Duration::from_secs(45 * 60) {
-                brain::say_setup("I waited for Ollama but it never answered. Right-click me \u{2192} Give Momo a brain\u{2026} to try again.");
+        if installed_ollama().is_none() {
+            brain::say_setup("Getting my brain ready: a free, one-time install that stays on this PC. You can keep working; I'll tell you when I can think.");
+            if let Err(e) = install_engine() {
+                brain::say_setup(&format!("I couldn't get my brain ready ({e}). Check the internet, then right-click me \u{2192} Give Momo a brain\u{2026}"));
                 return;
             }
-            brain::setup_hint(&format!("waiting for Ollama\u{2026} {}", if installed_ollama().is_some() { "starting" } else { "not installed yet" }));
-            if let Some(exe) = installed_ollama() {
-                // just installed: make sure it runs
-                if since.elapsed().as_secs() % 30 < 3 {
-                    start_ollama(&exe);
-                }
-            }
-            std::thread::sleep(Duration::from_secs(3));
+        }
+        brain::setup_hint("waking up my brain\u{2026}");
+        if !wake() {
+            brain::say_setup("My brain didn't wake up. Right-click me \u{2192} Give Momo a brain\u{2026} to try again.");
+            return;
         }
     }
 
@@ -158,11 +145,91 @@ fn network_error(e: &str) -> bool {
     ["tcp", "connection", "dial", "timeout", "timed out", "eof", "reset", "network", "closed early", "lookup"].iter().any(|w| l.contains(w))
 }
 
+/// Downloads the engine's installer (hidden, with progress in his bubble) and installs it
+/// silently, without its own window, tray icon or start-up entry.
+fn install_engine() -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const NO_WINDOW: u32 = 0x0800_0000;
+    const URL: &str = "https://ollama.com/download/OllamaSetup.exe";
+    let dir = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).ok_or("no app folder")?.join("MomoPet");
+    let _ = std::fs::create_dir_all(&dir);
+    let file = dir.join("brain-setup.exe");
+    // its size, for the progress
+    let head = std::process::Command::new("curl.exe").args(["-sIL", URL]).creation_flags(NO_WINDOW).output().map_err(|_| "no curl")?;
+    let total: u64 = String::from_utf8_lossy(&head.stdout)
+        .lines()
+        .filter_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse().ok()))
+        .last()
+        .unwrap_or(0);
+    let mut dl = std::process::Command::new("curl.exe")
+        .args(["-sL", "--retry", "3", "-C", "-", "-o"])
+        .arg(&file)
+        .arg(URL)
+        .creation_flags(NO_WINDOW)
+        .spawn()
+        .map_err(|_| "no curl")?;
+    loop {
+        if let Some(st) = dl.try_wait().map_err(|e| e.to_string())? {
+            if !st.success() {
+                return Err("the download stopped".into());
+            }
+            break;
+        }
+        let got = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+        let gb = |b: u64| b as f64 / 1_073_741_824.0;
+        brain::setup_hint(&if total > 0 {
+            format!("getting my brain ready\u{2026} {}% ({:.1} of {:.1} GB)", got * 100 / total, gb(got), gb(total))
+        } else {
+            format!("getting my brain ready\u{2026} {:.1} GB", gb(got))
+        });
+        std::thread::sleep(Duration::from_millis(700));
+    }
+    brain::setup_hint("installing my brain\u{2026}");
+    let ok = std::process::Command::new(&file)
+        .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"])
+        .creation_flags(NO_WINDOW)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    let _ = std::fs::remove_file(&file);
+    if !ok {
+        return Err("the install didn't finish".into());
+    }
+    // it opens its own tray app and starts with Windows: Momo runs it himself, hidden
+    let _ = std::process::Command::new("taskkill").args(["/F", "/IM", "ollama app.exe"]).creation_flags(NO_WINDOW).status();
+    if let Some(startup) = std::env::var_os("APPDATA").map(std::path::PathBuf::from) {
+        let _ = std::fs::remove_file(startup.join(r"Microsoft\Windows\Start Menu\Programs\Startup\Ollama.lnk"));
+    }
+    Ok(())
+}
+
+/// The engine is installed but asleep: start it hidden and wait for it (up to 30 s).
+pub fn wake() -> bool {
+    if ollama::models().is_ok() {
+        return true;
+    }
+    let Some(exe) = installed_ollama() else { return false };
+    start_ollama(&exe);
+    for _ in 0..60 {
+        std::thread::sleep(Duration::from_millis(500));
+        if ollama::models().is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the engine is on this PC.
+pub fn installed() -> bool {
+    installed_ollama().is_some()
+}
+
 /// Where Ollama is installed, if it is.
 fn installed_ollama() -> Option<std::path::PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)?;
     let dir = local.join("Programs").join("Ollama");
-    ["ollama app.exe", "ollama.exe"].iter().map(|n| dir.join(n)).find(|p| p.exists())
+    // the engine itself (started hidden), not its tray app
+    Some(dir.join("ollama.exe")).filter(|p| p.exists())
 }
 
 fn start_ollama(exe: &std::path::Path) {
