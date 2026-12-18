@@ -472,6 +472,8 @@ enum IHit {
     Join,
     /// Ask Momo / jot a note.
     Momo,
+    /// Send the sound to the next output (speakers → earbuds → …).
+    NextOutput,
     CallAnswer,
     CallDecline,
 }
@@ -716,6 +718,7 @@ fn controls(view: View, w: f32) -> Vec<(IHit, D2D_RECT_F)> {
                 (IHit::TimerPanel, rect(w - 44.0, 4.0, 18.0, 16.0)),
                 (IHit::Focus, rect(w - 66.0, 4.0, 18.0, 16.0)),
                 (IHit::Momo, rect(w - 90.0, 3.0, 20.0, 18.0)),
+                (IHit::NextOutput, rect(w - 114.0, 4.0, 18.0, 16.0)),
             ]
         }
         View::GamePeek => vec![(IHit::Play, rect(w - 52.0, 112.0, 34.0, 30.0))],
@@ -2835,6 +2838,12 @@ impl Bar {
                 self.gfx.icon(dc, "detach", cx - pop / 2.0, cy - pop / 2.0, pop, (255, 255, 255, a));
                 continue;
             }
+            if *hit == IHit::NextOutput {
+                let a = if isl.hot == IHit::NextOutput { 0.95 } else { 0.55 };
+                let icon = if crate::bluetooth::audio_now().is_some() { "headphones" } else { "volume" };
+                self.gfx.icon(dc, icon, cx - pop / 2.0, cy - pop / 2.0, pop, (255, 255, 255, a));
+                continue;
+            }
             if *hit == IHit::Momo {
                 if !crate::pet::is_running() {
                     continue;
@@ -3044,6 +3053,25 @@ impl Bar {
                 }
             }
             IHit::TimerAdd => crate::notch_native::timer_add(60),
+            IHit::NextOutput => {
+                // the next connected output after the one playing
+                std::thread::spawn(|| {
+                    let outs: Vec<crate::audio_out::Output> = crate::audio_out::outputs().into_iter().filter(|o| o.active).collect();
+                    if outs.len() < 2 {
+                        notch_toast("Only one output", "Connect earbuds or speakers to switch", "volume");
+                        return;
+                    }
+                    let at = outs.iter().position(|o| o.default).unwrap_or(0);
+                    let next = &outs[(at + 1) % outs.len()];
+                    if crate::audio_out::set_default(&next.id) {
+                        let body = match next.battery {
+                            Some(b) => format!("{} · {b}%", next.name),
+                            None => next.name.clone(),
+                        };
+                        notch_toast("Sound output", &body, if next.bluetooth { "headphones" } else { "volume" });
+                    }
+                });
+            }
             IHit::Momo => {
                 if crate::pet::is_running() {
                     if let Some(isl) = self.island.as_mut() {

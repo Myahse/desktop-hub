@@ -54,6 +54,10 @@ pub enum Kind {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
+    /// Send the sound to output n (or connect it, if it's Bluetooth and not connected).
+    Output(usize),
+    /// Disconnect Bluetooth output n.
+    Disconnect(usize),
     /// Done by the web shell (it owns the Hub, the panel, widget editing, settings…).
     Web(&'static str),
     Power(&'static str),
@@ -153,6 +157,10 @@ pub struct Ctx<'a> {
     pub battery: (Option<f32>, Option<u64>, Option<bool>),
     pub conn: Option<&'a crate::network::ConnectivitySnapshot>,
     pub brightness: Option<u8>,
+    /// Where the sound can go (speakers, headphones, Bluetooth earbuds…).
+    pub outputs: &'a [crate::audio_out::Output],
+    /// Connected Bluetooth devices that aren't for sound (mouse, keyboard, phone…).
+    pub bt_others: &'a [crate::bluetooth::BtDevice],
     /// Tiles whose change is still being applied.
     pub quick_busy: u32,
     /// "Free up RAM": running, and what the last run did.
@@ -229,6 +237,8 @@ const THUMB_W: f32 = 220.0;
 const THUMB_H: f32 = 124.0;
 const THUMB_GAP: f32 = 8.0;
 pub const PREVIEW_MAX: usize = 5;
+/// One output / Bluetooth device row.
+pub const OUT_ROW: f32 = 38.0;
 const SHELF_MAX_ROWS: usize = 8;
 
 fn size_of(kind: Kind, rows: usize) -> (f32, f32) {
@@ -240,7 +250,8 @@ fn size_of(kind: Kind, rows: usize) -> (f32, f32) {
         Kind::Search => (420.0, PAD + 40.0 + 8.0 + rows.clamp(1, SEARCH_MAX) as f32 * 36.0 + PAD),
         Kind::Calendar => (580.0, 372.0),
         Kind::System => (340.0, PAD + 74.0 + rows as f32 * 50.0 + 50.0 + PAD),
-        Kind::Volume => (300.0, PAD + 18.0 + 8.0 + 36.0 + 10.0 + 16.0 + PAD),
+        // `rows`: how many outputs are listed under the slider
+        Kind::Volume => (320.0, PAD + 18.0 + 8.0 + 36.0 + 10.0 + if rows > 0 { 24.0 + rows as f32 * OUT_ROW } else { 16.0 } + PAD),
         Kind::Keyboard => (280.0, PAD + 24.0 + rows.max(1) as f32 * 38.0 + PAD),
         Kind::Tray => (172.0, 16.0 + rows.div_ceil(5).max(1) as f32 * 28.0),
         // `rows` carries what the card shows: bit 0 brightness, bit 1 battery.
@@ -249,6 +260,8 @@ fn size_of(kind: Kind, rows: usize) -> (f32, f32) {
             PAD + 2.0 * QUICK_TILE_H + 8.0 + 16.0 + 36.0
                 + if rows & 1 != 0 { 44.0 } else { 0.0 }
                 + if rows & 2 != 0 { 34.0 } else { 0.0 }
+                // bits 8…: Bluetooth rows
+                + if rows >> 8 > 0 { 26.0 + (rows >> 8) as f32 * OUT_ROW + 6.0 } else { 0.0 }
                 + 30.0 + PAD,
         ),
         Kind::Preview => {
@@ -360,7 +373,7 @@ impl Popover {
 
     /// The content grew or shrank while open: resize, keeping the bottom edge in place.
     pub fn set_rows(&mut self, rows: usize) {
-        if !matches!(self.kind, Kind::Shelf | Kind::Search | Kind::System | Kind::Keyboard | Kind::Tray | Kind::Quick) || rows == self.rows {
+        if !matches!(self.kind, Kind::Shelf | Kind::Search | Kind::System | Kind::Keyboard | Kind::Tray | Kind::Quick | Kind::Volume) || rows == self.rows {
             return;
         }
         self.rows = rows;

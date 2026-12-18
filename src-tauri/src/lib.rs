@@ -40,6 +40,7 @@ mod native_desk;
 mod native_hub;
 mod notch_panel;
 mod notch_native;
+mod audio_out;
 mod bluetooth;
 mod calls;
 mod island_extras;

@@ -530,6 +530,31 @@ impl Popover {
             y += 34.0;
         }
 
+        // Bluetooth: earbuds and speakers to connect or switch to, and the other devices
+        let bt_out: Vec<usize> = ctx.outputs.iter().enumerate().filter(|(_, o)| o.bluetooth).map(|(i, _)| i).collect();
+        if !bt_out.is_empty() || !ctx.bt_others.is_empty() {
+            Self::text(gfx, dc, "BLUETOOTH", rect(PAD, y + 2.0, 120.0, 16.0), 11.0, 600, false, fade(th.text, 0.62));
+            y += 24.0;
+            for i in bt_out {
+                self.paint_output_row(gfx, dc, ctx, i, y);
+                y += super::OUT_ROW;
+            }
+            for d in ctx.bt_others {
+                let r = rect(PAD - 4.0, y, inner + 8.0, super::OUT_ROW - 4.0);
+                let l = d.name.to_lowercase();
+                let icon = if l.contains("keyboard") || l.contains("f75") { "keyboard" } else if d.kind == "input" { "mouse" } else { "bluetooth" };
+                gfx.icon(dc, icon, r.left + 8.0, r.top + 8.0, 18.0, th.text);
+                let mut right = r.right - 8.0;
+                if let Some(b) = d.battery {
+                    Self::text(gfx, dc, &format!("{b}%"), rect(right - 40.0, r.top, 40.0, super::OUT_ROW - 4.0), 11.5, 600, false, if b <= 20 { (255, 105, 97, 1.0) } else { fade(th.text, 0.8) });
+                    right -= 44.0;
+                }
+                Self::text(gfx, dc, &d.name, rect(r.left + 34.0, r.top, right - r.left - 38.0, super::OUT_ROW - 4.0), 12.5, 500, false, th.text);
+                y += super::OUT_ROW;
+            }
+            y += 6.0;
+        }
+
         // Settings link.
         let link = rect(PAD - 4.0, y, inner + 8.0, 26.0);
         if self.is_hover(Action::QuickSettings) {
@@ -573,7 +598,60 @@ impl Popover {
         // A tall hit area so the slider is easy to grab.
         self.controls.push((rect(track.left - 8.0, row_y, w + 16.0, 36.0), Action::VolumeSlider));
         Self::text(gfx, dc, &format!("{}%", (level * 100.0).round()), rect(self.w - PAD - 44.0, row_y, 44.0, 36.0), 13.0, 600, false, th.text);
-        Self::text(gfx, dc, "Scroll over the volume chip to change it without opening this.", rect(PAD, row_y + 46.0, self.w - 2.0 * PAD, 16.0), 11.0, 400, false, fade(th.text, 0.5));
+        if ctx.outputs.is_empty() {
+            Self::text(gfx, dc, "Scroll over the volume chip to change it without opening this.", rect(PAD, row_y + 46.0, self.w - 2.0 * PAD, 16.0), 11.0, 400, false, fade(th.text, 0.5));
+            return;
+        }
+        Self::text(gfx, dc, "OUTPUT", rect(PAD, row_y + 46.0, 100.0, 16.0), 11.0, 600, false, fade(th.text, 0.62));
+        let mut y = row_y + 46.0 + 22.0;
+        for i in 0..ctx.outputs.len() {
+            self.paint_output_row(gfx, dc, ctx, i, y);
+            y += super::OUT_ROW;
+        }
+    }
+
+    /// One place the sound can go: its icon, name, battery; lit when it's playing; "Connect"
+    /// for Bluetooth earbuds that are paired but away; a small × to disconnect them.
+    pub(super) fn paint_output_row(&mut self, gfx: &mut Gfx, dc: &ID2D1DeviceContext, ctx: &Ctx, i: usize, y: f32) {
+        let th = self.th;
+        let Some(o) = ctx.outputs.get(i) else { return };
+        let inner = self.w - 2.0 * PAD;
+        let r = rect(PAD - 4.0, y, inner + 8.0, super::OUT_ROW - 4.0);
+        let action = Action::Output(i);
+        let hover = self.is_hover(action);
+        if o.default {
+            Self::fill(gfx, dc, r, 10.0, fade(th.accent, 0.3));
+        } else if hover {
+            Self::fill(gfx, dc, r, 10.0, self.veil(0.12));
+        }
+        let ink = if o.active { th.text } else { fade(th.text, 0.55) };
+        gfx.icon(dc, if o.bluetooth { "headphones" } else { "volume" }, r.left + 8.0, r.top + 8.0, 18.0, ink);
+        let mut right = r.right - 8.0;
+        // connect / disconnect
+        if o.bluetooth && !o.active {
+            let b = rect(right - 64.0, r.top + 6.0, 64.0, 22.0);
+            Self::fill(gfx, dc, b, 11.0, if hover { fade(th.accent, 0.9) } else { self.veil(0.14) });
+            Self::text(gfx, dc, "Connect", b, 11.0, 600, true, if hover { (255, 255, 255, 1.0) } else { th.text });
+            right = b.left - 6.0;
+        } else if o.bluetooth {
+            let b = rect(right - 22.0, r.top + 6.0, 22.0, 22.0);
+            let dh = self.is_hover(Action::Disconnect(i));
+            Self::fill(gfx, dc, b, 11.0, if dh { (255, 69, 58, 0.85) } else { self.veil(0.1) });
+            gfx.icon(dc, "close", b.left + 4.0, b.top + 4.0, 14.0, if dh { (255, 255, 255, 1.0) } else { fade(th.text, 0.7) });
+            self.controls.push((b, Action::Disconnect(i)));
+            right = b.left - 6.0;
+        }
+        if o.default {
+            gfx.icon(dc, "check", right - 18.0, r.top + 8.0, 16.0, th.accent);
+            right -= 24.0;
+        }
+        if let Some(b) = o.battery {
+            let t = format!("{b}%");
+            Self::text(gfx, dc, &t, rect(right - 40.0, r.top, 40.0, super::OUT_ROW - 4.0), 11.5, 600, false, if b <= 20 { (255, 105, 97, 1.0) } else { fade(th.text, 0.8) });
+            right -= 44.0;
+        }
+        Self::text(gfx, dc, &o.name, rect(r.left + 34.0, r.top, right - r.left - 38.0, super::OUT_ROW - 4.0), 12.5, if o.default { 650 } else { 500 }, false, ink);
+        self.controls.push((r, action));
     }
 
     // —— Keyboard ——

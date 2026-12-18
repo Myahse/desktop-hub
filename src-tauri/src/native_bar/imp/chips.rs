@@ -359,7 +359,7 @@ impl Bar {
             Hit::Search => (Kind::Search, r.search, self.search_items().len()),
             Hit::Calendar => (Kind::Calendar, r.calendar, 0),
             Hit::System => (Kind::System, r.system, self.stats.as_ref().map(Popover::system_rows).unwrap_or(1)),
-            Hit::Volume => (Kind::Volume, r.volume, 0),
+            Hit::Volume => (Kind::Volume, r.volume, self.outputs.len()),
             Hit::Tray => (Kind::Tray, r.tray, self.tray.len()),
             Hit::Keyboard => (Kind::Keyboard, r.keyboard, self.layouts.as_ref().map(|l| l.layouts.len()).unwrap_or(1)),
             Hit::Status => (Kind::Quick, r.status, self.quick_rows()),
@@ -367,6 +367,9 @@ impl Bar {
         };
         if kind == Kind::Quick && !self.popover_is(kind) {
             self.refresh_quick();
+        }
+        if matches!(kind, Kind::Quick | Kind::Volume) && !self.popover_is(kind) {
+            refresh_outputs(0);
         }
         let Some(anchor) = anchor else { return };
         if self.popover_is(kind) {
@@ -1162,7 +1165,49 @@ impl Bar {
 
     /// What the Quick settings card shows (bit 0 brightness, bit 1 battery): its height.
     pub(super) fn quick_rows(&self) -> usize {
-        usize::from(self.brightness.is_some()) | (usize::from(self.battery.0.is_some()) << 1)
+        let bt = self.outputs.iter().filter(|o| o.bluetooth).count() + self.bt_others.len();
+        usize::from(self.brightness.is_some()) | (usize::from(self.battery.0.is_some()) << 1) | (bt << 8)
+    }
+
+    /// New outputs and Bluetooth devices arrived: the open card grows or shrinks to fit.
+    pub(super) fn take_outputs(&mut self) {
+        let Some((outs, others)) = OUTPUTS_IN.lock().ok().and_then(|mut s| s.take()) else { return };
+        self.outputs = outs;
+        self.bt_others = others;
+        let rows = match self.popover.as_ref().map(|p| p.kind) {
+            Some(Kind::Volume) => Some(self.outputs.len()),
+            Some(Kind::Quick) => Some(self.quick_rows()),
+            _ => None,
+        };
+        if let (Some(rows), Some(p)) = (rows, self.popover.as_mut()) {
+            p.set_rows(rows);
+        }
+        self.moving = true;
+    }
+
+    /// A click on an output: play there, or connect it; or disconnect it.
+    pub(super) fn output_action(&mut self, i: usize, disconnect: bool) {
+        let Some(o) = self.outputs.get(i).cloned() else { return };
+        std::thread::spawn(move || {
+            let ok = if disconnect {
+                crate::audio_out::bt_connect(&o.id, false)
+            } else if o.active {
+                crate::audio_out::set_default(&o.id)
+            } else {
+                // connecting takes a few seconds; Windows usually plays there once it's on
+                crate::audio_out::bt_connect(&o.id, true)
+            };
+            let (title, body) = match (disconnect, o.active, ok) {
+                (true, _, true) => ("Disconnected", o.name.clone()),
+                (false, true, true) => ("Sound output", o.name.clone()),
+                (false, false, true) => ("Connecting…", o.name.clone()),
+                _ => ("Couldn't do that", format!("{} didn't answer", o.name)),
+            };
+            crate::native_bar::notch_toast(title, &body, if o.bluetooth { "headphones" } else { "volume" });
+        });
+        // read again as it settles
+        refresh_outputs(600);
+        refresh_outputs(4000);
     }
 
     /// Reads the connections and brightness on a worker (both go through slower
@@ -1347,4 +1392,21 @@ pub fn refresh_events(app: AppHandle, slot: Arc<Mutex<Snapshot>>) {
         s.events = Some(events);
     }
     post(WM_APP_DATA);
+}
+
+/// Outputs and other Bluetooth devices read on a worker.
+static OUTPUTS_IN: std::sync::Mutex<Option<(Vec<crate::audio_out::Output>, Vec<crate::bluetooth::BtDevice>)>> = std::sync::Mutex::new(None);
+
+/// Reads the sound outputs (and the non-sound Bluetooth devices) after `delay_ms`.
+fn refresh_outputs(delay_ms: u64) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(delay_ms));
+        let outs = crate::audio_out::outputs();
+        crate::bluetooth::start();
+        let others: Vec<crate::bluetooth::BtDevice> = crate::bluetooth::devices().into_iter().filter(|d| d.kind != "audio").collect();
+        if let Ok(mut slot) = OUTPUTS_IN.lock() {
+            *slot = Some((outs, others));
+        }
+        post(WM_APP_WAKE);
+    });
 }

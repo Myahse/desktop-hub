@@ -782,6 +782,9 @@ mod imp {
         brightness: Option<u8>,
         /// Quick settings tiles still being switched (bit per tile).
         quick_busy: u32,
+        /// Sound outputs and other Bluetooth devices (read when the sound or quick card opens).
+        outputs: Vec<crate::audio_out::Output>,
+        bt_others: Vec<crate::bluetooth::BtDevice>,
         /// The game being played, and since when.
         game: Option<crate::game::GameInfo>,
         game_since: Option<Instant>,
@@ -1581,6 +1584,8 @@ mod imp {
                 battery: self.battery,
                 conn: self.conn.as_ref(),
                 brightness: self.brightness,
+                outputs: &self.outputs,
+                bt_others: &self.bt_others,
                 quick_busy: self.quick_busy,
                 ram_busy: self.ram_busy,
                 ram_note: self.ram_note.clone(),
@@ -1856,6 +1861,8 @@ mod imp {
                 Action::Input => self.take_keyboard(),
                 Action::CalPrev | Action::CalNext | Action::CalToday | Action::CalDay(_) => self.calendar_action(action),
                 Action::VolumeMute => self.toggle_mute(),
+                Action::Output(i) => self.output_action(i, false),
+                Action::Disconnect(i) => self.output_action(i, true),
                 Action::VolumeSlider => {}
                 Action::Layout(id) => self.switch_layout(id),
                 Action::QuickToggle(i) => self.quick_toggle(i),
@@ -2985,6 +2992,7 @@ mod imp {
                     Some(LRESULT(0))
                 }
                 WM_APP_WAKE => {
+                    self.take_outputs();
                     self.take_search_results();
                     self.take_start_apps();
                     self.island_take_lyrics();
@@ -3195,6 +3203,8 @@ mod imp {
                 conn: None,
                 brightness: None,
                 quick_busy: 0,
+                outputs: Vec::new(),
+                bt_others: Vec::new(),
                 game: None,
                 game_since: None,
                 ram_busy: false,
