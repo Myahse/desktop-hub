@@ -219,6 +219,17 @@ pub(super) fn start_feeds(app: &AppHandle) -> tauri::EventId {
         }
     });
     // LUCENT_PROBE_ISLAND=1: shows each kind of card once, for testing and screenshots
+    // LUCENT_PROBE_BT=1: a real "earbuds connected" event for the first connected audio
+    // device (through the real battery lookup), and a 95% low-battery limit
+    if std::env::var("LUCENT_PROBE_BT").is_ok_and(|v| v == "1") {
+        let _ = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(16));
+            if let Some(d) = crate::bluetooth::audio_now() {
+                let e = crate::island_signals::IslandHardwareEvent { event: "connected".into(), device: format!("Casque ({})", d.name), kind: "AudioEndpoint".into() };
+                incoming(|inc| inc.hardware.push(e));
+            }
+        });
+    }
     if std::env::var("LUCENT_PROBE_ISLAND").is_ok_and(|v| v == "1") {
         let _ = std::thread::spawn(|| {
             std::thread::sleep(Duration::from_secs(14));
@@ -240,7 +251,8 @@ pub(super) fn start_feeds(app: &AppHandle) -> tauri::EventId {
             }
             for d in crate::bluetooth::devices() {
                 let Some(level) = d.level() else { continue };
-                let step = if level <= 10 { 10 } else if level <= 20 { 20 } else { 0 };
+                let probe = std::env::var("LUCENT_PROBE_BT").is_ok_and(|v| v == "1");
+                let step = if level <= 10 { 10 } else if level <= 20 || (probe && level <= 95) { 20 } else { 0 };
                 let was = warned.get(&d.name).copied().unwrap_or(100);
                 if step == 0 {
                     warned.remove(&d.name);
@@ -1015,7 +1027,9 @@ impl Bar {
             View::Toast => {
                 let Some(t) = isl.toasts.front() else { return (300.0, 60.0, R_PLAYER + 2.0) };
                 let words = self.gfx.text_width(&t.title, 13.5, 700).max(self.gfx.text_width(&t.body, 12.0, 500));
-                ((words + 86.0).clamp(250.0, 400.0), 60.0, R_PLAYER + 2.0)
+                // a battery at the right needs its own room
+                let battery = if t.pct.is_some() && t.svg != "battery" { 70.0 } else { 0.0 };
+                ((words + 86.0 + battery).clamp(250.0, 460.0), 60.0, R_PLAYER + 2.0)
             }
             View::Download => (180.0, COMPACT_H, R_CHIP),
             View::DownloadPeek => (300.0, 88.0, R_PLAYER),
