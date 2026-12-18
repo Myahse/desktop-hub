@@ -70,7 +70,8 @@ pub const CHIPS: [(&str, &str); 8] = [
 ];
 
 /// (json key, label, hint)
-pub const TOGGLES: [(&str, &str, &str); 3] = [
+pub const TOGGLES: [(&str, &str, &str); 4] = [
+    ("startup", "Start with Windows", "Opens in desktop mode when you sign in"),
     ("ambient", "Music colours", "The bar glows in the cover's colours"),
     ("lyrics", "Live lyrics", "Lyrics in the notch and the player"),
     ("reserve", "Keep windows above the bar", "Maximized windows stop above it"),

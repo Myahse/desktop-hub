@@ -529,7 +529,11 @@ impl Bar {
             })
             .collect();
         let raw = setting(&self.app, "dock_bar_prefs").and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok()).unwrap_or_default();
-        let toggles = SETTINGS_TOGGLES.iter().map(|(k, _, _)| raw.get(*k).and_then(|v| v.as_bool()).unwrap_or(true)).collect();
+        // "startup" is whether the Startup shortcut is really there
+        let toggles = SETTINGS_TOGGLES
+            .iter()
+            .map(|(k, _, _)| if *k == "startup" { crate::autostart::is_on() } else { raw.get(*k).and_then(|v| v.as_bool()).unwrap_or(true) })
+            .collect();
         let catalog: Vec<(String, String, String)> = crate::native_bar::live::catalog().into_iter().map(|c| (c.id, c.label, c.group.to_string())).collect();
         let live = self
             .prefs
@@ -643,6 +647,14 @@ impl Bar {
                 let view = self.settings_view();
                 if let Some((key, _, _)) = SETTINGS_TOGGLES.get(i as usize) {
                     let now = view.toggles.get(i as usize).copied().unwrap_or(true);
+                    if *key == "startup" {
+                        let ok = crate::autostart::set(!now);
+                        if !ok {
+                            crate::native_bar::notch_toast("Couldn't change that", "Start with Windows", "settings");
+                        }
+                        self.moving = true;
+                        return;
+                    }
                     self.edit_prefs(|m| {
                         m.insert((*key).into(), Value::Bool(!now));
                     });
