@@ -47,7 +47,8 @@ pub struct SearchItem {
     pub confirm: Option<&'static str>,
 }
 
-const COMMANDS: [(&[&str], &str, &str, &str, Option<&str>); 7] = [
+const COMMANDS: [(&[&str], &str, &str, &str, Option<&str>); 8] = [
+    (&["settings", "preferences", "paramètres", "réglages"], "Desktop Hub settings", "settings", "settings", None),
     (&["update", "check for updates", "mise à jour"], "Check for updates", "update", "refresh", None),
     (&["record", "screen record", "record screen", "enregistrer"], "Record the screen", "record", "camera", None),
     (&["lock", "verrouiller"], "Lock", "lock", "lock", None),
@@ -957,6 +958,7 @@ impl Bar {
             }
             SearchAction::Power("record") => crate::screen_rec::toggle(),
             SearchAction::Power("update") => crate::updater::check_now(),
+            SearchAction::Power("settings") => crate::native_hub::open_page(&app, "settings"),
             SearchAction::Power(action) => {
                 std::thread::spawn(move || {
                     let _ = crate::system_control::power_action(action.to_string());

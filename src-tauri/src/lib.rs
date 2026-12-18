@@ -182,6 +182,14 @@ pub fn run() {
                 .build(app)?;
             boot_log::step("setup:tray");
             updater::start(app.handle().clone());
+            // LUCENT_PROBE_SETTINGS=1: opens Hub → Settings shortly after start (testing)
+            if std::env::var("LUCENT_PROBE_SETTINGS").is_ok_and(|v| v == "1") {
+                let h = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(12));
+                    native_hub::open_page(&h, "settings");
+                });
+            }
 
             native::prepare_overlay_windows(app.handle());
 

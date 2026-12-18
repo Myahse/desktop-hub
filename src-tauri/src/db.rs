@@ -8,7 +8,18 @@ pub type DbState = Arc<Mutex<Connection>>;
 pub fn open_db(app_data_dir: PathBuf) -> Result<DbState, String> {
     std::fs::create_dir_all(&app_data_dir).map_err(|e| e.to_string())?;
     let db_path = app_data_dir.join("hub.db");
-    let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+    let backup = app_data_dir.join("hub.backup.db");
+    // A damaged file (a crash mid-write, two copies writing at once): keep it aside and
+    // start again from the last good copy.
+    if db_path.exists() && !healthy(&db_path) && backup.exists() && healthy(&backup) {
+        let aside = app_data_dir.join(format!("hub.damaged-{}.db", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+        let _ = std::fs::rename(&db_path, &aside);
+        for ext in ["db-wal", "db-shm"] {
+            let _ = std::fs::remove_file(db_path.with_extension(ext));
+        }
+        let _ = std::fs::copy(&backup, &db_path);
+    }
+    let conn = Connection::open(&db_path).map_err(|e| e.to_string())?;
     conn.execute_batch(
         "PRAGMA foreign_keys = ON;
          PRAGMA journal_mode = WAL;
@@ -19,7 +30,23 @@ pub fn open_db(app_data_dir: PathBuf) -> Result<DbState, String> {
     migrate(&conn)?;
     seed_defaults(&conn)?;
     heal_feeds(&conn)?;
+    // a good copy, refreshed once a day, to come back to
+    let stale = std::fs::metadata(&backup).and_then(|m| m.modified()).map(|t| t.elapsed().unwrap_or_default() > std::time::Duration::from_secs(20 * 3600)).unwrap_or(true);
+    if stale && conn.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0)).is_ok_and(|v| v == "ok") {
+        let tmp = app_data_dir.join("hub.backup.tmp");
+        let _ = std::fs::remove_file(&tmp);
+        if conn.execute("VACUUM INTO ?1", params![tmp.to_string_lossy()]).is_ok() {
+            let _ = std::fs::rename(&tmp, &backup);
+        }
+    }
     Ok(Arc::new(Mutex::new(conn)))
+}
+
+/// The file opens and passes SQLite's own check.
+fn healthy(path: &std::path::Path) -> bool {
+    Connection::open(path)
+        .and_then(|c| c.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0)))
+        .is_ok_and(|v| v == "ok")
 }
 
 fn migrate(conn: &Connection) -> Result<(), String> {

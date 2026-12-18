@@ -188,6 +188,11 @@ pub struct Prefs {
     /// What each screen corner does (top-left, top-right, bottom-left, bottom-right):
     /// "off", "overview", "desktop", "start" or "search".
     pub corners: [String; 4],
+    /// Island parts you can switch off (Hub → Settings).
+    pub island_clip: bool,
+    pub island_calls: bool,
+    pub island_meetings: bool,
+    pub island_weather: bool,
 }
 
 impl Default for Prefs {
@@ -205,6 +210,10 @@ impl Default for Prefs {
             live_city: String::new(),
             island: "black".into(),
             corners: ["overview".into(), "desktop".into(), "start".into(), "search".into()],
+            island_clip: true,
+            island_calls: true,
+            island_meetings: true,
+            island_weather: true,
         }
     }
 }
@@ -225,6 +234,11 @@ pub fn parse_prefs(always: Option<String>, json: Option<String>) -> Prefs {
         if let Some(c) = s("island") {
             p.island = c;
         }
+        let flag = |k: &str| v.get(k).and_then(|x| x.as_bool()).unwrap_or(true);
+        p.island_clip = flag("islandClip");
+        p.island_calls = flag("islandCalls");
+        p.island_meetings = flag("islandMeetings");
+        p.island_weather = flag("islandWeather");
         if let Some(list) = v.get("corners").and_then(|x| x.as_array()) {
             for (i, c) in list.iter().take(4).enumerate() {
                 if let Some(c) = c.as_str() {

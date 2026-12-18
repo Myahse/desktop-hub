@@ -1005,7 +1005,7 @@ impl Bar {
             if self.game.is_some() {
                 return if grow == Grow::Compact { View::Game } else { View::GamePeek };
             }
-            if isl.meeting.as_ref().is_some_and(meeting_soon) {
+            if self.prefs.island_meetings && isl.meeting.as_ref().is_some_and(meeting_soon) {
                 return if grow == Grow::Compact { View::Meeting } else { View::MeetingPeek };
             }
             if crate::notch_native::timer().is_some() {
@@ -1203,7 +1203,7 @@ impl Bar {
             }
         }
         // a meeting starting: say so once
-        if let Some(m) = isl.meeting.clone() {
+        if let Some(m) = isl.meeting.clone().filter(|_| self.prefs.island_meetings) {
             let now_s = unix_now();
             if (m.start - now_s) <= 60 && now_s - m.start < 300 && isl.meeting_told.as_deref() != Some(m.id.as_str()) {
                 isl.meeting_told = Some(m.id.clone());
@@ -1221,7 +1221,7 @@ impl Bar {
             }
         }
         // the weather: kept fresh; rain coming; the morning card
-        if now.duration_since(isl.weather_at) > Duration::from_secs(60) {
+        if self.prefs.island_weather && now.duration_since(isl.weather_at) > Duration::from_secs(60) {
             isl.weather_at = now;
             crate::native_bar::live::refresh_for_island(&self.prefs.live_city);
             if let Some(w) = crate::native_bar::live::island_weather() {
@@ -1481,7 +1481,7 @@ impl Bar {
         for (title, body) in inc.momo {
             isl.toasts.push_back(Toast { icon: None, svg: "momo", title, body, tint: (255, 179, 64), dur: Duration::from_secs(7), until: None, open: None, pct: None });
         }
-        if let Some(text) = inc.clip {
+        if let Some(text) = inc.clip.filter(|_| self.prefs.island_clip) {
             let short: String = text.chars().take(70).collect();
             // a new copy replaces a "Copied" still showing
             isl.toasts.retain(|t| t.svg != "copy" || t.title != "Copied");
@@ -1497,7 +1497,7 @@ impl Bar {
                 pct: None,
             });
         }
-        if let Some(call) = inc.call {
+        if let Some(call) = inc.call.map(|c| c.filter(|_| self.prefs.island_calls)) {
             if call.is_some() {
                 crate::momo_link::send("notify");
                 isl.call_at = Instant::now();
@@ -1971,7 +1971,7 @@ impl Bar {
 
     fn paint_island_idle_peek(&mut self, isl: &Island, dc: &ID2D1DeviceContext, tw: f32) {
         let (_, mut long_date) = clock_long();
-        if let Some(w) = crate::native_bar::live::island_weather() {
+        if let Some(w) = crate::native_bar::live::island_weather().filter(|_| self.prefs.island_weather) {
             long_date = format!("{long_date}  ·  {} {}°  {}°/{}°", w.icon, w.temp, w.max, w.min);
         }
         let time = self.clock.0.clone();

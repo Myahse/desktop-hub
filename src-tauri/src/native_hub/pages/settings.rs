@@ -1,0 +1,177 @@
+//! Settings: Desktop Hub's switches in one place (the taskbar's look, colours and chips stay
+//! in Start → Taskbar settings, next to what they change).
+
+use super::common::header;
+use super::Ctx;
+use crate::native_bar::gfx::rect;
+use crate::native_hub::ui::{th, Btn, Ui};
+use tauri::Manager;
+
+pub struct Settings {
+    /// dock_bar_prefs as last read
+    prefs: serde_json::Map<String, serde_json::Value>,
+    startup: bool,
+    momo: bool,
+    loaded: bool,
+    note: Option<String>,
+}
+
+/// (key in the taskbar's settings, label, hint, default)
+const ISLAND: [(&str, &str, &str, bool); 4] = [
+    ("islandClip", "Show what I copy", "\"Copied\" with the text (never password managers' copies)", true),
+    ("islandCalls", "Incoming calls", "WhatsApp, Phone Link, Teams… ring in the island", true),
+    ("islandMeetings", "Next meeting", "From Windows' calendar, with a Join button", true),
+    ("islandWeather", "Weather and rain alerts", "Uses the weather city, or this PC's location (rounded)", true),
+];
+
+const LOOK: [(&str, &str, &str, bool); 3] = [
+    ("ambient", "Music colours", "The bar glows in the album's colours", true),
+    ("lyrics", "Live lyrics", "In the island and the player", true),
+    ("reserve", "Keep windows above the bar", "Maximized windows stop above it", true),
+];
+
+impl Settings {
+    pub fn new() -> Self {
+        Self { prefs: serde_json::Map::new(), startup: false, momo: false, loaded: false, note: None }
+    }
+
+    fn load(&mut self, app: &tauri::AppHandle) {
+        let get = |k: &str| app.try_state::<crate::db::DbState>().and_then(|db| crate::db::get_setting(&db.lock(), k).ok());
+        self.prefs = get("dock_bar_prefs").and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+        self.momo = get("shimeji_enabled").as_deref() == Some("1");
+        self.startup = crate::autostart::is_on();
+        self.loaded = true;
+    }
+
+    fn flag(&self, key: &str, default: bool) -> bool {
+        self.prefs.get(key).and_then(|v| v.as_bool()).unwrap_or(default)
+    }
+
+    /// Saves one change to the taskbar's settings; the bar and island read them again.
+    fn save(&mut self, app: &tauri::AppHandle, key: &str, value: serde_json::Value) {
+        self.prefs.insert(key.to_string(), value);
+        if let Some(db) = app.try_state::<crate::db::DbState>() {
+            let _ = crate::db::set_setting(&db.lock(), "dock_bar_prefs", &serde_json::Value::Object(self.prefs.clone()).to_string());
+        }
+        crate::native_bar::native_bar_refresh();
+    }
+
+    fn corners_on(&self) -> bool {
+        match self.prefs.get("corners").and_then(|v| v.as_array()) {
+            Some(list) => list.iter().any(|c| c.as_str() != Some("off")),
+            None => true,
+        }
+    }
+
+    /// One labelled switch in a card; true when it was clicked.
+    fn row(ui: &mut Ui, x: f32, y: f32, w: f32, label: &str, hint: &str, on: bool, key: &str) -> bool {
+        ui.text(label, rect(x, y, w - 70.0, 20.0), 13.5, 600, th::TEXT);
+        ui.text(hint, rect(x, y + 20.0, w - 70.0, 18.0), 11.5, 500, th::MUTED);
+        ui.toggle(rect(x + w - 46.0, y + 6.0, 46.0, 24.0), on, key)
+    }
+
+    pub fn paint(&mut self, ui: &mut Ui, ctx: &mut Ctx) {
+        if !self.loaded {
+            self.load(ctx.app);
+        }
+        let a = ctx.area;
+        let y = header(ui, a, "Settings", &format!("Desktop Hub {}", crate::updater::current()));
+        let half = (a.right - a.left - 18.0) / 2.0;
+        const ROW: f32 = 50.0;
+
+        // —— left: the desktop ——
+        let left = rect(a.left, y, half, 30.0 + (2 + LOOK.len()) as f32 * ROW + 12.0);
+        ui.card(left, 18.0, false);
+        let (lx, lw) = (left.left + 18.0, half - 36.0);
+        let mut ly = left.top + 14.0;
+        ui.text("Desktop", rect(lx, ly, lw, 20.0), 14.5, 700, th::TEXT);
+        ly += 30.0;
+        if Self::row(ui, lx, ly, lw, "Start with Windows", "Opens in desktop mode when you sign in", self.startup, "set-startup") {
+            if crate::autostart::set(!self.startup) {
+                self.startup = !self.startup;
+            } else {
+                self.note = Some("Couldn't change Start with Windows".into());
+            }
+        }
+        ly += ROW;
+        if Self::row(ui, lx, ly, lw, "Momo on the desktop", "The red panda who walks on your windows", self.momo, "set-momo") {
+            let on = !self.momo;
+            self.momo = on;
+            let app = ctx.app.clone();
+            std::thread::spawn(move || {
+                let _ = crate::pet::shijima_set_enabled(app, on);
+            });
+        }
+        ly += ROW;
+        for (key, label, hint, default) in LOOK {
+            let on = self.flag(key, default);
+            if Self::row(ui, lx, ly, lw, label, hint, on, &format!("set-{key}")) {
+                self.save(ctx.app, key, serde_json::Value::Bool(!on));
+            }
+            ly += ROW;
+        }
+
+        // —— right: the island ——
+        let right = rect(a.left + half + 18.0, y, half, 30.0 + (ISLAND.len() + 1) as f32 * ROW + 12.0);
+        ui.card(right, 18.0, false);
+        let (rx, rw) = (right.left + 18.0, half - 36.0);
+        let mut ry = right.top + 14.0;
+        ui.text("Island", rect(rx, ry, rw, 20.0), 14.5, 700, th::TEXT);
+        ry += 30.0;
+        for (key, label, hint, default) in ISLAND {
+            let on = self.flag(key, default);
+            if Self::row(ui, rx, ry, rw, label, hint, on, &format!("set-{key}")) {
+                self.save(ctx.app, key, serde_json::Value::Bool(!on));
+            }
+            ry += ROW;
+        }
+        let corners = self.corners_on();
+        if Self::row(ui, rx, ry, rw, "Hot corners", "Choose each corner in Start → Taskbar settings", corners, "set-corners") {
+            let list: Vec<serde_json::Value> = if corners { vec!["off"; 4] } else { vec!["overview", "desktop", "start", "search"] }
+                .into_iter()
+                .map(|c| serde_json::Value::String(c.into()))
+                .collect();
+            self.save(ctx.app, "corners", serde_json::Value::Array(list));
+        }
+
+        // —— below: Momo, updates ——
+        let top = left.bottom.max(right.bottom) + 18.0;
+        let momo = rect(a.left, top, half, 128.0);
+        ui.card(momo, 18.0, false);
+        ui.text("Momo's brain", rect(momo.left + 18.0, momo.top + 14.0, half - 36.0, 20.0), 14.5, 700, th::TEXT);
+        ui.para_lines("He thinks on this PC only. Set it up once; he downloads what fits your PC.", momo.left + 18.0, momo.top + 38.0, half - 36.0, 11.5, 500, th::MUTED, 2);
+        if ui.button(rect(momo.left + 18.0, momo.bottom - 48.0, 160.0, 34.0), "Give Momo a brain", Btn::Ghost) {
+            crate::momo_link::send("brain_setup");
+            self.note = Some(if self.momo { "Momo is on it: look at his bubble".into() } else { "Turn Momo on first (Desktop card)".into() });
+        }
+        if ui.button(rect(momo.left + 186.0, momo.bottom - 48.0, 170.0, 34.0), "What he remembers", Btn::Ghost) {
+            crate::momo_link::send("memory");
+        }
+
+        let upd = rect(a.left + half + 18.0, top, half, 128.0);
+        ui.card(upd, 18.0, false);
+        ui.text("Updates", rect(upd.left + 18.0, upd.top + 14.0, half - 36.0, 20.0), 14.5, 700, th::TEXT);
+        ui.para_lines(
+            &format!("You have Desktop Hub {}. New versions show \"Update ready\" in the island.", crate::updater::current()),
+            upd.left + 18.0,
+            upd.top + 38.0,
+            half - 36.0,
+            11.5,
+            500,
+            th::MUTED,
+            2,
+        );
+        if ui.button(rect(upd.left + 18.0, upd.bottom - 48.0, 160.0, 34.0), "Check for updates", Btn::Primary) {
+            crate::updater::check_now();
+            self.note = Some("Checking… the answer shows in the island".into());
+        }
+        if ui.button(rect(upd.left + 186.0, upd.bottom - 48.0, 150.0, 34.0), "All features", Btn::Ghost) {
+            use tauri_plugin_opener::OpenerExt;
+            let _ = ctx.app.opener().open_url("https://github.com/Myahse/desktop-hub/blob/main/docs/FEATURES.md", None::<&str>);
+        }
+
+        let foot = momo.bottom + 16.0;
+        let line = self.note.clone().unwrap_or_else(|| "The taskbar's theme, island colours and chips are in Start → Taskbar settings.".into());
+        ui.text(&line, rect(a.left, foot, a.right - a.left, 20.0), 12.0, 500, if self.note.is_some() { th::ACCENT } else { th::MUTED });
+    }
+}
