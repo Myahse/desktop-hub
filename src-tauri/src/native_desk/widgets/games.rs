@@ -193,8 +193,80 @@ impl Widget for Friends {
     }
 }
 
+/// A playtest: start / stop, the time, the latest notes, and a box to add one.
+#[derive(Default)]
+struct Playtest {
+    note: String,
+}
+
+const PT_TOGGLE: u32 = 200;
+const PT_FIELD: u32 = 201;
+
+impl Widget for Playtest {
+    fn paint(&mut self, cx: &mut Cx) {
+        let now = crate::devtools::playtest();
+        let title = match &now {
+            Some((d, _)) => format!("Playtest · {}:{:02}", d.as_secs() / 60, d.as_secs() % 60),
+            None => "Playtest".into(),
+        };
+        cx.text(&title, r(0.0, 0.0, cx.w - 80.0, 18.0), 12.0, 650, Al::Left, if now.is_some() { (255, 105, 97, 1.0) } else { alpha(WHITE, 0.75) });
+        let b = r(cx.w - 72.0, -2.0, 72.0, 22.0);
+        let hover = cx.hit(PT_TOGGLE, b);
+        cx.fill(b, 8.0, if now.is_some() { (255, 69, 58, if hover { 1.0 } else { 0.8 }) } else { (255, 255, 255, if hover { 0.22 } else { 0.12 }) });
+        cx.text(if now.is_some() { "Stop" } else { "Start" }, b, 11.0, 600, Al::Center, WHITE);
+        cx.field(PT_FIELD, r(0.0, 26.0, cx.w, 26.0), &self.note, "A note… (Enter)");
+        let notes = now.map(|(_, n)| n).unwrap_or_default();
+        if notes.is_empty() {
+            cx.text("Notes get the time they were written", r(0.0, 58.0, cx.w, cx.h - 58.0), 11.0, 500, Al::Center, alpha(WHITE, 0.55));
+        }
+        for (i, n) in notes.iter().rev().take(((cx.h - 58.0) / 18.0).floor().max(0.0) as usize).enumerate() {
+            cx.text(n.trim_start_matches("- "), r(0.0, 58.0 + i as f32 * 18.0, cx.w, 16.0), 11.0, 500, Al::Left, alpha(WHITE, 0.85));
+        }
+    }
+
+    fn event(&mut self, ev: Ev, act: &mut Act) {
+        match ev {
+            Ev::Click(PT_TOGGLE) => crate::devtools::playtest_toggle(),
+            Ev::Click(PT_FIELD) => act.focus(Some(PT_FIELD)),
+            Ev::Char(PT_FIELD, c) => {
+                if self.note.chars().count() < 200 {
+                    self.note.push(c);
+                }
+            }
+            Ev::Key(PT_FIELD, 8) => {
+                self.note.pop();
+            }
+            Ev::Key(PT_FIELD, 13) => {
+                crate::devtools::playtest_note(&self.note);
+                self.note.clear();
+            }
+            Ev::Key(PT_FIELD, 27) => act.focus(None),
+            _ => {}
+        }
+    }
+
+    fn wants_text(&self, id: u32) -> bool {
+        id == PT_FIELD
+    }
+
+    fn interval_ms(&self) -> u32 {
+        1000
+    }
+}
+
 pub fn defs() -> Vec<Def> {
     vec![
+        Def {
+            id: "dev.playtest",
+            label: "Playtest",
+            blurb: "A playtest timer with timestamped notes, saved to Documents",
+            icon: "📝",
+            category: "dev",
+            sizes: &["medium", "large"],
+            styles: &[],
+            glass: true,
+            make: |_: Value| Box::<Playtest>::default(),
+        },
         Def {
             id: "games.library",
             label: "Game library",

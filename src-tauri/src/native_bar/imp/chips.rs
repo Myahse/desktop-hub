@@ -35,6 +35,7 @@ pub enum SearchAction {
     Url(String),
     WindowsSearch(String),
     Copy(String),
+    PlaytestNote(String),
 }
 
 #[derive(Clone)]
@@ -47,7 +48,8 @@ pub struct SearchItem {
     pub confirm: Option<&'static str>,
 }
 
-const COMMANDS: [(&[&str], &str, &str, &str, Option<&str>); 11] = [
+const COMMANDS: [(&[&str], &str, &str, &str, Option<&str>); 12] = [
+    (&["playtest", "play test"], "Start or end a playtest", "playtest", "note", None),
     (&["wallpaper", "next wallpaper", "fond d'écran"], "Next wallpaper", "wallpaper", "desktop", None),
     (&["clip", "save clip", "replay"], "Save a clip of the last moments", "clip", "camera", None),
     (&["ruler", "measure", "règle"], "Screen ruler", "ruler", "edit", None),
@@ -834,6 +836,10 @@ impl Bar {
         }
         let lower = q.to_lowercase();
         let mut out = Vec::new();
+        // "pt …": a playtest note
+        if let Some(note) = q.strip_prefix("pt ").or_else(|| q.strip_prefix("PT ")).filter(|n| !n.trim().is_empty()) {
+            out.push(SearchItem { title: format!("Playtest note: {}", shorten(note.trim(), 50)), hint: "Playtest", icon: None, svg: Some("note"), action: SearchAction::PlaytestNote(note.trim().to_string()), confirm: None });
+        }
         if let Some(value) = crate::native_bar::calc::calculate(&q) {
             out.push(SearchItem { title: format!("= {value}"), hint: "Copy", icon: None, svg: Some("sparkle"), action: SearchAction::Copy(value), confirm: None });
         }
@@ -969,6 +975,8 @@ impl Bar {
             SearchAction::Power("update") => crate::updater::check_now(),
             SearchAction::Power("ruler") => crate::design::ruler(),
             SearchAction::Power("clip") => crate::gamer::clip(),
+            SearchAction::Power("playtest") => crate::devtools::playtest_toggle(),
+            SearchAction::PlaytestNote(text) => crate::devtools::playtest_note(&text),
             SearchAction::Power("wallpaper") => {
                 let app = app.clone();
                 std::thread::spawn(move || {

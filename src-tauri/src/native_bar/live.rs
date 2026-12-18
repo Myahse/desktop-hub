@@ -78,6 +78,10 @@ const CITIES: &[(&str, &str, &str)] = &[
 
 /// Everything that isn't a city clock: (id, label, group).
 const CHIPS: &[(&str, &str, &str)] = &[
+    // game dev
+    ("dev.git", "Git — your project's branch and changes", "Game dev"),
+    ("dev.build", "Build — running / last result", "Game dev"),
+    ("dev.playtest", "Playtest — time and notes", "Game dev"),
     // apps (read from this PC: the media session, Claude Code / Codex logs, Windows notifications)
     ("app.spotify", "Spotify — now playing", "Apps"),
     ("app.claude", "Claude Code — 5-hour window", "Apps"),
@@ -207,6 +211,12 @@ pub fn value(id: &str, c: &LiveCtx) -> Option<(&'static str, String)> {
     let s = c.stats;
     let w = || WEATHER.lock().ok().and_then(|g| g.as_ref().map(|(_, w)| w.clone()));
     Some(match id {
+        "dev.git" => ("hash", crate::devtools::git_chip().unwrap_or_else(|| "Set a project".into())),
+        "dev.build" => ("chip", crate::devtools::build_chip()?),
+        "dev.playtest" => {
+            let (d, n) = crate::devtools::playtest()?;
+            ("note", format!("Playtest {}:{:02} · {} notes", d.as_secs() / 60, d.as_secs() % 60, n.len()))
+        }
         "sys.cpu" => ("chip", pct(s?.cpu_pct)),
         "sys.ram" => ("chip", format!("RAM {}", pct(s?.ram_used as f32 / s?.ram_total.max(1) as f32 * 100.0))),
         "sys.ram-gb" => ("chip", format!("{} / {}", gb(s?.ram_used), gb(s?.ram_total))),

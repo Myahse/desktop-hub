@@ -48,6 +48,7 @@ mod otaku;
 mod design;
 mod gamer;
 mod wallpaper;
+mod devtools;
 mod bluetooth;
 mod calls;
 mod island_extras;
@@ -191,6 +192,7 @@ pub fn run() {
             gamer::start_alerts(app.handle().clone());
             gamer::start_overlay(app.handle().clone());
             wallpaper::start(app.handle().clone());
+            devtools::start(app.handle());
             // the first start: the welcome tour (once)
             {
                 let h = app.handle().clone();

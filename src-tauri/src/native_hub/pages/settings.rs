@@ -10,6 +10,9 @@ use tauri::Manager;
 /// What a backup or restore running on a worker has to say.
 static BACKUP_NOTE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
+/// Something changed from a worker: read the settings again.
+static RELOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn backup_note(s: String) {
     if let Ok(mut n) = BACKUP_NOTE.lock() {
         *n = Some(s);
@@ -28,6 +31,7 @@ pub struct Settings {
     steam_key: String,
     boost: bool,
     overlay: bool,
+    project: String,
 }
 
 /// (key in the taskbar's settings, label, hint, default)
@@ -46,7 +50,7 @@ const LOOK: [(&str, &str, &str, bool); 3] = [
 
 impl Settings {
     pub fn new() -> Self {
-        Self { prefs: serde_json::Map::new(), startup: false, momo: false, loaded: false, note: None, anilist: String::new(), steam_id: String::new(), steam_key: String::new(), boost: true, overlay: true }
+        Self { prefs: serde_json::Map::new(), startup: false, momo: false, loaded: false, note: None, anilist: String::new(), steam_id: String::new(), steam_key: String::new(), boost: true, overlay: true, project: String::new() }
     }
 
     fn load(&mut self, app: &tauri::AppHandle) {
@@ -59,6 +63,7 @@ impl Settings {
         self.steam_key = get("steam_key").unwrap_or_default();
         self.boost = get("game_boost").as_deref() != Some("0");
         self.overlay = get("game_overlay").as_deref() != Some("0");
+        self.project = get("dev_project").unwrap_or_default();
         self.loaded = true;
     }
 
@@ -90,7 +95,7 @@ impl Settings {
     }
 
     pub fn paint(&mut self, ui: &mut Ui, ctx: &mut Ctx) {
-        if !self.loaded {
+        if !self.loaded || RELOAD.swap(false, std::sync::atomic::Ordering::SeqCst) {
             self.load(ctx.app);
         }
         let a = ctx.area;
@@ -336,7 +341,44 @@ impl Settings {
             self.note = Some(if crate::wallpaper::restore(ctx.app) { "Your old wallpaper is back".into() } else { "Nothing to put back".into() });
         }
 
-        let foot = wp.bottom + 16.0;
+        // —— game dev ——
+        let dv = rect(a.left, wp.bottom + 18.0, a.right - a.left, 100.0);
+        ui.card(dv, 18.0, false);
+        ui.text("Game dev", rect(dv.left + 18.0, dv.top + 14.0, 300.0, 20.0), 14.5, 700, th::TEXT);
+        ui.para_lines(
+            "Your project folder, for the Git chip (Start → Taskbar settings → chips → Game dev). Builds (Unreal, Unity, MSBuild, cargo) are watched by themselves.",
+            dv.left + 18.0,
+            dv.top + 38.0,
+            dv.right - dv.left - 520.0,
+            11.5,
+            500,
+            th::MUTED,
+            3,
+        );
+        let (_, entered) = ui.field("set-project", rect(dv.right - 490.0, dv.top + 32.0, 290.0, 34.0), &mut self.project, r"C:\path	o\your\project");
+        if ui.button(rect(dv.right - 192.0, dv.top + 32.0, 84.0, 34.0), "Save", Btn::Ghost) || entered {
+            if let Some(db) = ctx.app.try_state::<crate::db::DbState>() {
+                let _ = crate::db::set_setting(&db.lock(), "dev_project", self.project.trim());
+            }
+            crate::devtools::set_project(&self.project);
+            self.note = Some("Project saved".into());
+        }
+        if ui.button(rect(dv.right - 100.0, dv.top + 32.0, 82.0, 34.0), "Browse…", Btn::Ghost) {
+            let app = ctx.app.clone();
+            std::thread::spawn(move || {
+                if let Some(d) = crate::wallpaper::pick(true) {
+                    let dir = d.to_string_lossy().to_string();
+                    if let Some(db) = app.try_state::<crate::db::DbState>() {
+                        let _ = crate::db::set_setting(&db.lock(), "dev_project", &dir);
+                    }
+                    crate::devtools::set_project(&dir);
+                    RELOAD.store(true, std::sync::atomic::Ordering::SeqCst);
+                    backup_note(format!("Project: {dir}"));
+                }
+            });
+        }
+
+        let foot = dv.bottom + 16.0;
         let line = self.note.clone().unwrap_or_else(|| "The taskbar's theme, island colours and chips are in Start → Taskbar settings.".into());
         ui.text(&line, rect(a.left, foot, a.right - a.left, 20.0), 12.0, 500, if self.note.is_some() { th::ACCENT } else { th::MUTED });
         ui.end_scroll("settings-page", foot + 40.0 - view.top);
