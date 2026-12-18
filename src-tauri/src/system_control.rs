@@ -368,8 +368,9 @@ function Pick-MediaSession($mgr) {
         default   { 100 }
       }
       $app = [string]$session.SourceAppUserModelId
-      if ($app -match 'Brave') { $score += 40 }
-      elseif ($app -match 'Chrome|Chromium|Edge|Opera|Vivaldi|Firefox') { $score += 25 }
+      # a music app first; browsers often say "playing" for a muted video or a forgotten tab
+      if ($app -match 'Spotify|AppleMusic|Apple\.Music|iTunes|Deezer|Tidal|AmazonMusic|YouTube Music|YTMusic|ZuneMusic|VLC|foobar|AIMP|MusicBee|Winamp|SoundCloud') { $score += 80 }
+      elseif ($app -match 'Brave|Chrome|Chromium|Edge|Opera|Vivaldi|Firefox|TheBrowserCompany') { $score -= 30 }
       try {
         $props = Await ($session.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
         $title = [string]$props.Title

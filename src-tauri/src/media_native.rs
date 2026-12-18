@@ -144,10 +144,18 @@ fn pick(manager: &Manager) -> windows::core::Result<Option<Session>> {
         let Some(mut score) = info.PlaybackStatus().ok().and_then(status_score) else { continue };
         let app = session.SourceAppUserModelId().map(|s| s.to_string()).unwrap_or_default();
         let lower = app.to_lowercase();
-        if lower.contains("brave") {
-            score += 40;
-        } else if ["chrome", "chromium", "edge", "opera", "vivaldi", "firefox"].iter().any(|b| lower.contains(b)) {
-            score += 25;
+        // A music app first: browsers often say "playing" for a muted video, a preview or a
+        // forgotten tab, and used to win over Spotify. A playing browser still beats a
+        // paused music app.
+        if MUSIC_APPS.iter().any(|m| lower.contains(m)) {
+            score += 80;
+        } else if BROWSERS.iter().any(|b| lower.contains(b)) {
+            score -= 30;
+        }
+        // the one already shown stays while it plays (no flipping between two players)
+        let playing = info.PlaybackStatus().ok() == Some(Status::Playing);
+        if playing && LAST.lock().ok().is_some_and(|l| l.as_deref() == Some(lower.as_str())) {
+            score += 150;
         }
         if let Ok(props) = session.TryGetMediaPropertiesAsync().and_then(|op| op.get()) {
             if !props.Title().map(|t| t.to_string()).unwrap_or_default().trim().is_empty() {
@@ -160,11 +168,27 @@ fn pick(manager: &Manager) -> windows::core::Result<Option<Session>> {
             best = Some((score, session));
         }
     }
-    Ok(match best {
+    let chosen = match best {
         Some((_, s)) => Some(s),
         None => manager.GetCurrentSession().ok(),
-    })
+    };
+    if let (Some(s), Ok(mut last)) = (&chosen, LAST.lock()) {
+        let playing = s.GetPlaybackInfo().ok().and_then(|i| i.PlaybackStatus().ok()) == Some(Status::Playing);
+        if playing {
+            *last = s.SourceAppUserModelId().ok().map(|a| a.to_string().to_lowercase());
+        }
+    }
+    Ok(chosen)
 }
+
+/// Players whose music the island shows first.
+const MUSIC_APPS: [&str; 16] = [
+    "spotify", "applemusic", "apple.music", "itunes", "deezer", "tidal", "amazonmusic", "youtube music", "ytmusic", "zunemusic", "vlc", "foobar", "aimp", "musicbee", "winamp", "soundcloud",
+];
+const BROWSERS: [&str; 8] = ["brave", "chrome", "chromium", "edge", "opera", "vivaldi", "firefox", "thebrowsercompany"];
+
+/// The app last shown playing (its id, lower case): it keeps the island while it plays.
+static LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 fn describe(session: &Session, with_cover: bool) -> windows::core::Result<Option<MediaSessionInfo>> {
     let status = session.GetPlaybackInfo()?.PlaybackStatus()?;
