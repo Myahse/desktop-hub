@@ -78,6 +78,25 @@ pub async fn menubar_foreground_app(app: AppHandle) -> Result<ForegroundApp, Str
         .map_err(|e| e.to_string())
 }
 
+/// The screen the taskbar is on (physical pixels); unset: the main screen.
+static BAR_MON: std::sync::Mutex<Option<(i32, i32, i32, i32)>> = std::sync::Mutex::new(None);
+
+/// The taskbar moved to another screen: that screen keeps the room for it, and the one it
+/// left gets all of its space back.
+pub fn set_bar_monitor(app: &AppHandle, left: i32, top: i32, right: i32, bottom: i32) {
+    let new = (left, top, right, bottom);
+    let old = BAR_MON.lock().ok().and_then(|mut m| m.replace(new));
+    if old == Some(new) {
+        return;
+    }
+    #[cfg(windows)]
+    if let Some((l, t, r, b)) = old {
+        windows_impl::set_work_area(windows::Win32::Foundation::RECT { left: l, top: t, right: r, bottom: b });
+    }
+    let app = app.clone();
+    std::thread::spawn(move || apply(&app));
+}
+
 pub fn on_shell_activated(app: &AppHandle) {
     SHELL_ACTIVE.store(true, Ordering::SeqCst);
     apply(app);
@@ -141,7 +160,13 @@ fn apply(app: &AppHandle) {
         // The screen the taskbar is on (the main one) and its scale. (This used to come
         // from the web shell window, which no longer exists: without it nothing was
         // reserved, so maximized windows ran under the bar.)
-        let Some((mon, scale)) = windows_impl::primary_monitor() else {
+        let Some((mon, scale)) = BAR_MON
+            .lock()
+            .ok()
+            .and_then(|m| *m)
+            .and_then(|(l, t, r, b)| windows_impl::monitor_of(windows::Win32::Foundation::RECT { left: l, top: t, right: r, bottom: b }))
+            .or_else(windows_impl::primary_monitor)
+        else {
             return;
         };
         let (left, top, right, bottom) = (mon.left, mon.top, mon.right, mon.bottom);
@@ -301,8 +326,29 @@ mod windows_impl {
         }
     }
 
+    /// A screen's full rectangle and scale, from any rectangle on it.
+    pub fn monitor_of(rc: RECT) -> Option<(RECT, f64)> {
+        use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+        unsafe {
+            let mon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if !GetMonitorInfoW(mon, &mut mi).as_bool() {
+                return None;
+            }
+            let (mut dx, mut dy) = (96u32, 96u32);
+            let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+            Some((mi.rcMonitor, dx.max(48) as f64 / 96.0))
+        }
+    }
+
     pub fn set_work_area(rc: RECT) {
-        let Some(old) = work_area() else {
+        // the work area of the screen this rectangle is on (not always the main one)
+        let old = unsafe {
+            let mon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if GetMonitorInfoW(mon, &mut mi).as_bool() { Some(mi.rcWork) } else { work_area() }
+        };
+        let Some(old) = old else {
             return;
         };
         if old == rc {

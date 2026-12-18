@@ -826,6 +826,9 @@ mod imp {
         focus_return: isize,
         scale: f32,
         mon: RECT,
+        /// "follow": the screen the pointer rested on, and how many ticks it has been elsewhere.
+        follow_mon: isize,
+        follow_wait: u8,
         apps: Vec<AppItem>,
         media: Option<MediaSessionInfo>,
         media_at: Instant,
@@ -916,19 +919,85 @@ mod imp {
     impl Bar {
         fn monitor(&mut self) {
             unsafe {
-                let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTOPRIMARY);
+                let mon = self.target_monitor();
                 let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
                 if GetMonitorInfoW(mon, &mut info).as_bool() {
                     self.mon = info.rcMonitor;
                 }
-                let dpi = GetDpiForWindow(self.hwnd);
+                // the scale of the screen it's going to (it may differ from the one it's on)
+                let (mut dx, mut dy) = (0u32, 0u32);
+                let _ = windows::Win32::UI::HiDpi::GetDpiForMonitor(mon, windows::Win32::UI::HiDpi::MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+                let dpi = if dx > 0 { dx } else { GetDpiForWindow(self.hwnd) };
                 self.scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
+                crate::menubar::set_bar_monitor(&self.app, self.mon.left, self.mon.top, self.mon.right, self.mon.bottom);
+            }
+        }
+
+        /// The screen the taskbar belongs on: the main one, the one the pointer rests on
+        /// ("follow"), or a chosen one ("1", "2"…, left to right).
+        unsafe fn target_monitor(&self) -> windows::Win32::Graphics::Gdi::HMONITOR {
+            use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, MonitorFromPoint, HDC, HMONITOR};
+            let primary = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+            match self.prefs.screen.as_str() {
+                "follow" => {
+                    if self.follow_mon != 0 {
+                        HMONITOR(self.follow_mon as *mut _)
+                    } else {
+                        primary
+                    }
+                }
+                n if n.parse::<usize>().is_ok() => {
+                    unsafe extern "system" fn each(m: HMONITOR, _: HDC, r: *mut RECT, lp: LPARAM) -> windows::core::BOOL {
+                        let v = &mut *(lp.0 as *mut Vec<(i32, HMONITOR)>);
+                        v.push(((*r).left, m));
+                        windows::core::BOOL(1)
+                    }
+                    let mut all: Vec<(i32, HMONITOR)> = Vec::new();
+                    let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut all as *mut _ as isize));
+                    all.sort_by_key(|(l, _)| *l);
+                    let i = n.parse::<usize>().unwrap_or(1).saturating_sub(1);
+                    all.get(i).map(|(_, m)| *m).unwrap_or(primary)
+                }
+                _ => primary,
+            }
+        }
+
+        /// "follow": the pointer rested a second on another screen: the bar moves there.
+        fn follow_pointer(&mut self) {
+            if self.prefs.screen != "follow" || self.popover.is_some() || self.dropping {
+                return;
+            }
+            unsafe {
+                use windows::Win32::Graphics::Gdi::MonitorFromPoint;
+                let mut p = POINT::default();
+                if windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p).is_err() || windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x01) < 0 {
+                    return;
+                }
+                let m = MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY).0 as isize;
+                let current = if self.follow_mon != 0 { self.follow_mon } else { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY).0 as isize };
+                if m == current {
+                    self.follow_wait = 0;
+                    return;
+                }
+                self.follow_wait += 1;
+                if self.follow_wait >= 2 {
+                    self.follow_wait = 0;
+                    self.follow_mon = m;
+                    self.monitor();
+                    self.layout();
+                    self.moving = true;
+                }
             }
         }
 
         fn reload_settings(&mut self) {
+            let screen_was = self.prefs.screen.clone();
             self.prefs = parse_prefs(setting(&self.app, "dock_always"), setting(&self.app, "dock_bar_prefs"));
             super::overview::set_corners(&self.prefs.corners);
+            if self.prefs.screen != screen_was && !self.hwnd.is_invalid() {
+                self.follow_mon = 0;
+                self.monitor();
+            }
             self.auto_hide = self.prefs.auto_hide;
             self.m = metrics(&self.prefs.size);
             self.th = theme(&self.prefs.theme);
@@ -3028,6 +3097,7 @@ mod imp {
                 }
                 WM_TIMER => {
                     self.refresh_trash(false);
+                    self.follow_pointer();
                     // the island's timer counts down each second
                     if crate::notch_native::timer().is_some() || crate::screen_rec::recording().is_some() || crate::screen_rec::take_done_peek() {
                         if let Some(i) = self.island.as_mut() {
@@ -3343,6 +3413,8 @@ mod imp {
                 focus_return: 0,
                 scale: 1.0,
                 mon: RECT::default(),
+                follow_mon: 0,
+                follow_wait: 0,
                 apps: Vec::new(),
                 media: None,
                 media_at: Instant::now(),

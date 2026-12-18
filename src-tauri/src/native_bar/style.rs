@@ -188,6 +188,8 @@ pub struct Prefs {
     /// What each screen corner does (top-left, top-right, bottom-left, bottom-right):
     /// "off", "overview", "desktop", "start" or "search".
     pub corners: [String; 4],
+    /// Which screen the taskbar is on: "main", "follow" (where the pointer is), or "1", "2"…
+    pub screen: String,
     /// Island parts you can switch off (Hub → Settings).
     pub island_clip: bool,
     pub island_calls: bool,
@@ -210,6 +212,7 @@ impl Default for Prefs {
             live_city: String::new(),
             island: "black".into(),
             corners: ["overview".into(), "desktop".into(), "start".into(), "search".into()],
+            screen: "main".into(),
             island_clip: true,
             island_calls: true,
             island_meetings: true,
@@ -233,6 +236,9 @@ pub fn parse_prefs(always: Option<String>, json: Option<String>) -> Prefs {
         }
         if let Some(c) = s("island") {
             p.island = c;
+        }
+        if let Some(c) = s("screen") {
+            p.screen = c;
         }
         let flag = |k: &str| v.get(k).and_then(|x| x.as_bool()).unwrap_or(true);
         p.island_clip = flag("islandClip");

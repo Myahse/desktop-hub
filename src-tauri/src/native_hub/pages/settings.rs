@@ -161,8 +161,35 @@ impl Settings {
             self.save(ctx.app, "corners", serde_json::Value::Array(list));
         }
 
+        // —— screens: which one the taskbar and island are on ——
+        let scr = rect(a.left, left.bottom.max(right.bottom) + 18.0, a.right - a.left, 96.0);
+        ui.card(scr, 18.0, false);
+        ui.text("Screens", rect(scr.left + 18.0, scr.top + 14.0, 300.0, 20.0), 14.5, 700, th::TEXT);
+        let screens = unsafe { windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(windows::Win32::UI::WindowsAndMessaging::SM_CMONITORS) }.max(1) as usize;
+        let hint = if screens > 1 {
+            format!("{screens} screens. The taskbar and the island go where you choose; widgets stay on the main screen.")
+        } else {
+            "One screen connected. With more, the taskbar can follow your mouse or stay on one of them.".to_string()
+        };
+        ui.text(&hint, rect(scr.left + 18.0, scr.top + 36.0, scr.right - scr.left - 36.0, 18.0), 11.5, 500, th::MUTED);
+        let current = self.prefs.get("screen").and_then(|v| v.as_str()).unwrap_or("main").to_string();
+        let mut opts: Vec<(String, String)> = vec![("main".into(), "Main screen".into()), ("follow".into(), "Follow the mouse".into())];
+        if screens > 1 {
+            for i in 1..=screens.min(4) {
+                opts.push((i.to_string(), format!("Screen {i}")));
+            }
+        }
+        let mut x = scr.left + 18.0;
+        for (id, label) in opts {
+            let w = ui.width(&label, 12.5, 600) + 30.0;
+            if ui.button(rect(x, scr.top + 56.0, w, 30.0), &label, if current == id { Btn::Primary } else { Btn::Ghost }) {
+                self.save(ctx.app, "screen", serde_json::Value::String(id.clone()));
+            }
+            x += w + 8.0;
+        }
+
         // —— below: Momo, updates ——
-        let top = left.bottom.max(right.bottom) + 18.0;
+        let top = scr.bottom + 18.0;
         let momo = rect(a.left, top, half, 128.0);
         ui.card(momo, 18.0, false);
         ui.text("Momo's brain", rect(momo.left + 18.0, momo.top + 14.0, half - 36.0, 20.0), 14.5, 700, th::TEXT);
