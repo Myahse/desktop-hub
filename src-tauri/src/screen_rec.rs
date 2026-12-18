@@ -2,7 +2,7 @@
 //!
 //! Frames come from Windows' own screen capture (the one with the privacy border) and go
 //! straight to the graphics card's H.264 encoder through Media Foundation, so the picture
-//! never passes through the processor. Video only (no sound) for now.
+//! never passes through the processor. With the sound the PC plays (not the microphone).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -91,6 +91,99 @@ mod win {
 
     const FPS: u32 = 30;
 
+    /// What the PC plays, captured as it plays (Windows' "loopback" of the speakers):
+    /// 16-bit stereo samples piling up in `buf` until the recorder takes them.
+    struct Loopback {
+        rate: u32,
+        buf: std::sync::Arc<std::sync::Mutex<Vec<i16>>>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Drop for Loopback {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn loopback() -> Option<Loopback> {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex};
+        use windows::Win32::Media::Audio::{
+            eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
+            AUDCLNT_STREAMFLAGS_LOOPBACK,
+        };
+        use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
+        let buf = Arc::new(Mutex::new(Vec::<i16>::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::sync_channel::<u32>(1);
+        let (b2, s2) = (buf.clone(), stop.clone());
+        std::thread::Builder::new()
+            .name("rec-sound".into())
+            .spawn(move || unsafe {
+                let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+                let go = || -> windows::core::Result<(IAudioClient, IAudioCaptureClient, u32, u16, bool)> {
+                    let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+                    let dev = en.GetDefaultAudioEndpoint(eRender, eConsole)?;
+                    let client: IAudioClient = dev.Activate(CLSCTX_ALL, None)?;
+                    let fmt = client.GetMixFormat()?;
+                    let (rate, ch, bits, tag) = ((*fmt).nSamplesPerSec, (*fmt).nChannels, (*fmt).wBitsPerSample, (*fmt).wFormatTag);
+                    // float (plain, or "extensible" at 32 bits) or 16-bit whole numbers
+                    let float = tag == 3 || (tag == 0xFFFE && bits == 32);
+                    let r = client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 10_000_000, 0, fmt, None);
+                    CoTaskMemFree(Some(fmt as *const _));
+                    r?;
+                    if !float && bits != 16 {
+                        return Err(windows::core::Error::from_win32());
+                    }
+                    let cap: IAudioCaptureClient = client.GetService()?;
+                    client.Start()?;
+                    Ok((client, cap, rate, ch, float))
+                };
+                let Ok((client, cap, rate, ch, float)) = go() else {
+                    let _ = tx.send(0);
+                    return;
+                };
+                let _ = tx.send(rate);
+                let ch = ch.max(1) as usize;
+                while !s2.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(10));
+                    while cap.GetNextPacketSize().unwrap_or(0) > 0 {
+                        let mut data: *mut u8 = std::ptr::null_mut();
+                        let (mut frames, mut flags) = (0u32, 0u32);
+                        if cap.GetBuffer(&mut data, &mut frames, &mut flags, None, None).is_err() {
+                            break;
+                        }
+                        let n = frames as usize;
+                        let mut out = Vec::with_capacity(n * 2);
+                        let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null();
+                        for f in 0..n {
+                            for c in 0..2 {
+                                // mono plays on both sides; more channels: the first two
+                                let src = c.min(ch - 1);
+                                let v = if silent {
+                                    0
+                                } else if float {
+                                    let x = *(data as *const f32).add(f * ch + src);
+                                    (x.clamp(-1.0, 1.0) * 32767.0) as i16
+                                } else {
+                                    *(data as *const i16).add(f * ch + src)
+                                };
+                                out.push(v);
+                            }
+                        }
+                        let _ = cap.ReleaseBuffer(frames);
+                        if let Ok(mut b) = b2.lock() {
+                            b.extend_from_slice(&out);
+                        }
+                    }
+                }
+                let _ = client.Stop();
+            })
+            .ok()?;
+        let rate = rx.recv_timeout(Duration::from_secs(3)).ok().filter(|r| *r == 44100 || *r == 48000)?;
+        Some(Loopback { rate, buf, stop })
+    }
+
     pub fn record(path: &std::path::Path) -> Result<(), String> {
         unsafe { run(path) }.map_err(|e| e.message().to_string())
     }
@@ -165,6 +258,32 @@ mod win {
             input.SetUINT64(&MF_MT_FRAME_RATE, rate)?;
             input.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)?;
             writer.SetInputMediaType(stream, &input, None)?;
+
+            // the sound the PC plays, as AAC beside the picture (left out if it can't be had)
+            let sound = loopback().and_then(|lb| {
+                let add = || -> windows::core::Result<u32> {
+                    let out = MFCreateMediaType()?;
+                    out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+                    out.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
+                    out.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, lb.rate)?;
+                    out.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+                    out.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+                    out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)?;
+                    let s = writer.AddStream(&out)?;
+                    let inp = MFCreateMediaType()?;
+                    inp.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+                    inp.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
+                    inp.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, lb.rate)?;
+                    inp.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+                    inp.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+                    inp.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
+                    inp.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, lb.rate * 4)?;
+                    writer.SetInputMediaType(s, &inp, None)?;
+                    Ok(s)
+                };
+                add().ok().map(|s| (s, lb))
+            });
+            let mut sound_written: u64 = 0;
             writer.BeginWriting()?;
 
             // our own copy of each frame (the capture reuses its textures)
@@ -208,6 +327,12 @@ mod win {
                     if last.is_none() {
                         start = Instant::now();
                         n = 0;
+                        // the sound starts with the picture too
+                        if let Some((_, lb)) = sound.as_ref() {
+                            if let Ok(mut b) = lb.buf.lock() {
+                                b.clear();
+                            }
+                        }
                     }
                     let access: IDirect3DDxgiInterfaceAccess = f.Surface()?.cast()?;
                     let src: ID3D11Texture2D = access.GetInterface()?;
@@ -233,6 +358,32 @@ mod win {
                 sample.SetSampleDuration(frame_len)?;
                 writer.WriteSample(stream, &sample)?;
                 n += 1;
+                // the sound so far; silence fills the gaps (nothing playing sends nothing)
+                if let Some((astream, lb)) = sound.as_ref() {
+                    let rate = lb.rate as u64;
+                    let mut pcm: Vec<i16> = lb.buf.lock().map(|mut b| std::mem::take(&mut *b)).unwrap_or_default();
+                    let expected = (start.elapsed().as_secs_f64() * rate as f64) as u64;
+                    let have = sound_written + pcm.len() as u64 / 2;
+                    if have + rate / 10 < expected {
+                        pcm.extend(std::iter::repeat(0).take(((expected - have) * 2) as usize));
+                    }
+                    let frames = pcm.len() as u64 / 2;
+                    if frames > 0 {
+                        let bytes = (frames * 4) as u32;
+                        let mb = MFCreateMemoryBuffer(bytes)?;
+                        let mut p: *mut u8 = std::ptr::null_mut();
+                        mb.Lock(&mut p, None, None)?;
+                        std::ptr::copy_nonoverlapping(pcm.as_ptr() as *const u8, p, bytes as usize);
+                        mb.Unlock()?;
+                        mb.SetCurrentLength(bytes)?;
+                        let s = MFCreateSample()?;
+                        s.AddBuffer(&mb)?;
+                        s.SetSampleTime((sound_written * 10_000_000 / rate) as i64)?;
+                        s.SetSampleDuration((frames * 10_000_000 / rate) as i64)?;
+                        writer.WriteSample(*astream, &s)?;
+                        sound_written += frames;
+                    }
+                }
             }
             let _ = session.Close();
             writer.Finalize()?;
