@@ -255,3 +255,94 @@ pub fn open_link(url: &str) {
         let _ = std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", url]).spawn();
     }
 }
+
+// ——— Earbuds' battery ———
+
+/// The battery (0–100) of the Bluetooth device whose name matches `name`, as Windows
+/// reports it for headsets and earbuds. None if it doesn't report one.
+#[cfg(windows)]
+pub fn bt_battery(name: &str) -> Option<u8> {
+    use windows::core::{GUID, PCWSTR};
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW, SetupDiGetDevicePropertyW, SetupDiGetDeviceRegistryPropertyW, DIGCF_ALLCLASSES,
+        DIGCF_PRESENT, SPDRP_FRIENDLYNAME, SP_DEVINFO_DATA,
+    };
+    use windows::Win32::Devices::Properties::DEVPROPTYPE;
+    use windows::Win32::Foundation::DEVPROPKEY;
+    let key = DEVPROPKEY { fmtid: GUID::from_u128(0x104ea319_6ee2_4701_bd47_8ddbf425bbe5), pid: 2 };
+    let want = device_key(name);
+    if want.len() < 3 {
+        return None;
+    }
+    unsafe {
+        let set = SetupDiGetClassDevsW(None, PCWSTR::null(), None, DIGCF_ALLCLASSES | DIGCF_PRESENT).ok()?;
+        let mut found = None;
+        let mut i = 0;
+        loop {
+            let mut d = SP_DEVINFO_DATA { cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32, ..Default::default() };
+            if SetupDiEnumDeviceInfo(set, i, &mut d).is_err() {
+                break;
+            }
+            i += 1;
+            let mut t = DEVPROPTYPE(0);
+            let mut b = [0u8; 4];
+            if SetupDiGetDevicePropertyW(set, &d, &key, &mut t, Some(&mut b), None, 0).is_err() {
+                continue;
+            }
+            let mut nb = [0u8; 512];
+            if SetupDiGetDeviceRegistryPropertyW(set, &d, SPDRP_FRIENDLYNAME, None, Some(&mut nb), None).is_err() {
+                continue;
+            }
+            let w: Vec<u16> = nb.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+            let have = device_key(&String::from_utf16_lossy(&w));
+            if have.len() >= 3 && (have.contains(&want) || want.contains(&have)) {
+                found = Some(b[0].min(100));
+                break;
+            }
+        }
+        let _ = SetupDiDestroyDeviceInfoList(set);
+        found
+    }
+}
+
+#[cfg(not(windows))]
+pub fn bt_battery(_name: &str) -> Option<u8> {
+    None
+}
+
+/// "Headphones (Galaxy Buds2 Hands-Free AG)" → "galaxybuds2": what two names of one
+/// device have in common.
+fn device_key(name: &str) -> String {
+    let inner = match (name.find('('), name.rfind(')')) {
+        (Some(a), Some(b)) if b > a + 1 => &name[a + 1..b],
+        _ => name,
+    };
+    let mut l = inner.to_lowercase();
+    for tail in ["hands-free ag audio", "hands-free ag", "hands-free", "stereo", "avrcp transport", " le"] {
+        if let Some(i) = l.find(tail) {
+            l.truncate(i);
+        }
+    }
+    l.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+// ——— How long you've been at it ———
+
+/// Milliseconds since the last key or mouse input.
+#[cfg(windows)]
+pub fn idle_ms() -> u64 {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    unsafe {
+        let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+        if !GetLastInputInfo(&mut li).as_bool() {
+            return 0;
+        }
+        GetTickCount().wrapping_sub(li.dwTime) as u64
+    }
+}
+
+#[cfg(not(windows))]
+pub fn idle_ms() -> u64 {
+    0
+}

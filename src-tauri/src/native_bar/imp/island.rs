@@ -92,6 +92,14 @@ struct Incoming {
     meeting: Option<Option<crate::island_extras::Meeting>>,
     /// Something new was copied.
     clip: Option<String>,
+    /// The power plug went in or out.
+    power: bool,
+    /// (testing) show the charging card as if just plugged in
+    probe_charge: bool,
+    /// Earbuds (or another audio device) came on: name, battery.
+    earbuds: Vec<(String, Option<u8>)>,
+    /// Momo says something (a reminder, a note, a nudge).
+    momo: Vec<(String, String)>,
 }
 
 /// The brightness changed (from the taskbar window's power event): 0–100.
@@ -100,6 +108,26 @@ pub(in crate::native_bar) fn brightness_changed(level: u32) {
 }
 
 static INCOMING: Mutex<Option<Incoming>> = Mutex::new(None);
+
+/// The power plug went in or out (from the taskbar's power event).
+pub(in crate::native_bar) fn power_changed() {
+    incoming(|inc| inc.power = true);
+}
+
+/// Momo pops his head out of the island to say this (from any thread).
+pub fn momo_toast(title: &str, body: &str) {
+    let (title, body) = (title.to_string(), body.to_string());
+    incoming(move |inc| inc.momo.push((title, body)));
+}
+
+/// Momo's picture, as a data URI (once).
+fn momo_uri() -> &'static str {
+    static URI: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    URI.get_or_init(|| {
+        use base64::Engine;
+        format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(include_bytes!("../../../../public/shijima/momo.png")))
+    })
+}
 
 /// Shows a short note grown out of the notch (from any thread).
 pub fn notch_toast(title: &str, body: &str, svg: &'static str) {
@@ -187,6 +215,36 @@ pub(super) fn start_feeds(app: &AppHandle) -> tauri::EventId {
             }
             if let Some(text) = crate::shelf::clipboard_text().map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty()) {
                 incoming(|inc| inc.clip = Some(text));
+            }
+        }
+    });
+    // LUCENT_PROBE_ISLAND=1: shows each kind of card once, for testing and screenshots
+    if std::env::var("LUCENT_PROBE_ISLAND").is_ok_and(|v| v == "1") {
+        let _ = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(14));
+            momo_toast("Momo reminds you", "Stretch your legs");
+            std::thread::sleep(Duration::from_secs(9));
+            incoming(|inc| inc.earbuds.push(("Galaxy Buds2 (test)".into(), Some(80))));
+            std::thread::sleep(Duration::from_secs(6));
+            incoming(|inc| inc.probe_charge = true);
+        });
+    }
+    // Momo's nudge after a long stretch of work (only when he's out).
+    let _ = std::thread::Builder::new().name("island-stretch".into()).spawn(|| {
+        let mut since = Instant::now();
+        while RUNNING.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_secs(60));
+            // five minutes away from the keyboard is a break
+            if crate::island_extras::idle_ms() > 5 * 60 * 1000 {
+                since = Instant::now();
+                continue;
+            }
+            let worked = since.elapsed();
+            if worked >= Duration::from_secs(100 * 60) && ISLAND_ON.load(Ordering::SeqCst) && crate::pet::is_running() && !crate::island_extras::focus_on() {
+                since = Instant::now();
+                let mins = worked.as_secs() / 60;
+                momo_toast("Momo", &format!("You've been at it for {} h {:02}. Stretch with me?", mins / 60, mins % 60));
+                crate::momo_link::send("notify");
             }
         }
     });
@@ -280,6 +338,8 @@ struct Toast {
     until: Option<Instant>,
     /// Clicking it opens this notch panel tab (instead of just closing it).
     open: Option<&'static str>,
+    /// A battery level to show (charging, earbuds).
+    pct: Option<u8>,
 }
 
 #[derive(Clone, Copy)]
@@ -1068,6 +1128,7 @@ impl Bar {
                     dur: Duration::from_secs(6),
                     until: None,
                 open: None,
+                pct: None,
                 });
             }
         }
@@ -1246,6 +1307,35 @@ impl Bar {
         if let Some(m) = inc.meeting {
             isl.meeting = m;
         }
+        if inc.power {
+            let was = isl.battery.map(|(_, c)| c).unwrap_or(true);
+            isl.battery = battery_now();
+            isl.battery_at = Instant::now();
+            if let Some((pct, true)) = isl.battery {
+                if !was {
+                    isl.toasts.push_back(Toast { icon: None, svg: "battery", title: "Charging".into(), body: format!("{pct}%"), tint: (48, 209, 88), dur: Duration::from_millis(2600), until: None, open: None, pct: Some(pct) });
+                }
+            }
+        }
+        if inc.probe_charge {
+            isl.toasts.push_back(Toast { icon: None, svg: "battery", title: "Charging".into(), body: "76%".into(), tint: (48, 209, 88), dur: Duration::from_millis(2600), until: None, open: None, pct: Some(76) });
+        }
+        for (name, pct) in inc.earbuds {
+            isl.toasts.push_back(Toast {
+                icon: None,
+                svg: "headphones",
+                title: "Connected".into(),
+                body: name,
+                tint: (143, 212, 168),
+                dur: Duration::from_secs(4),
+                until: None,
+                open: None,
+                pct,
+            });
+        }
+        for (title, body) in inc.momo {
+            isl.toasts.push_back(Toast { icon: None, svg: "momo", title, body, tint: (255, 179, 64), dur: Duration::from_secs(7), until: None, open: None, pct: None });
+        }
         if let Some(text) = inc.clip {
             let short: String = text.chars().take(70).collect();
             // a new copy replaces a "Copied" still showing
@@ -1259,6 +1349,7 @@ impl Bar {
                 dur: Duration::from_millis(2200),
                 until: None,
                 open: Some("clipboard"),
+                pct: None,
             });
         }
         if let Some(call) = inc.call {
@@ -1279,6 +1370,7 @@ impl Bar {
                 dur: Duration::from_secs(3),
                 until: None,
                 open: None,
+                pct: None,
             });
         }
         let now = Instant::now();
@@ -1292,6 +1384,22 @@ impl Bar {
             if connected {
                 crate::momo_link::send("usb");
             }
+            // earbuds and headsets: a card with their battery, once Windows knows it
+            if connected && matches!(e.kind.as_str(), "AudioEndpoint" | "Bluetooth") {
+                let name = e.device.clone();
+                std::thread::spawn(move || {
+                    let mut pct = None;
+                    for _ in 0..3 {
+                        pct = crate::island_extras::bt_battery(&name);
+                        if pct.is_some() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(1500));
+                    }
+                    incoming(|inc| inc.earbuds.push((name, pct)));
+                });
+                continue;
+            }
             isl.toasts.push_back(Toast {
                 icon: None,
                 svg: device_icon(&e.kind),
@@ -1301,6 +1409,7 @@ impl Bar {
                 dur: Duration::from_secs(4),
                 until: None,
                 open: None,
+                pct: None,
             });
         }
         if let Some(badges) = inc.badges {
@@ -1327,6 +1436,7 @@ impl Bar {
                         dur: Duration::from_secs(5),
                         until: None,
                 open: None,
+                pct: None,
                     });
                 }
                 seen.insert(b.app_id, b.count);
@@ -2076,6 +2186,36 @@ impl Bar {
     fn paint_island_toast(&mut self, isl: &Island, dc: &ID2D1DeviceContext, tw: f32) {
         let Some(t) = isl.toasts.front() else { return };
         let (title, body, svg, tint) = (t.title.clone(), t.body.clone(), t.svg, t.tint);
+        let pct = t.pct;
+        let shown_for = t.until.map(|u| (t.dur.as_secs_f32() - u.saturating_duration_since(Instant::now()).as_secs_f32()).max(0.0)).unwrap_or(0.0);
+        if svg == "momo" {
+            // Momo pops up from the island's bottom edge, bobbing a little
+            if let Some(bmp) = self.icon_bitmap(momo_uri()) {
+                let rise = 1.0 - (1.0 - (shown_for / 0.45).min(1.0)).powi(3);
+                let bob = (shown_for * 3.2).sin() * 1.5 * rise;
+                let (w, h) = (48.0, 43.0);
+                let y = 60.0 - h * rise * 0.95 + bob;
+                Gfx::draw_bitmap(dc, &bmp, rect(8.0, y, w, h), 1.0, None);
+            }
+            text(&mut self.gfx, dc, &title, rect(62.0, 10.0, tw - 78.0, 21.0), 13.5, 700, false, rgba(tint.0, tint.1, tint.2, 1.0));
+            text(&mut self.gfx, dc, &body, rect(62.0, 30.0, tw - 78.0, 19.0), 12.0, 500, false, rgba(235, 235, 245, 0.75));
+            return;
+        }
+        if svg == "battery" {
+            let p = pct.unwrap_or(0);
+            // the fill grows in as it opens
+            let grow = (shown_for / 0.6).min(1.0);
+            battery_glyph(&self.gfx, dc, 14.0, 30.0, 34.0, ((p as f32) * grow) as u8, true);
+            text(&mut self.gfx, dc, &title, rect(62.0, 10.0, tw - 78.0, 21.0), 13.5, 700, false, rgba(tint.0, tint.1, tint.2, 1.0));
+            text(&mut self.gfx, dc, &body, rect(62.0, 30.0, tw - 78.0, 19.0), 12.0, 600, false, rgba(255, 255, 255, 0.85));
+            return;
+        }
+        if let Some(p) = pct {
+            // a device's own battery, at the right
+            battery_glyph(&self.gfx, dc, tw - 46.0, 30.0, 24.0, p, false);
+            text_right(&mut self.gfx, dc, &format!("{p}%"), tw - 52.0, 20.0, 20.0, 12.0, 600, rgba(255, 255, 255, 0.9));
+        }
+        let tw = if pct.is_some() { tw - 70.0 } else { tw };
         let bitmap = t.icon.clone().and_then(|uri| self.icon_bitmap(&uri));
         let art = rect(14.0, 14.0, 32.0, 32.0);
         match bitmap {
@@ -2395,7 +2535,7 @@ impl Bar {
 
     fn toast_now(&mut self, icon: Option<String>, svg: &'static str, title: String, body: String, tint: (u8, u8, u8), secs: u64) {
         let Some(isl) = self.island.as_mut() else { return };
-        isl.toasts.push_back(Toast { icon, svg, title, body, tint, dur: Duration::from_secs(secs), until: None, open: None });
+        isl.toasts.push_back(Toast { icon, svg, title, body, tint, dur: Duration::from_secs(secs), until: None, open: None, pct: None });
         isl.busy = true;
     }
 
@@ -2769,10 +2909,10 @@ impl Bar {
                         let apps: Vec<String> = held.iter().take(3).map(|(a, n)| format!("{a} {n}")).collect();
                         format!("{total} message{} · {}", if total == 1 { "" } else { "s" }, apps.join(", "))
                     };
-                    isl.toasts.push_back(Toast { icon: None, svg: "moon", title: "While you focused".into(), body, tint: (167, 165, 255), dur: Duration::from_secs(6), until: None, open: None });
+                    isl.toasts.push_back(Toast { icon: None, svg: "moon", title: "While you focused".into(), body, tint: (167, 165, 255), dur: Duration::from_secs(6), until: None, open: None, pct: None });
                 } else {
                     crate::island_extras::focus_start();
-                    isl.toasts.push_back(Toast { icon: None, svg: "moon", title: "Focus is on".into(), body: "Messages will wait for you".into(), tint: (167, 165, 255), dur: Duration::from_secs(3), until: None, open: None });
+                    isl.toasts.push_back(Toast { icon: None, svg: "moon", title: "Focus is on".into(), body: "Messages will wait for you".into(), tint: (167, 165, 255), dur: Duration::from_secs(3), until: None, open: None, pct: None });
                 }
                 isl.grow = Grow::Compact;
                 isl.hover = false;

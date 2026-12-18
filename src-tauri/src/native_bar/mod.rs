@@ -146,11 +146,11 @@ pub fn native_bar_refresh() {
 }
 
 #[cfg(windows)]
-pub use imp::notch_toast;
+pub use imp::{momo_toast, notch_toast};
 
 #[cfg(windows)]
 mod imp {
-    pub use island::notch_toast;
+    pub use island::{momo_toast, notch_toast};
     mod bulge;
     mod chips;
     mod dragout;
@@ -2839,6 +2839,11 @@ mod imp {
                 WM_MOUSELEAVE => {
                     self.on_leave();
                     Some(LRESULT(0))
+                }
+                // WM_POWERBROADCAST / PBT_APMPOWERSTATUSCHANGE: plugged in or out
+                0x0218 if wparam.0 == 0x000A => {
+                    island::power_changed();
+                    Some(LRESULT(1))
                 }
                 // WM_POWERBROADCAST / PBT_POWERSETTINGCHANGE: the brightness changed
                 0x0218 if wparam.0 == 0x8013 => {

@@ -136,14 +136,9 @@ pub fn listen() {
                     let Some(n) = v.get("island") else { continue };
                     let title = n["title"].as_str().unwrap_or("Momo");
                     let body = n["body"].as_str().unwrap_or("");
-                    let icon = match n["icon"].as_str() {
-                        Some("bell") => "bell",
-                        Some("calendar") => "calendar",
-                        Some("mail") => "mail",
-                        _ => "note",
-                    };
+                    // Momo says it himself: he peeks out of the island
                     #[cfg(windows)]
-                    crate::native_bar::notch_toast(title, body, icon);
+                    crate::native_bar::momo_toast(title, body);
                 }
             }
         }
