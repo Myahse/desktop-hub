@@ -78,6 +78,8 @@ static ISLAND_ON: AtomicBool = AtomicBool::new(false);
 struct Incoming {
     /// Short notes from elsewhere in the app (the notch panel's tools): title, body, icon.
     notes: Vec<(String, String, &'static str)>,
+    /// Notes that do something when clicked: title, body, icon, action ("update").
+    actions: Vec<(String, String, &'static str, &'static str)>,
     download: Option<Option<crate::island_signals::IslandDownloadProgress>>,
     hardware: Vec<crate::island_signals::IslandHardwareEvent>,
     badges: Option<Vec<crate::system_notifications::SystemNotificationBadge>>,
@@ -133,6 +135,12 @@ fn momo_uri() -> &'static str {
 pub fn notch_toast(title: &str, body: &str, svg: &'static str) {
     let (title, body) = (title.to_string(), body.to_string());
     incoming(move |inc| inc.notes.push((title, body, svg)));
+}
+
+/// A note that does something when clicked (from any thread): "update" installs the update.
+pub fn notch_toast_action(title: &str, body: &str, svg: &'static str, action: &'static str) {
+    let (title, body) = (title.to_string(), body.to_string());
+    incoming(move |inc| inc.actions.push((title, body, svg, action)));
 }
 
 fn incoming(f: impl FnOnce(&mut Incoming)) {
@@ -1494,6 +1502,19 @@ impl Bar {
                 isl.call_at = Instant::now();
             }
             isl.call = call;
+        }
+        for (title, body, svg, action) in inc.actions {
+            isl.toasts.push_back(Toast {
+                icon: None,
+                svg,
+                title,
+                body,
+                tint: (120, 200, 255),
+                dur: Duration::from_secs(12),
+                until: None,
+                open: Some(action),
+                pct: None,
+            });
         }
         for (title, body, svg) in inc.notes {
             crate::momo_link::send("notify");
@@ -3239,6 +3260,11 @@ impl Bar {
                             crate::screen_rec::reveal(&p);
                         }
                         isl.toasts.clear();
+                        return;
+                    }
+                    if isl.toasts.front().and_then(|t| t.open) == Some("update") {
+                        isl.toasts.clear();
+                        crate::updater::install();
                         return;
                     }
                     if let Some(tab) = isl.toasts.front().and_then(|t| t.open) {

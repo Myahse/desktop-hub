@@ -146,11 +146,11 @@ pub fn native_bar_refresh() {
 }
 
 #[cfg(windows)]
-pub use imp::{momo_toast, notch_toast};
+pub use imp::{momo_toast, notch_toast, notch_toast_action};
 
 #[cfg(windows)]
 mod imp {
-    pub use island::{momo_toast, notch_toast};
+    pub use island::{momo_toast, notch_toast, notch_toast_action};
     mod bulge;
     mod chips;
     mod dragout;

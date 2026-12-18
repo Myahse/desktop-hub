@@ -10,6 +10,7 @@ mod game;
 mod game_mode;
 mod memory;
 mod momo_link;
+mod updater;
 mod gmail_imap;
 mod models;
 pub mod native;
@@ -110,6 +111,7 @@ pub fn run() {
                 true,
                 None::<&str>,
             )?;
+            let update_i = MenuItem::with_id(app, "check_update", "Check for updates", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[
                 &show_i,
@@ -117,6 +119,7 @@ pub fn run() {
                 &hide_i,
                 &restore_i,
                 &pause_i,
+                &update_i,
                 &quit_i,
             ])?;
 
@@ -155,6 +158,7 @@ pub fn run() {
                         let app = app.clone();
                         thread::spawn(move || pin::shutdown_desktop_layer(&app));
                     }
+                    "check_update" => updater::check_now(),
                     "quit" => {
                         let app = app.clone();
                         thread::spawn(move || {
@@ -176,6 +180,7 @@ pub fn run() {
                 })
                 .build(app)?;
             boot_log::step("setup:tray");
+            updater::start(app.handle().clone());
 
             native::prepare_overlay_windows(app.handle());
 
