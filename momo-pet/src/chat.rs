@@ -176,7 +176,13 @@ impl Chat {
             }
             SendMessageW(input, 0x00C5 /* EM_LIMITTEXT */, Some(WPARAM(600)), None);
             INPUT_HWND.store(input.0 as isize, Ordering::Relaxed);
-            Chat { hwnd, log, input, open: false, history: Vec::new(), shown: String::new(), waiting: false, size, at: (i32::MIN, 0) }
+            let mut chat = Chat { hwnd, log, input, open: false, history: load_history(), shown: String::new(), waiting: false, size, at: (i32::MIN, 0) };
+            // the last few lines of your talk, so the bubble picks up where you left it
+            let recent: Vec<(String, String)> = chat.history.iter().rev().take(6).rev().cloned().collect();
+            for (role, text) in recent {
+                chat.add(if role == "user" { "You:" } else { "Momo:" }, &text);
+            }
+            chat
         }
     }
 
@@ -310,6 +316,7 @@ impl Chat {
             return;
         }
         self.history.push(("user".into(), text.to_string()));
+        save_history(&self.history);
         self.waiting = true;
         self.add("Momo:", "\u{2026}");
         self.set_hint("thinking\u{2026}");
@@ -327,14 +334,41 @@ impl Chat {
         }
         self.add("Momo:", text);
         self.history.push(("assistant".into(), text.to_string()));
-        if self.history.len() > 30 {
-            self.history.drain(..self.history.len() - 30);
+        if self.history.len() > 40 {
+            self.history.drain(..self.history.len() - 40);
         }
+        save_history(&self.history);
         self.set_hint("Enter to send \u{00B7} Esc to close");
     }
 
     /// something he wants to tell you (a reminder, a note he took)
     pub fn tell(&mut self, text: &str) {
         self.add("Momo:", text);
+    }
+}
+
+/// Your talk with Momo, kept between runs: `%APPDATA%\\MomoPet\\chat.json` (this computer only).
+fn history_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join("MomoPet").join("chat.json"))
+}
+
+fn load_history() -> Vec<(String, String)> {
+    history_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str::<Vec<(String, String)>>(&t).ok())
+        .unwrap_or_default()
+}
+
+fn save_history(h: &[(String, String)]) {
+    let Some(p) = history_path() else { return };
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let keep = &h[h.len().saturating_sub(40)..];
+    if let Ok(t) = serde_json::to_string(keep) {
+        let tmp = p.with_extension("json.tmp");
+        if std::fs::write(&tmp, t).is_ok() {
+            let _ = std::fs::rename(&tmp, &p);
+        }
     }
 }

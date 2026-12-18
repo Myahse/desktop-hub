@@ -173,13 +173,15 @@ pub fn ask(history: Vec<(String, String)>) {
              Only when the user says a note is done, cancelled or should be removed, end with: DONE: <its id>\n\
              Example: user \"remind me to call Sam tomorrow at 6pm\" -> \"Sure, I'll remind you!\" then NOTE: Call Sam | <tomorrow's date> 18:00\n\
              Example: user \"what's on tomorrow?\" -> just answer from your notes, no NOTE line.\n\
-             Never invent notes; never put ids, kinds or the word Reminder in a NOTE.",
+             Never invent notes; never put ids, kinds or the word Reminder in a NOTE.\n\
+             The notes above are your memory: when the user asks about something already there, say you already have it (and when) instead of noting it again.",
             notes::now_line(),
             notes::week(),
             if listing.is_empty() { "(none yet)".into() } else { listing }
         );
         let mut msgs = vec![("system".to_string(), system)];
-        let skip = history.len().saturating_sub(12);
+        let asked = history.iter().rev().find(|(r, _)| r == "user").map(|(_, t)| t.clone()).unwrap_or_default();
+        let skip = history.len().saturating_sub(16);
         msgs.extend(history.into_iter().skip(skip));
         THINKING.store(true, Ordering::Relaxed);
         let r = ollama::chat(&model, &msgs, false, Duration::from_secs(180));
@@ -237,6 +239,7 @@ pub fn ask(history: Vec<(String, String)>) {
                 said.push(line.trim_end());
             }
         }
+        let noted = !extra.is_empty();
         let mut out = said.join("\n").trim().to_string();
         for e in extra {
             out.push_str("\r\n");
@@ -246,6 +249,32 @@ pub fn ask(history: Vec<(String, String)>) {
         if out.is_empty() {
             out = "\u{1F43E}".into();
         }
-        say(Said::Reply(out));
+        say(Said::Reply(out.clone()));
+        // He said yes to keeping something but wrote no note: pull it out of the exchange,
+        // so a "Sure, I'll remind you!" is never forgotten.
+        if !noted && asks_to_keep(&asked) && agrees(&out) {
+            extract(&format!("[Chat] The user asked Momo: {asked}\nMomo agreed: {out}\nKeep exactly what the user asked to be reminded of or to remember."));
+        }
     });
+}
+
+/// The user asks him to remember, note or remind something.
+fn asks_to_keep(text: &str) -> bool {
+    const WORDS: [&str; 24] = [
+        "remind", "remember", "don't forget", "dont forget", "note", "tell me when", "wake me", "alert me", "let me know", "keep in mind",
+        "rappel", "souviens", "n'oublie", "noublie", "préviens", "previens", "dis-moi", "retiens",
+        "recuérdame", "recuerdame", "erinner", "ذكرني", "تذكر", "لا تنس",
+    ];
+    let l = text.to_lowercase();
+    WORDS.iter().any(|w| l.contains(w))
+}
+
+/// His answer says yes.
+fn agrees(text: &str) -> bool {
+    const WORDS: [&str; 22] = [
+        "yes", "sure", "ok", "okay", "i'll", "i will", "got it", "of course", "noted", "will do", "consider it",
+        "oui", "d'accord", "bien sûr", "je vais", "je te", "c'est noté", "sí", "claro", "ja", "نعم", "حسنا",
+    ];
+    let l = text.to_lowercase();
+    WORDS.iter().any(|w| l.contains(w))
 }
