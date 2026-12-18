@@ -437,13 +437,13 @@ impl Hub {
                     Some(LRESULT(0))
                 }
                 WM_HUB_HIDE => {
-                    let _ = ShowWindow(self.hwnd, SW_HIDE);
+                    self.close();
                     Some(LRESULT(0))
                 }
                 WM_HUB_TOGGLE => {
                     let front = GetForegroundWindow() == self.hwnd;
                     if IsWindowVisible(self.hwnd).as_bool() && !IsIconic(self.hwnd).as_bool() && front {
-                        let _ = ShowWindow(self.hwnd, SW_HIDE);
+                        self.close();
                     } else {
                         let _ = ShowWindow(self.hwnd, if IsIconic(self.hwnd).as_bool() { SW_RESTORE } else { SW_SHOW });
                         let _ = SetForegroundWindow(self.hwnd);
@@ -460,14 +460,27 @@ impl Hub {
                     self.render();
                     Some(LRESULT(0))
                 }
-                // Closing hides it, as the web Hub hides to the tray.
+                // Closing really closes it: its window, drawing engine and pictures all go,
+                // so a closed Hub costs nothing. Opening it again takes a moment.
                 WM_CLOSE => {
-                    let _ = ShowWindow(self.hwnd, SW_HIDE);
+                    self.close();
                     Some(LRESULT(0))
                 }
                 _ => None,
             }
         }
+    }
+
+    /// Closes the Hub for real (its thread ends and everything it held is freed).
+    fn close(&mut self) {
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+            let _ = DestroyWindow(self.hwnd);
+        }
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            crate::native_bar::gfx::trim();
+        });
     }
 
     fn render(&mut self) {

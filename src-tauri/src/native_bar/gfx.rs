@@ -122,8 +122,16 @@ impl Layer {
         let width = width.max(1);
         let height = height.max(1);
         unsafe {
-            let needs_new = !matches!(&self.surface, Some((_, w, h)) if *w == width && *h == height);
+            // A window that changes size every frame (the island morphing, a panel growing)
+            // used to get a new surface every frame; the graphics driver grows its pools to
+            // keep up and never gives them back. Surfaces now come in 128-pixel steps and
+            // are kept while the window fits (and isn't far smaller): what's past the
+            // window's edge is never seen.
+            let needs_new = !matches!(&self.surface, Some((_, w, h))
+                if width <= *w && height <= *h && (*w as u64 * *h as u64) <= 4 * (width as u64 * height as u64).max(128 * 128));
             if needs_new {
+                let step = |v: u32| v.div_ceil(128) * 128;
+                let (width, height) = (step(width), step(height));
                 let surface =
                     gfx.dcomp.CreateSurface(width, height, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED)?;
                 self.root.SetContent(&surface)?;
@@ -141,6 +149,16 @@ impl Layer {
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             dc.Clear(Some(&rgba(0, 0, 0, 0.0)));
             Ok(dc)
+        }
+    }
+
+    /// Lets go of the surface (a hidden window); the next frame makes a new one.
+    pub fn release(&mut self, gfx: &Gfx) {
+        if self.surface.take().is_some() {
+            unsafe {
+                let _ = self.root.SetContent(None);
+                let _ = gfx.dcomp.Commit();
+            }
         }
     }
 
@@ -209,9 +227,38 @@ fn shared() -> Result<std::sync::Arc<Shared>> {
         let factory: ID2D1Factory1 =
             D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, Some(&D2D1_FACTORY_OPTIONS::default()))?;
         let device: ID2D1Device = factory.CreateDevice(&dxgi)?;
+        // Direct2D keeps the images its effects make (blurs, shadows) without a limit; on
+        // built-in graphics that's ordinary RAM. 48 MB is plenty for everything we draw.
+        device.SetMaximumTextureMemory(48 * 1024 * 1024);
         let s = std::sync::Arc::new(Shared { _d3d: d3d, factory, device });
         *slot = Some(s.clone());
         Ok(s)
+    }
+}
+
+/// Drops Direct2D's cached effect images (safe while other windows draw).
+pub fn clear_cache() {
+    unsafe {
+        if let Some(s) = SHARED.lock().ok().and_then(|g| g.clone()) {
+            s.device.ClearResources(2000);
+        }
+    }
+}
+
+/// Gives memory back while nothing moves: Direct2D's cached images, the graphics
+/// driver's temporary buffers, freed heap pages, and the pages nobody is touching.
+pub fn trim() {
+    unsafe {
+        if let Some(s) = SHARED.lock().ok().and_then(|g| g.clone()) {
+            s.device.ClearResources(0);
+            if let Ok(d3) = s._d3d.cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice3>() {
+                d3.Trim();
+            }
+        }
+        if let Ok(heap) = windows::Win32::System::Memory::GetProcessHeap() {
+            let _ = windows::Win32::System::Memory::HeapCompact(heap, windows::Win32::System::Memory::HEAP_FLAGS(0));
+        }
+        let _ = windows::Win32::System::ProcessStatus::K32EmptyWorkingSet(windows::Win32::System::Threading::GetCurrentProcess());
     }
 }
 
@@ -586,10 +633,12 @@ impl Gfx {
             let frame = decoder.GetFrame(0).ok()?;
             let (mut w, mut h) = (0u32, 0u32);
             frame.GetSize(&mut w, &mut h).ok()?;
-            let source: IWICBitmapSource = if w > max_w && w > 0 {
-                let nh = ((h as u64 * max_w as u64) / w as u64).max(1) as u32;
+            // the longer side at most `max_w` (a tall picture is capped too)
+            let long = w.max(h);
+            let source: IWICBitmapSource = if long > max_w && w > 0 && h > 0 {
+                let (nw, nh) = (((w as u64 * max_w as u64) / long as u64).max(1) as u32, ((h as u64 * max_w as u64) / long as u64).max(1) as u32);
                 let scaler = self.wic.CreateBitmapScaler().ok()?;
-                scaler.Initialize(&frame, max_w, nh, WICBitmapInterpolationModeFant).ok()?;
+                scaler.Initialize(&frame, nw, nh, WICBitmapInterpolationModeFant).ok()?;
                 scaler.cast().ok()?
             } else {
                 frame.cast().ok()?
@@ -609,39 +658,11 @@ impl Gfx {
         }
     }
 
-    /// Decodes an image (PNG, JPEG…) into a bitmap the bar can draw.
+    /// Decodes an image (PNG, JPEG…) into a bitmap the bar can draw, at most 1024 pixels on
+    /// its longer side: nothing here shows a picture bigger than that, and a full-size
+    /// photo costs ~10 MB once decoded.
     pub fn decode(&self, bytes: &[u8]) -> Option<ID2D1Bitmap1> {
-        unsafe {
-            let stream = self.wic.CreateStream().ok()?;
-            stream.InitializeFromMemory(bytes).ok()?;
-            let decoder = self
-                .wic
-                .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
-                .ok()?;
-            let frame = decoder.GetFrame(0).ok()?;
-            let converter = self.wic.CreateFormatConverter().ok()?;
-            converter
-                .Initialize(
-                    &frame,
-                    &GUID_WICPixelFormat32bppPBGRA,
-                    WICBitmapDitherTypeNone,
-                    None,
-                    0.0,
-                    WICBitmapPaletteTypeMedianCut,
-                )
-                .ok()?;
-            let props = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                },
-                dpiX: 96.0,
-                dpiY: 96.0,
-                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
-                colorContext: std::mem::ManuallyDrop::new(None),
-            };
-            self.dc.CreateBitmapFromWicBitmap(&converter, Some(&props)).ok()
-        }
+        self.decode_max(bytes, 1024)
     }
 
     /// The colour an image is "about": a saturation-weighted average of a small copy,

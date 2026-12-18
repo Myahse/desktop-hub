@@ -33,6 +33,8 @@ struct SysMonInner {
     last_slow: Instant,
     disks: Disks,
     gpu_ready: bool,
+    /// When a GPU reading was last asked for (the GPU readers unload after a minute).
+    gpu_asked: Instant,
     nvml: Option<nvml_wrapper::Nvml>,
     disk_label: Option<String>,
     disk_used: Option<u64>,
@@ -58,6 +60,7 @@ impl SysMon {
                 last_slow: Instant::now() - Duration::from_secs(30),
                 disks: Disks::new_with_refreshed_list(),
                 gpu_ready: false,
+                gpu_asked: Instant::now(),
                 nvml: None,
                 disk_label: None,
                 disk_used: None,
@@ -125,9 +128,33 @@ impl SysMon {
         let _ = nvml_works;
     }
 
+    /// Lets go of the GPU readers (NVIDIA's library, the GPU counters: ~25 MB) when nothing
+    /// has shown a GPU reading for a minute.
+    fn release_gpu(inner: &mut SysMonInner) {
+        if inner.gpu_ready && inner.gpu_asked.elapsed() > Duration::from_secs(60) {
+            inner.gpu_ready = false;
+            inner.nvml = None;
+            #[cfg(windows)]
+            {
+                inner.gpu_util = None;
+                inner.vram_usage = None;
+            }
+        }
+    }
+
     fn snapshot(&self) -> SystemStats {
+        self.snapshot_with(true)
+    }
+
+    /// `gpu`: false for a light reading (CPU, memory, disk, battery) that loads nothing.
+    fn snapshot_with(&self, gpu: bool) -> SystemStats {
         let mut inner = self.inner.lock();
-        self.ensure_gpu(&mut inner);
+        if gpu {
+            inner.gpu_asked = Instant::now();
+            self.ensure_gpu(&mut inner);
+        } else {
+            Self::release_gpu(&mut inner);
+        }
         if inner.last_cpu.elapsed() >= sysinfo::MINIMUM_CPU_UPDATE_INTERVAL {
             inner.sys.refresh_cpu_usage();
             inner.last_cpu = Instant::now();
@@ -154,7 +181,7 @@ impl SysMon {
         let mut gpu_temp_c = None;
 
         #[cfg(windows)]
-        if let Some(info) = dxgi_gpu() {
+        if let Some(info) = dxgi_gpu().filter(|_| gpu) {
             gpu_name = Some(info.0);
             vram_total = Some(info.1);
         }
@@ -207,6 +234,11 @@ impl SysMon {
 #[tauri::command]
 pub fn get_system_stats(mon: State<SysMon>) -> SystemStats {
     mon.snapshot()
+}
+
+/// CPU, memory, disk and battery only (no GPU, which loads ~25 MB of readers).
+pub fn light_stats(mon: State<SysMon>) -> SystemStats {
+    mon.snapshot_with(false)
 }
 
 #[tauri::command]

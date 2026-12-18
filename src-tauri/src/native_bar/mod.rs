@@ -242,6 +242,12 @@ mod imp {
     static LEVEL: AtomicU32 = AtomicU32::new(0);
     static LEVEL_ON: AtomicBool = AtomicBool::new(false);
     use crate::spectrum::{BANDS, BANDS_ON};
+    /// A GPU chip is on the bar, or the System panel is open (they show GPU numbers).
+    static GPU_CHIPS: AtomicBool = AtomicBool::new(false);
+    static SYSTEM_PANEL: AtomicBool = AtomicBool::new(false);
+    fn self_popover_system() -> bool {
+        SYSTEM_PANEL.load(Ordering::SeqCst)
+    }
     /// Music is playing (as Windows reports it), for the level reader's stand-in beat.
     static MEDIA_PLAYING: AtomicBool = AtomicBool::new(false);
     /// The stand-in beat's tempo (beats a minute), picked per song.
@@ -652,8 +658,15 @@ mod imp {
                 let apps = dock.map(|d| d.apps);
                 let bits = chips::CHIP_BITS.load(Ordering::SeqCst);
                 // System load for the CPU chip, and for the island while a game runs.
-                let stats = (bits & chips::BIT_SYSTEM != 0 || (gaming && tick % 2 == 1))
-                    .then(|| crate::sysmon::get_system_stats(app.state()));
+                // GPU numbers only when something on the bar shows them (they cost ~25 MB)
+                let gpu = gaming || GPU_CHIPS.load(Ordering::SeqCst) || self_popover_system();
+                let stats = (bits & chips::BIT_SYSTEM != 0 || (gaming && tick % 2 == 1)).then(|| {
+                    if gpu {
+                        crate::sysmon::get_system_stats(app.state())
+                    } else {
+                        crate::sysmon::light_stats(app.state())
+                    }
+                });
                 let volume = (bits & chips::BIT_VOLUME != 0 && tick % 2 == 0).then(|| {
                     let c = crate::system_control::get_system_controls_quick();
                     (c.volume, c.muted)
@@ -863,6 +876,9 @@ mod imp {
         /// "follow": the screen the pointer rested on, and how many ticks it has been elsewhere.
         follow_mon: isize,
         follow_wait: u8,
+        /// When memory was last handed back, and when the bar started.
+        trimmed: Option<Instant>,
+        started: Instant,
         apps: Vec<AppItem>,
         media: Option<MediaSessionInfo>,
         media_at: Instant,
@@ -964,6 +980,29 @@ mod imp {
                 self.scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
                 crate::menubar::set_bar_monitor(&self.app, self.mon.left, self.mon.top, self.mon.right, self.mon.bottom);
             }
+        }
+
+        /// Every minute while the bar is still (no panel open, nothing animating), and once
+        /// soon after start, hand unused memory back (see `gfx::trim`).
+        fn idle_trim(&mut self) {
+            let due = match self.trimmed {
+                None => self.started.elapsed() > Duration::from_secs(40),
+                Some(t) => t.elapsed() > Duration::from_secs(60),
+            };
+            if due {
+                self.trimmed = Some(Instant::now());
+                if self.popover.is_none() && !self.moving {
+                    std::thread::spawn(crate::native_bar::gfx::trim);
+                } else {
+                    // music animating: at least drop Direct2D's cached images
+                    std::thread::spawn(crate::native_bar::gfx::clear_cache);
+                }
+            }
+        }
+
+        fn prefs_live_gpu(&self) -> bool {
+            let p = parse_prefs(setting(&self.app, "dock_always"), setting(&self.app, "dock_bar_prefs"));
+            p.live.iter().any(|c| c.starts_with("sys.gpu") || c == "sys.vram")
         }
 
         /// The notification centre, above the right end of the bar (or closes it).
@@ -1119,6 +1158,7 @@ mod imp {
 
         fn reload_settings(&mut self) {
             let screen_was = self.prefs.screen.clone();
+            GPU_CHIPS.store(self.prefs_live_gpu(), Ordering::SeqCst);
             if let Some(ms) = setting(&self.app, "bars_offset").and_then(|v| v.trim_matches('"').parse::<i32>().ok()) {
                 crate::spectrum::OFFSET_MS.store(ms, Ordering::SeqCst);
             }
@@ -1837,6 +1877,7 @@ mod imp {
         }
 
         fn close_popover(&mut self) {
+            SYSTEM_PANEL.store(false, Ordering::SeqCst);
             if let Some(p) = self.popover.as_mut() {
                 p.close();
                 self.moving = true;
@@ -1902,6 +1943,7 @@ mod imp {
             if kind == Kind::Music {
                 spawn_level_thread();
             }
+            SYSTEM_PANEL.store(kind == Kind::System, Ordering::SeqCst);
             self.moving = true;
             true
         }
@@ -3230,6 +3272,7 @@ mod imp {
                 WM_TIMER => {
                     self.refresh_trash(false);
                     self.follow_pointer();
+                    self.idle_trim();
                     // the island's timer counts down each second
                     if crate::notch_native::timer().is_some() || crate::screen_rec::recording().is_some() || crate::screen_rec::take_done_peek() {
                         if let Some(i) = self.island.as_mut() {
@@ -3569,6 +3612,8 @@ mod imp {
                 mon: RECT::default(),
                 follow_mon: 0,
                 follow_wait: 0,
+                trimmed: None,
+                started: Instant::now(),
                 apps: Vec::new(),
                 media: None,
                 media_at: Instant::now(),

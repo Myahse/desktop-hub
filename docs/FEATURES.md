@@ -99,6 +99,8 @@ the PC, shows the progress); see the README.
 
 ## Light on the PC
 
+- Memory: around 170 MB of its own and 50–60 MB in RAM while idle (0.3.1). Drawing surfaces are reused while windows animate instead of remade every frame; Direct2D's image cache is capped at 48 MB; images are decoded at most 1024 px; closing the Hub frees it entirely; GPU readers load only while a GPU number is shown; unused memory is handed back every minute.
+
 About 2–3 % of one processor core when idle, 30 frames a second when only the music moves,
 and every reader (notifications, devices, weather, calendar) runs only while it's needed.
 

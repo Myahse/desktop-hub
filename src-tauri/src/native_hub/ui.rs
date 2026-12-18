@@ -145,6 +145,11 @@ impl Images {
         any
     }
 
+    /// Forgets the decoded pictures (the Hub is hidden); they load again when shown.
+    pub fn clear(&mut self) {
+        self.map.retain(|_, v| matches!(v, Img::Loading));
+    }
+
     pub fn get(&mut self, url: &str) -> Option<ID2D1Bitmap1> {
         if url.is_empty() {
             return None;
