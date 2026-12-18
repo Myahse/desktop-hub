@@ -57,66 +57,52 @@ pub fn is_call_text(text: &str) -> bool {
 
 /// Ringing calls in the notification centre, newest first. Empty when the app may not
 /// read notifications.
+///
+/// Reading the notification list makes Windows load every notification's full contents
+/// (pictures, links) into the process that asks, for good. So it is only read when a
+/// notification came or went (a file check), or once a minute, and through the
+/// short-lived helper (`system_notifications`), whose memory goes away with it.
 #[cfg(windows)]
 pub fn ringing() -> Vec<Call> {
-    std::thread::spawn(|| -> Vec<Call> {
-        use windows::UI::Notifications::Management::{UserNotificationListener, UserNotificationListenerAccessStatus};
-        use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds};
-        unsafe {
-            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
-        }
-        let Ok(listener) = UserNotificationListener::Current() else { return Vec::new() };
-        if listener.GetAccessStatus().ok() != Some(UserNotificationListenerAccessStatus::Allowed) {
-            return Vec::new();
-        }
-        let Ok(list) = listener.GetNotificationsAsync(NotificationKinds::Toast).and_then(|op| op.get()) else { return Vec::new() };
-        let Ok(generic) = KnownNotificationBindings::ToastGeneric() else { return Vec::new() };
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-        let mut out = Vec::new();
-        for n in list {
+    // read again only when a notification came or went (or once a minute)
+    let snap = crate::system_notifications::notifications_if_changed(Duration::from_secs(60));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let mut out: Vec<(u32, Call)> = Vec::new();
+    for b in &snap.badges {
+        for t in &b.recent {
             // a call rings for under a minute: older ones are history
-            let at = n.CreationTime().ok().map(|t| (t.UniversalTime - 116_444_736_000_000_000) / 10_000_000).unwrap_or(0);
-            if now - at > 60 {
+            if t.time.is_none_or(|at| now - at > 60) {
                 continue;
             }
-            let texts: Vec<String> = n
-                .Notification()
-                .and_then(|x| x.Visual())
-                .and_then(|v| v.GetBinding(&generic).or_else(|_| v.Bindings().and_then(|b| b.GetAt(0))))
-                .and_then(|b| b.GetTextElements())
-                .map(|els| els.into_iter().filter_map(|t| t.Text().ok()).map(|t| t.to_string().trim().to_string()).filter(|t| !t.is_empty()).collect())
-                .unwrap_or_default();
+            let texts: Vec<String> = [t.title.clone(), t.body.clone()].into_iter().flatten().map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
             let all = texts.join(" ").to_lowercase();
             if !RINGING.iter().any(|w| all.contains(w)) || OVER.iter().any(|w| all.contains(w)) {
                 continue;
             }
-            let Ok(info) = n.AppInfo() else { continue };
-            let app_id = info.AppUserModelId().map(|s| s.to_string()).unwrap_or_default();
-            let app = info.DisplayInfo().and_then(|d| d.DisplayName()).map(|s| s.to_string()).unwrap_or_default();
+            let app = b.app_name.clone();
             // the caller: the first line that isn't the "incoming call" wording itself
             let who = texts
                 .iter()
-                .find(|t| {
-                    let l = t.to_lowercase();
+                .find(|x| {
+                    let l = x.to_lowercase();
                     !RINGING.iter().any(|w| l.contains(w)) && !l.contains('.') && l != app.to_lowercase()
                 })
                 .cloned()
                 .or_else(|| {
                     // "Sara is calling you" / "Sara vous appelle": the name before the words
-                    texts.iter().find_map(|t| {
-                        let l = t.to_lowercase();
-                        RINGING.iter().find_map(|w| l.find(w).filter(|&i| i > 1).map(|i| t[..i].trim().trim_end_matches([',', ':', '-']).trim().to_string()))
+                    texts.iter().find_map(|x| {
+                        let l = x.to_lowercase();
+                        RINGING.iter().find_map(|w| l.find(w).filter(|&i| i > 1).map(|i| x[..i].trim().trim_end_matches([',', ':', '-']).trim().to_string()))
                     })
                 })
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| if app.is_empty() { "Someone".into() } else { app.clone() });
-            out.push(Call { id: n.Id().unwrap_or(0), app_id, app, who, video: all.contains("video") || all.contains("vidéo"), icon: None });
+            out.push((t.id, Call { id: t.id, app_id: b.app_id.clone(), app, who, video: all.contains("video") || all.contains("vidéo"), icon: b.icon.clone() }));
         }
-        out.reverse();
-        out
-    })
-    .join()
-    .unwrap_or_default()
+    }
+    // newest first
+    out.sort_by(|a, b| b.0.cmp(&a.0));
+    out.into_iter().map(|(_, c)| c).collect()
 }
 
 #[cfg(not(windows))]

@@ -327,6 +327,22 @@ fn shared() -> Result<std::sync::Arc<Shared>> {
     }
 }
 
+/// Tells every heap of the process to give freed memory back to Windows promptly (by
+/// default it keeps whole freed blocks, tens of MB, "for later").
+pub fn optimize_heaps() {
+    use windows::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
+    // HEAP_OPTIMIZE_RESOURCES_INFORMATION { Version = 1, Flags = 0 }
+    #[repr(C)]
+    struct Info {
+        version: u32,
+        flags: u32,
+    }
+    unsafe {
+        let info = Info { version: 1, flags: 0 };
+        let _ = HeapSetInformation(None, HeapOptimizeResources, Some(&info as *const _ as *const _), std::mem::size_of::<Info>());
+    }
+}
+
 /// Drops Direct2D's cached effect images (safe while other windows draw).
 pub fn clear_cache() {
     unsafe {
@@ -346,6 +362,7 @@ pub fn trim() {
                 d3.Trim();
             }
         }
+        optimize_heaps();
         if let Ok(heap) = windows::Win32::System::Memory::GetProcessHeap() {
             let _ = windows::Win32::System::Memory::HeapCompact(heap, windows::Win32::System::Memory::HEAP_FLAGS(0));
         }

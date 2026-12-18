@@ -173,10 +173,11 @@ pub(super) fn start_feeds(app: &AppHandle) -> tauri::EventId {
         std::thread::sleep(Duration::from_secs(4));
         while RUNNING.load(Ordering::SeqCst) {
             if ISLAND_ON.load(Ordering::SeqCst) {
-                let snap = crate::system_notifications::notifications_cached(Duration::from_secs(9));
+                // read again only when a notification came or went (a file check), or each minute
+                let snap = crate::system_notifications::notifications_if_changed(Duration::from_secs(60));
                 incoming(|inc| inc.badges = Some(snap.badges));
             }
-            std::thread::sleep(Duration::from_secs(6));
+            std::thread::sleep(Duration::from_secs(2));
         }
     });
     // The volume as it changes (a cheap read, kept between calls), and every few seconds
@@ -258,7 +259,7 @@ pub(super) fn start_feeds(app: &AppHandle) -> tauri::EventId {
         let _ = std::thread::spawn(|| {
             std::thread::sleep(Duration::from_secs(18));
             crate::screen_rec::toggle();
-            std::thread::sleep(Duration::from_secs(6));
+            std::thread::sleep(Duration::from_secs(15));
             crate::screen_rec::toggle();
         });
     }
@@ -268,7 +269,7 @@ pub(super) fn start_feeds(app: &AppHandle) -> tauri::EventId {
             momo_toast("Momo reminds you", "Stretch your legs");
             std::thread::sleep(Duration::from_secs(9));
             incoming(|inc| inc.earbuds.push(("Galaxy Buds2 (test)".into(), Some(80))));
-            std::thread::sleep(Duration::from_secs(6));
+            std::thread::sleep(Duration::from_secs(15));
             incoming(|inc| inc.probe_charge = true);
         });
     }

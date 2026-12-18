@@ -65,13 +65,18 @@ pub fn google_news_rss_url(query: &str) -> String {
     )
 }
 
-fn fetch_and_store(
-    db: &DbState,
-    feed_id: Option<i64>,
-    topic_id: Option<i64>,
-    source: &str,
-    url: &str,
-) -> Result<usize, String> {
+/// One article from a feed, as the helper hands it over.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct FeedItem {
+    title: String,
+    link: String,
+    summary: Option<String>,
+    image: Option<String>,
+    published: Option<String>,
+}
+
+/// Downloads and reads a feed (done in the helper run, see `try_cli`).
+fn read_feed(url: &str) -> Result<Vec<FeedItem>, String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(20))
         .user_agent(
@@ -90,28 +95,71 @@ fn fetch_and_store(
         return Err("feed returned HTML instead of RSS/Atom".into());
     }
     let channel = Channel::read_from(BufReader::new(trimmed)).map_err(|e| e.to_string())?;
+    Ok(channel
+        .items()
+        .iter()
+        .filter_map(|item| {
+            let link = item.link().filter(|l| !l.is_empty())?.to_string();
+            let summary = Some(strip_html(item.description().unwrap_or(""))).filter(|s| !s.is_empty());
+            Some(FeedItem {
+                title: item.title().unwrap_or("Untitled").to_string(),
+                link,
+                summary,
+                image: extract_image_url(item),
+                published: item.pub_date().map(|s| s.to_string()),
+            })
+        })
+        .collect())
+}
 
+/// `desktop-hub.exe --fetch-feed <url>`: prints the feed's articles (JSON) and exits.
+/// Feeds can be megabytes of article HTML; read in this short run, none of it stays in
+/// the main program's memory.
+pub fn try_cli() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    let Some(i) = args.iter().position(|a| a == "--fetch-feed") else { return false };
+    match args.get(i + 1).map(|u| read_feed(u)) {
+        Some(Ok(items)) => println!("{}", serde_json::to_string(&items).unwrap_or_default()),
+        Some(Err(e)) => eprintln!("{e}"),
+        None => {}
+    }
+    true
+}
+
+/// The feed's articles, read by a short helper run (in this process if that can't run).
+fn fetch_items(url: &str) -> Result<Vec<FeedItem>, String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(exe) = std::env::current_exe() {
+            if let Ok(out) = std::process::Command::new(exe).arg("--fetch-feed").arg(url).creation_flags(CREATE_NO_WINDOW).output() {
+                if let Ok(items) = serde_json::from_slice::<Vec<FeedItem>>(&out.stdout) {
+                    return Ok(items);
+                }
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                if !err.is_empty() {
+                    return Err(err);
+                }
+            }
+        }
+    }
+    read_feed(url)
+}
+
+fn fetch_and_store(
+    db: &DbState,
+    feed_id: Option<i64>,
+    topic_id: Option<i64>,
+    source: &str,
+    url: &str,
+) -> Result<usize, String> {
+    let items = fetch_items(url)?;
     let now = Utc::now().to_rfc3339();
     let mut inserted = 0;
-    let items: Vec<_> = channel.items().iter().cloned().collect();
 
     for item in items {
-        let title = item.title().unwrap_or("Untitled").to_string();
-        let link = match item.link() {
-            Some(l) if !l.is_empty() => l.to_string(),
-            _ => continue,
-        };
-        let description = item.description().unwrap_or("");
-        let summary = {
-            let s = strip_html(description);
-            if s.is_empty() {
-                None
-            } else {
-                Some(s)
-            }
-        };
-        let published = item.pub_date().map(|s| s.to_string());
-        let image_url = extract_image_url(&item);
+        let FeedItem { title, link, summary, image: image_url, published } = item;
 
         let changed = {
             let conn = db.lock();

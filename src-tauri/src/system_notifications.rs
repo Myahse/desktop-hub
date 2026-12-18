@@ -45,14 +45,14 @@ pub struct SystemNotificationsSnapshot {
     pub badges: Vec<SystemNotificationBadge>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PsSnapshot {
     access: String,
     notifications: Vec<PsGroup>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PsGroup {
     app_id: String,
@@ -68,6 +68,43 @@ struct PsGroup {
 
 /// The last read, shared by the web shell and the native island.
 static CACHE: std::sync::Mutex<Option<(std::time::Instant, SystemNotificationsSnapshot)>> = std::sync::Mutex::new(None);
+
+/// The notification store's fingerprint (sizes and change times of Windows' notification
+/// database and its journal): it changes when a notification arrives or goes away.
+fn store_mark() -> Option<(u64, u64, u64, u64)> {
+    let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Microsoft\\Windows\\Notifications");
+    let stamp = |name: &str| {
+        std::fs::metadata(dir.join(name)).ok().map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0)))
+    };
+    let (a, b) = stamp("wpndatabase.db")?;
+    let (c, d) = stamp("wpndatabase.db-wal").unwrap_or((0, 0));
+    Some((a, b, c, d))
+}
+
+static MARK: std::sync::Mutex<Option<(u64, u64, u64, u64)>> = std::sync::Mutex::new(None);
+
+/// Badges, read again only when Windows' notification store changed since the last read
+/// (a file check, nearly free) or the last read is older than `max_age`. Reading them is
+/// what costs (see `windows_impl::print_for_parent`), so this can be asked every second
+/// or two.
+pub fn notifications_if_changed(max_age: std::time::Duration) -> SystemNotificationsSnapshot {
+    let mark = store_mark();
+    let same = mark.is_some() && MARK.lock().ok().is_some_and(|m| *m == mark);
+    if same {
+        if let Ok(cache) = CACHE.lock() {
+            if let Some((at, snap)) = cache.as_ref() {
+                if at.elapsed() < max_age {
+                    return snap.clone();
+                }
+            }
+        }
+    }
+    let snap = fetch_notifications();
+    if let Ok(mut m) = MARK.lock() {
+        *m = mark;
+    }
+    snap
+}
 
 /// Badges, reusing a read younger than `max_age`.
 pub fn notifications_cached(max_age: std::time::Duration) -> SystemNotificationsSnapshot {
@@ -409,8 +446,8 @@ $access = Await ($listener.RequestAccessAsync()) ([Windows.UI.Notifications.Mana
     /// Reads the notification centre through the Windows API directly (no PowerShell
     /// process, so it is cheap enough to do every few seconds). None: not allowed yet, or
     /// the API failed — the PowerShell read (which can ask for access) runs instead.
-    fn fetch_native() -> Option<SystemNotificationsSnapshot> {
-        std::thread::spawn(|| -> Option<SystemNotificationsSnapshot> {
+    fn read_native() -> Option<PsSnapshot> {
+        std::thread::spawn(|| -> Option<PsSnapshot> {
             use windows::UI::Notifications::Management::{UserNotificationListener, UserNotificationListenerAccessStatus};
             use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds};
             unsafe {
@@ -470,16 +507,40 @@ $access = Await ($listener.RequestAccessAsync()) ([Windows.UI.Notifications.Mana
                 g.latest_title = g.recent.first().and_then(|t| t.title.clone());
                 g.latest_body = g.recent.first().and_then(|t| t.body.clone());
             }
-            Some(snapshot_from(PsSnapshot { access: "Allowed".into(), notifications: groups }))
+            Some(PsSnapshot { access: "Allowed".into(), notifications: groups })
         })
         .join()
         .ok()
         .flatten()
     }
 
+    /// `desktop-hub.exe --read-notifications`: reads them, prints them (JSON) and exits.
+    /// Windows loads every notification's full contents (pictures, links) into the
+    /// process that asks, and that memory never comes back; asked from this short run,
+    /// it all goes away when it ends.
+    pub fn print_for_parent() {
+        if let Some(snap) = read_native() {
+            println!("{}", serde_json::to_string(&snap).unwrap_or_default());
+        }
+    }
+
+    /// Reads them through a short run of this program (see `print_for_parent`).
+    fn fetch_via_helper() -> Option<SystemNotificationsSnapshot> {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let exe = std::env::current_exe().ok()?;
+        let out = std::process::Command::new(exe).arg("--read-notifications").creation_flags(CREATE_NO_WINDOW).output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let parsed: PsSnapshot = serde_json::from_str(text.trim()).ok()?;
+        Some(snapshot_from(parsed))
+    }
+
     pub fn fetch() -> SystemNotificationsSnapshot {
-        if let Some(snap) = fetch_native() {
+        if let Some(snap) = fetch_via_helper() {
             return snap;
+        }
+        // the helper couldn't run: read them here
+        if let Some(snap) = read_native() {
+            return snapshot_from(snap);
         }
         let parsed = run_powershell(&format!("{GSMTC_RUNTIME}{LIST_BODY}"))
             .ok()
@@ -562,4 +623,14 @@ foreach ($id in $ids) {{
         run_powershell(&format!("{GSMTC_RUNTIME}{body}"))?;
         Ok(())
     }
+}
+
+/// `--read-notifications`: print them for the main program and exit (see `print_for_parent`).
+pub fn try_cli() -> bool {
+    if !std::env::args().any(|a| a == "--read-notifications") {
+        return false;
+    }
+    #[cfg(windows)]
+    windows_impl::print_for_parent();
+    true
 }

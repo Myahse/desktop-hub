@@ -5,7 +5,7 @@ mod boot_log;
 mod commands;
 mod connections;
 mod db;
-mod feed_service;
+pub mod feed_service;
 mod game;
 mod game_mode;
 mod memory;
@@ -29,7 +29,7 @@ mod sysmon;
 mod system_control;
 #[cfg(windows)]
 mod media_native;
-mod system_notifications;
+pub mod system_notifications;
 mod desktop_agent;
 mod audio_endpoint;
 mod island_signals;
@@ -228,7 +228,12 @@ pub fn run() {
             pin::start_pin_notifier(app.handle().clone(), db.clone());
 
             // The Hub is native (src/native_hub); the old web Hub window is no longer created.
-            native_hub::open(app.handle());
+            // Started in desktop mode (with Windows), it isn't opened at all: it would only be
+            // put away again, holding its whole drawing engine. It opens when asked for.
+            let desktop_mode = std::env::args().any(|a| a == "--desktop") || std::env::var_os("LUCENT_PROBE_DESKTOP").is_some();
+            if !desktop_mode || std::env::var_os("LUCENT_PROBE_SETTINGS").is_some() || std::env::var_os("LUCENT_PROBE_WELCOME").is_some() {
+                native_hub::open(app.handle());
+            }
             // `--desktop` (the startup shortcut, see scripts/startup.ps1) or the test variable:
             // go straight into desktop mode, with the Hub window put away.
             if std::env::args().any(|a| a == "--desktop") || std::env::var_os("LUCENT_PROBE_DESKTOP").is_some() {
