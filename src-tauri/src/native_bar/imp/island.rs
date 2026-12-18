@@ -1161,7 +1161,8 @@ impl Bar {
         }
         // Toasts: one at a time, a short pause between them; none over fullscreen apps.
         if hidden {
-            isl.toasts.clear();
+            // keep an update waiting for you; the rest would be stale by then
+            isl.toasts.retain(|t| t.open == Some("update"));
         }
         if let Some(front) = isl.toasts.front_mut() {
             match front.until {

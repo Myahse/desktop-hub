@@ -99,7 +99,23 @@ pub fn start(app: AppHandle) {
             if !INSTALLING.load(Ordering::SeqCst) {
                 run_check(false);
             }
-            std::thread::sleep(EVERY);
+            // an update waiting: say so again every 20 minutes until it's installed
+            // (a notice is easy to miss); otherwise look again in 6 hours
+            let waiting = READY.lock().map(|r| r.is_some()).unwrap_or(false);
+            if waiting {
+                let mut slept = Duration::ZERO;
+                while slept < EVERY && !INSTALLING.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_secs(20 * 60));
+                    slept += Duration::from_secs(20 * 60);
+                    if let Some((v, _)) = READY.lock().ok().and_then(|r| r.clone()) {
+                        if !INSTALLING.load(Ordering::SeqCst) {
+                            announce(&v);
+                        }
+                    }
+                }
+            } else {
+                std::thread::sleep(EVERY);
+            }
         }
     });
 }
