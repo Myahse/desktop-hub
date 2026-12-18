@@ -18,8 +18,13 @@ shrinking into their icon.
   (CPU, weather, world clocks, Spotify, WhatsApp, Telegram, Snapchat, Messenger, Instagram,
   Claude usage and more than 100 others). Twelve themes, including a clear **Glass** theme:
   the bar, the island and the menus turn see-through and show your wallpaper, frosted.
-- **Music that moves**: while something plays, the bar ripples with the song and glows in
-  the cover's colours. Pull the music chip off the bar to get a floating player.
+- **Music that moves with the song**: the island's bars, the taskbar's wave and glow and the
+  music widgets listen to what's playing (on the PC, nothing recorded or sent) from bass to
+  treble: loud songs stand tall, quiet ones stay low, the glow pulses on the kick drum. Pull
+  the music chip off the bar to get a floating player.
+- **Any player**: Spotify and other music apps come first; music from YouTube and other sites
+  shows the real song and artist (no "Official Video" or "VEVO"), with lyrics. When Spotify
+  plays on your phone, the island offers to bring it to the PC.
 - **The island**: a notch at the top showing what's playing (with live lyrics), messages,
   downloads and devices you plug in. Its colour is yours to pick: black, the colours of the
   album that's playing (changing with each song), the same as the bar, clear glass, or one of
@@ -29,7 +34,33 @@ shrinking into their icon.
   background on or off (**BG**), one widget at a time.
 - **Windows that grow out of the taskbar**: minimizing shrinks a window into its icon;
   restoring grows it back out.
-- **Drag an app off the taskbar** to put it on the desktop.
+- **Drag an app off the taskbar** to put it on the desktop. A **Recycle Bin** sits on the
+  bar: drop files on it, click to open, right-click to empty.
+- **Notification center** (Ctrl+Alt+N): everything waiting, grouped by app; open, clear one
+  app's or all. Calls (WhatsApp, Teams…) ring in the island with Answer and Decline.
+- **Spotlight** (Alt+Space): apps, windows, games, files, a calculator, commands, and your
+  **clipboard history** (Ctrl+Alt+V or "clip": the last 40 texts you copied, memory only,
+  password managers' copies skipped).
+- **See-through windows** (Ctrl+Alt+T): make the app in front 90, 80 or 70 % see-through;
+  each app keeps its choice.
+- **Earbuds and Bluetooth**: batteries (AirPods included), low-battery alerts, switch the
+  sound between outputs, connect and disconnect from the quick settings.
+- **Screen recording** with the PC's sound, from the island or Spotlight.
+- **Packs of widgets**: anime and manga (AniList, new episodes and chapters), design
+  (palette from the screen, contrast, a ruler), gaming (every launcher's library, play time,
+  free games, an in-game overlay, clips, a game boost) and game dev (build watcher, git,
+  playtest notes).
+- **Wallpapers**: a picture, or a folder that changes every hour (Hub → Settings, or the
+  Wallpaper widget); your old one is always kept. Photo and slideshow widgets take pictures
+  straight from File Explorer.
+- **Looks**: save your taskbar style, widgets and wallpaper as one `.dhlook` file to keep or
+  share, or pick a ready-made one (Midnight, Frost, Sakura, Ocean, Desert).
+- **Your way**: Hub → Settings has every shortcut (change or turn off), the taskbar's screen
+  (main, a chosen one, or following the mouse), start with Windows, backup and restore of
+  your whole setup, and a welcome tour.
+- **Updates itself**: a new version shows "Update ready" in the island; one click installs it.
+- **Light**: around 170–210 MB of its own memory (50–60 MB in RAM when idle); things it
+  only needs now and then (notifications, news feeds) run in short helper runs that end.
 - **Momo**: a pixel-art red panda who lives on your desktop and reacts to what you do. See
   [Momo](#momo-the-desktop-pet) below.
 
@@ -39,16 +70,19 @@ shrinking into their icon.
 
 ## Install
 
-1. Download `Desktop-Hub_0.1.0_x64-setup.exe` from the
-   [Releases page](https://github.com/Myahse/desktop-hub/releases) and run it.
+1. Download the latest `Desktop-Hub_…_x64-setup.exe` from the
+   [Releases page](https://github.com/Myahse/desktop-hub/releases/latest) and run it.
 2. Open **Desktop Hub** and click **Enable widgets** (or start it with `--desktop`, below).
+   The welcome tour shows the main things in a minute.
 
-Windows 10/11, 64-bit. Your wallpaper stays as it is; the Windows taskbar comes back when you
-leave desktop mode.
+Windows 10/11, 64-bit. After that it updates itself: "Update ready" appears in the island.
+Your wallpaper stays as it is unless you change it with Desktop Hub (and then your old one is
+kept); the Windows taskbar comes back when you leave desktop mode.
 
 ### Start it with Windows
 
-The `scripts/startup.ps1` script adds a shortcut to your Startup folder that opens Desktop Hub
+Turn on **Start with Windows** in Hub → Settings (or the taskbar settings). Or, from a copy of
+this repository, the `scripts/startup.ps1` script adds a shortcut to your Startup folder that opens Desktop Hub
 straight into desktop mode when you sign in (no admin rights, nothing else changed):
 
 ```powershell
