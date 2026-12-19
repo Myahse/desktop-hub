@@ -125,3 +125,10 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 - **Clipboard history**: Ctrl+Alt+V, or "clip" in Spotlight: the last 40 texts you copied; pick one to copy it again. In memory only; password managers' copies are never kept.
 - **Music from the browser** (YouTube…): "Artist - Song (Official Video)" by "ArtistVEVO" shows as Song by Artist, so the lyrics are found too. Music apps (Spotify…) come before browsers in the island.
 - **Spotify on another device**: when Spotify plays on your phone and no sound reaches the PC, the island offers to play it here (opens Spotify's device list and picks this PC).
+
+## New in 0.3.8
+
+- **Remove the taskbar's music chip**: taskbar settings → chips → Music. The song stays in the island.
+- **Desktop Hub really replaces the Windows taskbar**: when Windows shows its own taskbar or desktop icons again (Windows key, Explorer restarting), they are hidden again within a second.
+- **One island**: the small island steps aside while its big panel is open.
+- **Hot corners and the window overview** work on the screen your mouse is on.

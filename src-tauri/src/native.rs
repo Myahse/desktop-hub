@@ -951,7 +951,9 @@ mod windows_impl {
         let cmd = if visible { SW_SHOW } else { SW_HIDE };
         unsafe {
             if let Some(listview) = desktop_listview_hwnd() {
-                let _ = ShowWindow(listview, cmd);
+                if windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(listview).as_bool() != visible {
+                    let _ = ShowWindow(listview, cmd);
+                }
             }
         }
     }
@@ -991,7 +993,9 @@ mod windows_impl {
         let cmd = if visible { SW_SHOW } else { SW_HIDE };
         unsafe {
             for hwnd in taskbar_hwnds() {
-                let _ = ShowWindow(hwnd, cmd);
+                if windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool() != visible {
+                    let _ = ShowWindow(hwnd, cmd);
+                }
             }
         }
     }

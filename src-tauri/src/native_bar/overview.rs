@@ -93,8 +93,12 @@ fn grow(r: RECT, k: f32) -> RECT {
     RECT { left: r.left - dx, top: r.top - dy, right: r.right + dx, bottom: r.bottom + dy }
 }
 
+/// The screen the pointer is on, so hot corners and the overview work on every screen
+/// (the taskbar can follow the mouse there).
 unsafe fn monitor() -> RECT {
-    let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+    let mut p = POINT::default();
+    let _ = GetCursorPos(&mut p);
+    let mon = MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY);
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     let _ = GetMonitorInfoW(mon, &mut mi);
     mi.rcMonitor

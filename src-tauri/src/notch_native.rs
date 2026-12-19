@@ -75,6 +75,17 @@ pub fn mini_is_open() -> bool {
     MINI_OPEN.load(Ordering::SeqCst)
 }
 
+/// The big panel is on screen (the island steps aside meanwhile, so there is only one).
+pub fn panel_is_open() -> bool {
+    #[cfg(windows)]
+    {
+        let h = PANEL.load(Ordering::SeqCst);
+        h != 0 && unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(windows::Win32::Foundation::HWND(h as *mut _)).as_bool() }
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 /// Shows the mini player centred where the music chip was let go.
 pub fn mini_show_at(app: &AppHandle, x: i32, y: i32) {
     ask(app, Ask::MiniAt(x, y));

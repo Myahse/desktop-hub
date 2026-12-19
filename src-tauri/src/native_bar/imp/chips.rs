@@ -539,6 +539,7 @@ impl Bar {
             .iter()
             .map(|(k, _)| match *k {
                 "clock" => self.prefs.clock,
+                "music" => c.music,
                 "tray" => c.tray,
                 "search" => c.search,
                 "calendar" => c.calendar,

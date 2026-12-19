@@ -164,6 +164,9 @@ fn start_taskbar_guard(app: AppHandle) {
     let handle = std::thread::spawn(move || {
         while pin_layer_active(&app) {
             crate::menubar::maintain_work_area();
+            // Desktop Hub replaces the Windows taskbar and desktop icons: Explorer shows
+            // them again now and then (Win key, a restart of Explorer), so hide them again.
+            refresh_desktop_shell();
             std::thread::sleep(std::time::Duration::from_millis(TICK_MS));
         }
     });

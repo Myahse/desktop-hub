@@ -20,6 +20,8 @@ mod style;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use tauri::AppHandle;
 
+/// Whether the big notch panel was open at the last tick.
+pub(crate) static PANEL_WAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static BAR_HWND: AtomicIsize = AtomicIsize::new(0);
 /// A popover of the bar is open in the shell: stay up until it closes.
@@ -1269,7 +1271,7 @@ mod imp {
             r.trash = Some(rect(x, self.m.pad, self.m.tile, self.m.tile));
             x += self.m.tile + self.m.gap;
             // (while the player floats on its own, the bar leaves its chip out)
-            if self.media.is_some() && !crate::notch_native::mini_is_open() {
+            if self.media.is_some() && self.prefs.chips.music && !crate::notch_native::mini_is_open() {
                 let m = rect(x, self.m.pad, self.m.music_w, self.m.tile);
                 let cy = self.m.pad + self.m.tile / 2.0 - 3.0;
                 r.next = rect(m.right - 12.0 - 26.0, cy - 13.0, 26.0, 26.0);
@@ -1582,8 +1584,8 @@ mod imp {
                 }
             }
             // the floating player came or went: the music chip leaves or comes back
-            let floating = crate::notch_native::mini_is_open();
-            if floating != self.rects.music.is_none() && self.media.is_some() {
+            let wanted = self.prefs.chips.music && !crate::notch_native::mini_is_open();
+            if wanted == self.rects.music.is_none() && self.media.is_some() {
                 self.layout();
                 self.moving = true;
             }
@@ -3349,7 +3351,10 @@ mod imp {
                     self.follow_pointer();
                     self.idle_trim();
                     // the island's timer counts down each second
-                    if crate::notch_native::timer().is_some() || crate::screen_rec::recording().is_some() || crate::screen_rec::take_done_peek() {
+                    // (the big panel opening or closing moves the island aside or back)
+                    let panel = crate::notch_native::panel_is_open();
+                    let panel_moved = crate::native_bar::PANEL_WAS.swap(panel, Ordering::SeqCst) != panel;
+                    if panel_moved || crate::notch_native::timer().is_some() || crate::screen_rec::recording().is_some() || crate::screen_rec::take_done_peek() {
                         if let Some(i) = self.island.as_mut() {
                             i.busy = true;
                         }

@@ -58,8 +58,9 @@ pub const ISLANDS: [(&str, &str, (u8, u8, u8)); 11] = [
 pub const SIZES: [(&str, &str); 3] = [("small", "Small"), ("medium", "Medium"), ("large", "Large")];
 
 /// (json key, label)
-pub const CHIPS: [(&str, &str); 8] = [
+pub const CHIPS: [(&str, &str); 9] = [
     ("clock", "Clock"),
+    ("music", "Music"),
     ("tray", "Hidden icons"),
     ("search", "Search"),
     ("calendar", "Calendar"),

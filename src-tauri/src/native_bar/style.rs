@@ -159,11 +159,13 @@ pub struct Chips {
     pub keyboard: bool,
     /// Wi-Fi, sound and battery together, opening Quick settings.
     pub status: bool,
+    /// The song playing (the island shows it too, so it can go).
+    pub music: bool,
 }
 
 impl Default for Chips {
     fn default() -> Self {
-        Self { search: false, calendar: false, system: false, volume: false, tray: true, keyboard: false, status: true }
+        Self { search: false, calendar: false, system: false, volume: false, tray: true, keyboard: false, status: true, music: true }
     }
 }
 
@@ -275,6 +277,7 @@ pub fn parse_prefs(always: Option<String>, json: Option<String>) -> Prefs {
             tray: chip("tray", d.tray),
             keyboard: chip("keyboard", d.keyboard),
             status: chip("status", d.status),
+            music: chip("music", d.music),
         };
     }
     p
@@ -293,7 +296,8 @@ mod tests {
         assert!(!p.clock);
         assert!(p.chips.tray && !p.chips.search);
         let q = parse_prefs(None, Some(r#"{"chips":{"search":true,"volume":true,"tray":false}}"#.into()));
-        assert!(q.chips.search && q.chips.volume && !q.chips.tray && q.clock);
+        assert!(q.chips.search && q.chips.volume && !q.chips.tray && q.clock && q.chips.music);
+        assert!(!parse_prefs(None, Some(r#"{"chips":{"music":false}}"#.into())).chips.music);
         let d = parse_prefs(None, Some("not json".into()));
         assert!(d.auto_hide && d.clock && d.size == "medium" && d.lyrics);
         assert!(!parse_prefs(None, Some(r#"{"lyrics":false}"#.into())).lyrics);

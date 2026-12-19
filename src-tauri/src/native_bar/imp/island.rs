@@ -1181,7 +1181,9 @@ impl Bar {
                 busy = true;
             }
         }
-        let hidden = self.fullscreen || !isl.enabled;
+        // (while the big panel is open the island steps aside: one island, not two)
+        let panel = crate::notch_native::panel_is_open();
+        let hidden = self.fullscreen || !isl.enabled || panel;
         if hidden && isl.grow != Grow::Compact {
             isl.grow = Grow::Compact;
         }
@@ -1688,7 +1690,7 @@ impl Bar {
             isl.frame = (w, h, pad, m);
         }
         let (fw, fh, fpad, _) = isl.frame;
-        let away = (self.fullscreen || !isl.enabled) && isl.drop.v == 0.0 && isl.drop.x < -isl.h.x;
+        let away = (self.fullscreen || !isl.enabled || crate::notch_native::panel_is_open()) && isl.drop.v == 0.0 && isl.drop.x < -isl.h.x;
         let cx = (self.mon.left + self.mon.right) / 2;
         let pw = (fw * s).ceil() as i32;
         let ph = (fh * s).ceil() as i32;
