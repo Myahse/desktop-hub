@@ -661,13 +661,16 @@ mod windows_impl {
         }
 
         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        if ex_style & WS_EX_TOOLWINDOW.0 != 0 {
-            return BOOL(1);
-        }
-
-        if let Ok(owner) = GetWindow(hwnd, GW_OWNER) {
-            if !owner.0.is_null() && IsWindowVisible(owner).as_bool() {
+        // Windows' own rule: "app window" always shows; tool windows and owned windows don't.
+        let app_window = ex_style & 0x0004_0000 != 0; // WS_EX_APPWINDOW
+        if !app_window {
+            if ex_style & WS_EX_TOOLWINDOW.0 != 0 {
                 return BOOL(1);
+            }
+            if let Ok(owner) = GetWindow(hwnd, GW_OWNER) {
+                if !owner.0.is_null() && IsWindowVisible(owner).as_bool() {
+                    return BOOL(1);
+                }
             }
         }
 
@@ -809,9 +812,9 @@ mod windows_impl {
                 | "Shell_ChildWnd"
                 | "NotifyIconOverflowWindow"
                 | "Windows.UI.Core.CoreWindow"
-        ) || class.starts_with("Tauri")
-            || class.contains("WebView")
-            || class == "NotifyIconOverflowWindow"
+        )
+        // (other apps built like Desktop Hub — Tauri, WebView — are real apps: they show.
+        // Desktop Hub's own windows are left out by its exe name.)
     }
 
     pub fn icon_for_path(path: &str) -> Option<String> {

@@ -653,7 +653,10 @@ mod windows_impl {
             if matches!(class.as_str(), "Progman" | "WorkerW") {
                 return ("desktop".into(), None);
             }
-            if class.contains("WebView") || class.starts_with("Tauri") {
+            // (only Desktop Hub's own windows; other Tauri apps are apps like any other)
+            let mut pid = 0u32;
+            windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(fg, Some(&mut pid));
+            if pid == std::process::id() && (class.contains("WebView") || class.starts_with("Tauri")) {
                 return ("shell".into(), None);
             }
             if !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() {

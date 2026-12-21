@@ -132,3 +132,7 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 - **Desktop Hub really replaces the Windows taskbar**: when Windows shows its own taskbar or desktop icons again (Windows key, Explorer restarting), they are hidden again within a second.
 - **One island**: the small island steps aside while its big panel is open.
 - **Hot corners and the window overview** work on the screen your mouse is on.
+
+## New in 0.3.9
+
+- **Every open app shows on the taskbar**: apps built like Desktop Hub (Tauri) were left out; now they show, and any window marked "show on taskbar" always does.
