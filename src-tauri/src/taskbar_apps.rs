@@ -697,7 +697,9 @@ mod windows_impl {
             return BOOL(1);
         }
 
-        let icon = exe_path.as_deref().and_then(icon_for_path);
+        // a Store app (WhatsApp...): its program file has no proper icon; Windows' app list has
+        let store = exe_path.as_deref().is_some_and(|p| p.to_ascii_lowercase().contains("\\windowsapps\\"));
+        let icon = store.then(|| store_icon(pid)).flatten().or_else(|| exe_path.as_deref().and_then(icon_for_path));
 
         COLLECT.with(|slot| {
             let hwnd_id = hwnd.0 as i64;
@@ -736,6 +738,32 @@ mod windows_impl {
     thread_local! {
         /// pid → (program name, path), forgotten every minute (pids get reused).
         static PROC_NAMES: RefCell<(HashMap<u32, (String, Option<String>)>, Option<std::time::Instant>)> = RefCell::new((HashMap::new(), None));
+    }
+
+    /// A Store app's own icon, from its app id (as Windows' Start menu shows it).
+    fn store_icon(pid: u32) -> Option<String> {
+        use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        let aumid = unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let mut buf = [0u16; 256];
+            let mut len = buf.len() as u32;
+            let ok = GetApplicationUserModelId(h, &mut len, Some(windows::core::PWSTR(buf.as_mut_ptr()))).is_ok();
+            let _ = windows::Win32::Foundation::CloseHandle(h);
+            if !ok {
+                return None;
+            }
+            String::from_utf16_lossy(&buf[..len.saturating_sub(1) as usize])
+        };
+        let key = format!("store:{aumid}");
+        if let Some(cached) = ICON_CACHE.lock().ok()?.get(&key).cloned() {
+            return Some(cached);
+        }
+        let icon = crate::desktop_icons::store_app_icon(&format!("shell:AppsFolder\\{aumid}"), ICON_SRC_PX)?;
+        if let Ok(mut cache) = ICON_CACHE.lock() {
+            cache.insert(key, icon.clone());
+        }
+        Some(icon)
     }
 
     fn process_info(pid: u32) -> (String, Option<String>) {
@@ -1656,3 +1684,4 @@ pub fn icon_from_path_index(path: &str, index: i32, size: i32) -> Option<String>
         None
     }
 }
+

@@ -864,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "desktop-hub"
-version = "0.3.11"
+version = "0.3.12"
 dependencies = [
  "base64 0.22.1",
  "chrono",

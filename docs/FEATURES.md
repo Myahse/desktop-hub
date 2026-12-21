@@ -144,3 +144,7 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 ## New in 0.3.11
 
 - **Momo gets into your apps**: while you type, he finds the box you are typing in (Claude, browsers, most apps; only where it is, never what you type, never a password box) and climbs up to sit on it. He hops onto Desktop Hub's search bar when it opens, and climbs and plays on your desktop widgets.
+
+## New in 0.3.12
+
+- **Store apps show their own icon on the taskbar** (WhatsApp…), the same one the Windows Start menu uses.
