@@ -152,3 +152,8 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 ## New in 0.3.13
 
 - **Web apps show their own icon on the taskbar**: Snapchat, TikTok and other sites installed as apps through Edge or Chrome, and Windows Settings.
+
+## New in 0.3.14
+
+- **A living recycle bin** on the taskbar: the lid lifts when you point at it and opens wide when you drag files over it; drop them and their icon flies in before the bin gulps them down. Files deleted elsewhere drop in as a sheet of paper; emptying it shakes the papers out.
+- **Dropping files on the recycle bin works**: they used to land on the shelf instead.

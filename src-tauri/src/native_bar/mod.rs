@@ -851,6 +851,14 @@ mod imp {
         /// The Recycle Bin: (items, bytes), and when it was last read.
         trash: (u64, u64),
         trash_at: Instant,
+        /// The Recycle Bin's lid: 0 shut … 1 wide open.
+        trash_lid: f32,
+        /// A Recycle Bin animation playing: (1 = something went in, 2 = emptied, since).
+        trash_fx: Option<(u8, Instant)>,
+        /// What was just dropped on the bin: the first file's icon and how many files.
+        trash_drop_icon: Option<(Option<ID2D1Bitmap1>, usize)>,
+        /// When files were last dropped on it (the next read of the bin is not a new gulp).
+        trash_dropped_at: Option<Instant>,
         note: Option<(String, Instant)>,
         drop_target: Option<windows::Win32::System::Ole::IDropTarget>,
         /// The app icon under the pointer and since when (a preview opens after a moment).
@@ -1784,6 +1792,9 @@ mod imp {
                 }
                 moving = true;
             }
+            if self.trash_step(dt) {
+                moving = true;
+            }
             let others = moving;
             if self.bulge_step(dt) {
                 moving = true;
@@ -2618,16 +2629,7 @@ mod imp {
             let icon = t * 0.5;
             let (ix, iy) = (r.left + (t - icon) / 2.0, r.top + (t - icon) / 2.0);
             let full = self.trash.0 > 0;
-            // papers peeking over the rim when there's something in it
-            if full {
-                if let Some(b) = self.gfx.solid(rgba(th.text.0, th.text.1, th.text.2, 0.55)) {
-                    unsafe {
-                        dc.FillRectangle(&rect(ix + icon * 0.3, iy + icon * 0.02, icon * 0.16, icon * 0.22), &b);
-                        dc.FillRectangle(&rect(ix + icon * 0.52, iy - icon * 0.04, icon * 0.16, icon * 0.28), &b);
-                    }
-                }
-            }
-            self.gfx.icon(dc, "trash", ix, iy, icon, (th.text.0, th.text.1, th.text.2, if full { 0.9 } else { 0.6 }));
+            self.draw_bin(dc, ix, iy, icon, full);
             if full {
                 // the count, small, in the corner
                 let n = if self.trash.0 > 99 { "99+".to_string() } else { self.trash.0.to_string() };
@@ -2643,12 +2645,193 @@ mod imp {
             }
         }
 
+        /// The lid and the gulp / shake / drop: true while something moves.
+        fn trash_step(&mut self, dt: f32) -> bool {
+            let fx_t = self.trash_fx.map(|(kind, at)| (kind, at.elapsed().as_secs_f32()));
+            let mut moving = false;
+            if let Some((kind, t)) = fx_t {
+                if t > if kind == 3 { 1.3 } else { 1.0 } {
+                    self.trash_fx = None;
+                    self.trash_drop_icon = None;
+                } else {
+                    moving = true;
+                }
+            }
+            let target = if self.trash_drop {
+                1.0
+            } else if matches!(fx_t, Some((1, t)) if t < 0.38) || matches!(fx_t, Some((3, t)) if t < 0.62) {
+                1.0 // open for what is falling in
+            } else if self.hover == Hit::Trash && !self.dropping {
+                0.3
+            } else {
+                0.0
+            };
+            // quick to open, snaps shut
+            let speed = if target > self.trash_lid { 16.0 } else { 22.0 };
+            let next = self.trash_lid + (target - self.trash_lid) * (1.0 - (-dt * speed).exp());
+            if (next - target).abs() > 0.003 {
+                self.trash_lid = next;
+                moving = true;
+            } else {
+                self.trash_lid = target;
+            }
+            moving
+        }
+
+        /// The bin, drawn in two parts so the lid can open (on a 24-unit grid, like the icons).
+        fn draw_bin(&mut self, dc: &ID2D1DeviceContext, x: f32, y: f32, size: f32, full: bool) {
+            use windows::Win32::Graphics::Direct2D::Common::{D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN};
+            use windows_numerics::Matrix3x2;
+            let th = self.th;
+            let u = size / 24.0;
+            let ink = rgba(th.text.0, th.text.1, th.text.2, if full || self.trash_drop { 0.92 } else { 0.62 });
+            let paper = rgba(th.text.0, th.text.1, th.text.2, 0.5);
+            let w = 1.7 * u;
+            let fx = self.trash_fx.map(|(kind, at)| (kind, at.elapsed().as_secs_f32()));
+            unsafe {
+                let mut base = Matrix3x2::default();
+                dc.GetTransform(&mut base);
+                // the whole bin: a squash and stretch when something lands in it, a shake when emptied
+                let (cx, bottom) = (x + 12.0 * u, y + 20.0 * u);
+                let mut body = Matrix3x2::identity();
+                match fx {
+                    Some((1, t)) if (0.3..0.75).contains(&t) => {
+                        let p = (t - 0.3) / 0.45;
+                        let s = (p * std::f32::consts::PI * 2.0).sin() * (1.0 - p) * 0.14;
+                        body = Matrix3x2::translation(-cx, -bottom)
+                            * Matrix3x2 { M11: 1.0 + s * 0.7, M12: 0.0, M21: 0.0, M22: 1.0 - s, M31: 0.0, M32: 0.0 }
+                            * Matrix3x2::translation(cx, bottom);
+                    }
+                    // dropped files: a bigger gulp once they are in
+                    Some((3, t)) if (0.55..1.15).contains(&t) => {
+                        let p = (t - 0.55) / 0.6;
+                        let s = (p * std::f32::consts::PI * 2.0).sin() * (1.0 - p) * 0.2;
+                        body = Matrix3x2::translation(-cx, -bottom)
+                            * Matrix3x2 { M11: 1.0 + s * 0.7, M12: 0.0, M21: 0.0, M22: 1.0 - s, M31: 0.0, M32: 0.0 }
+                            * Matrix3x2::translation(cx, bottom);
+                    }
+                    Some((2, t)) if t < 0.6 => {
+                        let a = (t * 55.0).sin() * (1.0 - t / 0.6) * 0.16;
+                        let (c, s) = (a.cos(), a.sin());
+                        body = Matrix3x2::translation(-cx, -bottom) * Matrix3x2 { M11: c, M12: s, M21: -s, M22: c, M31: 0.0, M32: 0.0 } * Matrix3x2::translation(cx, bottom);
+                    }
+                    _ => {}
+                }
+                dc.SetTransform(&(body * base));
+                let p = |px: f32, py: f32| (x + px * u, y + py * u);
+                // papers peeking over the rim (they rise a little when the lid lifts)
+                let lift = self.trash_lid * 2.5;
+                let emptied = matches!(fx, Some((2, _)));
+                if full && !emptied {
+                    if let Some(b) = self.gfx.solid(paper) {
+                        let (ax, ay) = p(9.2, 5.4 - lift);
+                        dc.FillRectangle(&rect(ax, ay, 2.6 * u, 3.0 * u), &b);
+                        let (bx, by) = p(12.6, 4.6 - lift);
+                        dc.FillRectangle(&rect(bx, by, 2.6 * u, 3.6 * u), &b);
+                    }
+                }
+                // a sheet falling in
+                if let Some((1, t)) = fx {
+                    if t < 0.45 {
+                        let k = (t / 0.45).powi(2);
+                        let (px, py) = p(10.8, -6.0 + 15.0 * k);
+                        let a = 1.0 - ((k - 0.7) / 0.3).clamp(0.0, 1.0);
+                        if let Some(b) = self.gfx.solid(rgba(th.text.0, th.text.1, th.text.2, 0.75 * a)) {
+                            dc.FillRectangle(&rect(px, py, 3.0 * u, 3.6 * u), &b);
+                        }
+                    }
+                }
+                // dropped files: the file's own icon arcs down into the open bin, shrinking
+                if let Some((3, t)) = fx {
+                    if t < 0.62 {
+                        let k = t / 0.62;
+                        let ease = k * k * (3.0 - 2.0 * k);
+                        let (count, bmp) = match &self.trash_drop_icon {
+                            Some((b, n)) => (*n, b.clone()),
+                            None => (1, None),
+                        };
+                        let fade = 1.0 - ((k - 0.78) / 0.22).clamp(0.0, 1.0);
+                        for copy in (0..count.min(2)).rev() {
+                            let lag = copy as f32 * 0.12;
+                            let kk = (ease - lag).clamp(0.0, 1.0);
+                            let side = 6.0 + copy as f32 * 3.0;
+                            // from up and to the side, over the rim, into the opening
+                            let px = 12.0 + side * (1.0 - kk);
+                            let py = -15.0 + 25.0 * kk - 6.0 * (kk * std::f32::consts::PI).sin();
+                            let sz = (15.0 - 10.0 * kk) * u;
+                            let (qx, qy) = p(px, py);
+                            let r = rect(qx - sz / 2.0, qy - sz / 2.0, sz, sz);
+                            let ang = -0.5 * kk;
+                            let (c, s) = (ang.cos(), ang.sin());
+                            let m = Matrix3x2::translation(-qx, -qy) * Matrix3x2 { M11: c, M12: s, M21: -s, M22: c, M31: 0.0, M32: 0.0 } * Matrix3x2::translation(qx, qy);
+                            dc.SetTransform(&(m * body * base));
+                            let alpha = fade * if copy == 0 { 1.0 } else { 0.55 };
+                            match &bmp {
+                                Some(b) => Gfx::draw_bitmap(dc, b, r, alpha, None),
+                                None => {
+                                    // no icon: a little page with a folded corner
+                                    if let Some(b) = self.gfx.solid(rgba(th.text.0, th.text.1, th.text.2, 0.8 * alpha)) {
+                                        dc.FillRoundedRectangle(&rounded(rect(r.left + sz * 0.15, r.top, sz * 0.7, sz), sz * 0.08), &b);
+                                    }
+                                }
+                            }
+                            dc.SetTransform(&(body * base));
+                        }
+                    }
+                }
+                // emptied: the papers fly up and out, fading
+                if let Some((2, t)) = fx {
+                    let k = (t / 0.9).clamp(0.0, 1.0);
+                    for (i, (dx, spin)) in [(-7.0f32, -1.0f32), (0.0, 0.4), (7.0, 1.0)].iter().enumerate() {
+                        let px = 10.8 + dx * k;
+                        let py = 6.0 - (14.0 + i as f32 * 3.0) * k + 18.0 * k * k;
+                        let (qx, qy) = p(px, py);
+                        let a = (1.0 - k) * 0.7;
+                        if let Some(b) = self.gfx.solid(rgba(th.text.0, th.text.1, th.text.2, a)) {
+                            let r = rect(qx, qy, 2.6 * u, 3.2 * u);
+                            let ang = spin * k * 2.4;
+                            let (c, s) = (ang.cos(), ang.sin());
+                            let (mx, my) = (qx + 1.3 * u, qy + 1.6 * u);
+                            let m = Matrix3x2::translation(-mx, -my) * Matrix3x2 { M11: c, M12: s, M21: -s, M22: c, M31: 0.0, M32: 0.0 } * Matrix3x2::translation(mx, my);
+                            dc.SetTransform(&(m * body * base));
+                            dc.FillRectangle(&r, &b);
+                            dc.SetTransform(&(body * base));
+                        }
+                    }
+                }
+                // the body: tapered sides and two ribs
+                self.gfx.stroke_path(dc, &[p(6.5, 7.6), p(7.5, 19.0), p(8.6, 20.4), p(15.4, 20.4), p(16.5, 19.0), p(17.5, 7.6)], ink, w, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN);
+                self.gfx.stroke_path(dc, &[p(10.2, 10.5), p(10.4, 17.4)], ink, w * 0.8, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN);
+                self.gfx.stroke_path(dc, &[p(13.8, 10.5), p(13.6, 17.4)], ink, w * 0.8, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN);
+                // the lid: hinged at its right end, tips up and back
+                let lid = self.trash_lid;
+                let (hx, hy) = p(19.5, 7.0);
+                let ang = -lid * 0.75;
+                let (c, s) = (ang.cos(), ang.sin());
+                let hinge = Matrix3x2::translation(-hx, -hy)
+                    * Matrix3x2 { M11: c, M12: s, M21: -s, M22: c, M31: 0.0, M32: 0.0 }
+                    * Matrix3x2::translation(hx, hy - lid * 1.5 * u);
+                dc.SetTransform(&(hinge * body * base));
+                self.gfx.stroke_path(dc, &[p(4.5, 7.0), p(19.5, 7.0)], ink, w, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN);
+                self.gfx.stroke_path(dc, &[p(10.0, 7.0), p(10.0, 5.0), p(14.0, 5.0), p(14.0, 7.0)], ink, w, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN);
+                dc.SetTransform(&base);
+            }
+        }
+
         /// Reads the Recycle Bin again (every few seconds, and after it changes).
         fn refresh_trash(&mut self, force: bool) {
             if force || self.trash_at.elapsed() > Duration::from_secs(4) {
                 self.trash_at = Instant::now();
                 let now = crate::trash::state();
                 if now != self.trash {
+                    // something went in: it gulps; emptied: it shakes the papers out
+                    let just_dropped = self.trash_dropped_at.is_some_and(|at| at.elapsed() < Duration::from_secs(12));
+                    if now.0 > self.trash.0 && !just_dropped {
+                        self.trash_drop_icon = None;
+                        self.trash_fx = Some((1, Instant::now()));
+                    } else if now.0 == 0 && self.trash.0 > 0 {
+                        self.trash_fx = Some((2, Instant::now()));
+                    }
                     self.trash = now;
                     self.moving = true;
                 }
@@ -2675,8 +2858,9 @@ mod imp {
 
         /// Files dragged over the bar: is it the Recycle Bin they're over?
         pub(super) fn drag_over(&mut self, sx: i32, sy: i32) {
+            // (`placed` is where the glass is; the head room above it is not part of it)
             let Some((left, top, _, _)) = self.placed else { return };
-            let (x, y) = ((sx - left) as f32 / self.scale, (sy - top) as f32 / self.scale - bulge::HEAD);
+            let (x, y) = ((sx - left) as f32 / self.scale, (sy - top) as f32 / self.scale);
             let over = self.rects.trash.as_ref().is_some_and(|t| inside(t, x, y));
             if over != self.trash_drop {
                 self.trash_drop = over;
@@ -2691,7 +2875,15 @@ mod imp {
                 self.layout();
                 self.moving = true;
                 if !paths.is_empty() {
+                    // the file's own icon flies in (and the bar stays up to see it)
+                    let icon = crate::taskbar_apps::file_icon_data_uri_sized(&paths[0], 48)
+                        .and_then(|uri| data_uri_bytes(&uri))
+                        .and_then(|bytes| self.gfx.decode(&bytes));
+                    self.trash_drop_icon = Some((icon, paths.len()));
                     crate::trash::recycle(paths);
+                    self.trash_fx = Some((3, Instant::now()));
+                    self.trash_dropped_at = Some(Instant::now());
+                    self.hide_at = Some(Instant::now() + Duration::from_millis(1800));
                 }
                 self.trash_at = Instant::now() - Duration::from_secs(10);
                 return;
@@ -3668,6 +3860,10 @@ mod imp {
                 trash_drop: false,
                 trash: crate::trash::state(),
                 trash_at: Instant::now(),
+                trash_lid: 0.0,
+                trash_fx: None,
+                trash_drop_icon: None,
+                trash_dropped_at: None,
                 note: None,
                 drop_target: None,
                 hover_since: None,
