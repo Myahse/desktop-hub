@@ -157,3 +157,7 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 
 - **A living recycle bin** on the taskbar: the lid lifts when you point at it and opens wide when you drag files over it; drop them and their icon flies in before the bin gulps them down. Files deleted elsewhere drop in as a sheet of paper; emptying it shakes the papers out.
 - **Dropping files on the recycle bin works**: they used to land on the shelf instead.
+
+## New in 0.3.15
+
+- **Learn with Momo in the Hub** (Hub → Learn): the Momo language app's streak, your words coming back for review and today's lesson (phrases, readings, meanings, tips), drawn natively; Call Momo and Start the lesson open the Momo app. Reads the app's learner id and profile, changes nothing.

@@ -73,6 +73,7 @@ fn body(name: &str) -> Option<&'static str> {
         "check" => r#"<path d="M5 12.5 10 17.5 19 7"/>"#,
         "clock-sm" => r#"<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>"#,
         "search" => r#"<circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/>"#,
+        "learn" => r#"<path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5h-7l-4 3v-3H5A1.5 1.5 0 0 1 3.5 15V7A1.5 1.5 0 0 1 5 5.5z"/><path d="M8.5 9.5h7M8.5 12.5h4.5"/>"#,
         "sparkle" => r#"<path d="M12 4v4M12 16v4M4 12h4M16 12h4M7 7l2 2M15 15l2 2M17 7l-2 2M9 15l-2 2"/>"#,
         _ => return None,
     })

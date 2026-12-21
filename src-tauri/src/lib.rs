@@ -213,6 +213,14 @@ pub fn run() {
                     });
                 }
             }
+            // LUCENT_PROBE_PAGE=learn (any page): opens the Hub on it shortly after start (testing)
+            if let Ok(page) = std::env::var("LUCENT_PROBE_PAGE") {
+                let h = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(10));
+                    native_hub::open_page(&h, &page);
+                });
+            }
             // LUCENT_PROBE_SETTINGS=1: opens Hub → Settings shortly after start (testing)
             if std::env::var("LUCENT_PROBE_SETTINGS").is_ok_and(|v| v == "1") {
                 let h = app.handle().clone();

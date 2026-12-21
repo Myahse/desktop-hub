@@ -6,6 +6,7 @@ mod brief;
 pub mod common;
 mod connect;
 mod events;
+mod learn;
 mod mail;
 mod music;
 mod news;
@@ -29,6 +30,7 @@ pub enum Page {
     Mail,
     Notes,
     Music,
+    Learn,
     Events,
     Ambient,
     Connect,
@@ -36,7 +38,7 @@ pub enum Page {
     Welcome,
 }
 
-pub const PAGES: [(Page, &str, &str); 12] = [
+pub const PAGES: [(Page, &str, &str); 13] = [
     (Page::Brief, "Brief", "brief"),
     (Page::News, "News", "news"),
     (Page::Topics, "Topics", "hash"),
@@ -44,6 +46,7 @@ pub const PAGES: [(Page, &str, &str); 12] = [
     (Page::Mail, "Mail", "mail"),
     (Page::Notes, "Notes", "note"),
     (Page::Music, "Music", "music"),
+    (Page::Learn, "Learn", "learn"),
     (Page::Events, "Events", "calendar"),
     (Page::Ambient, "Ambient", "bulb"),
     (Page::Connect, "Connect", "link"),
@@ -105,6 +108,7 @@ pub struct Pages {
     mail: mail::Mail,
     notes: notes::Notes,
     music: music::Music,
+    learn: learn::Learn,
     events: events::Events,
     ambient: ambient::Ambient,
     connect: connect::Connect,
@@ -122,6 +126,7 @@ impl Pages {
             mail: mail::Mail::new(),
             notes: notes::Notes::new(),
             music: music::Music::new(),
+            learn: learn::Learn::new(),
             events: events::Events::new(),
             ambient: ambient::Ambient::new(),
             connect: connect::Connect::new(),
@@ -139,6 +144,7 @@ impl Pages {
             Page::Mail => self.mail.paint(ui, ctx),
             Page::Notes => self.notes.paint(ui, ctx),
             Page::Music => self.music.paint(ui, ctx),
+            Page::Learn => self.learn.paint(ui, ctx),
             Page::Events => self.events.paint(ui, ctx),
             Page::Ambient => self.ambient.paint(ui, ctx),
             Page::Connect => self.connect.paint(ui, ctx),

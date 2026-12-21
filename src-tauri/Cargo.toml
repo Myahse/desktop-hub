@@ -1,6 +1,6 @@
 [package]
 name = "desktop-hub"
-version = "0.3.14"
+version = "0.3.15"
 description = "Desktop Hub Widget — news, notes, music, morning brief, topic watch"
 authors = ["you"]
 edition = "2021"
