@@ -187,7 +187,7 @@ fn fade(c: Rgba, a: f32) -> Rgba {
 }
 
 /// Space around the card for its shadow.
-const MARGIN: f32 = 22.0;
+pub(crate) const MARGIN: f32 = 22.0;
 /// Height of a Quick settings tile.
 pub const QUICK_TILE_H: f32 = 64.0;
 const PAD: f32 = 14.0;

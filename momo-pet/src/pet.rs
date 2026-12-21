@@ -36,6 +36,8 @@ pub enum Spot {
     Editor,
     Toast,
     Caret,
+    /// one of Desktop Hub's desktop widgets
+    Widget,
 }
 
 /// Something he can stand on: the floor above the taskbar, a window top, the text line.
@@ -94,6 +96,10 @@ pub struct World {
     pub page_changed: bool,
     /// a music app (Spotify...) just opened
     pub music_app: Option<isize>,
+    /// Desktop Hub's search field just opened (it is the caret ground meanwhile)
+    pub perch_new: bool,
+    /// Desktop Hub's search field is open
+    pub perching: bool,
 }
 
 impl World {
@@ -773,6 +779,14 @@ impl Pet {
                     Spot::Browser | Spot::Editor | Spot::Chat => s.extend([once("sit_down"), for_("watch", 2.0), for_("sit", 3.0), once("stand_up")]),
                     Spot::Folder if self.chance(0.3 + self.soul.shy * 0.4) => s.extend([once("pounce_ready"), once("hide_in")]),
                     Spot::Toast => s.push(once("wave")),
+                    // a widget: he plays with it a little, or sits and looks at it
+                    Spot::Widget => {
+                        if self.chance(0.5) {
+                            s.extend([once("pounce_ready"), once("play"), once("happy")]);
+                        } else {
+                            s.extend([once("sit_down"), for_("watch", 3.0), once("stand_up")]);
+                        }
+                    }
                     _ => {
                         if self.chance(0.5) {
                             let secs = 2.0 + self.rand() * 4.0;
@@ -796,6 +810,9 @@ impl Pet {
         }
         // on the typing line: stay while the typing goes on, else hop back down
         if self.reading {
+            if w.perching && g.id == -1 {
+                self.last_read = self.clock;
+            }
             if w.typing > 0.3 || self.clock - self.last_read < 5.0 {
                 if w.typing > 0.3 {
                     self.last_read = self.clock;
@@ -1102,20 +1119,29 @@ impl Pet {
             }
         }
 
+        // Desktop Hub's search field opened: hop over and sit on it
+        if w.perch_new && w.caret.is_some() && !self.asleep && self.on_ground() && matches!(self.mode, Mode::Seq | Mode::Walk { .. }) {
+            if let Some(c) = w.caret {
+                self.set_goal(c.id, c.mid(), Why::Read);
+                self.plan(vec![once("look_around")]);
+                return;
+            }
+        }
+
         // lots of typing: come and sit by it
         if w.typing > 1.5 {
             self.typing_secs += dt;
         } else {
             self.typing_secs = (self.typing_secs - dt * 2.0).max(0.0);
         }
-        if self.typing_secs > 4.0
+        if self.typing_secs > 3.0
             && !self.reading
             && self.goal.is_none()
             && self.free()
             && self.clock - self.last_read > 70.0 - 30.0 * self.soul.curious
         {
             self.last_read = self.clock;
-            if self.chance(0.35 + 0.3 * self.soul.curious + 0.2 * self.soul.cuddly) {
+            if self.chance(0.6 + 0.25 * self.soul.curious + 0.15 * self.soul.cuddly) {
                 let target = match (w.caret, w.typing_in) {
                     (Some(c), _) => Some((c.id, c.mid())),
                     // no text cursor to see: the window he types in, else the floor under the pointer
@@ -1708,7 +1734,9 @@ impl Pet {
             }
             return;
         }
-        let speed = anims[self.anim].speed.max(30.0 * k) * 1.4;
+        // up an app to the box you type in: a quick scramble, so he gets there while you type
+        let hurry = if id == -1 { 3.5 } else { 1.0 };
+        let speed = anims[self.anim].speed.max(30.0 * k) * 1.4 * hurry;
         self.y -= speed * dt;
         if self.y <= t.y {
             // over the top

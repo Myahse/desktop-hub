@@ -66,6 +66,27 @@ pub fn send_json(msg: serde_json::Value) {
     }
 }
 
+/// Where the desktop widgets are (screen pixels: left, top, right, bottom), so Momo can climb
+/// onto them. Sent when they move, and again every half minute (Momo may have restarted).
+pub fn widgets(rects: &[[i32; 4]]) {
+    static LAST: Mutex<Option<(Vec<[i32; 4]>, Instant)>> = Mutex::new(None);
+    let Ok(mut last) = LAST.lock() else { return };
+    if last.as_ref().is_some_and(|(r, at)| r.as_slice() == rects && at.elapsed() < Duration::from_secs(30)) {
+        return;
+    }
+    *last = Some((rects.to_vec(), Instant::now()));
+    send_json(serde_json::json!({ "event": "widgets", "rects": rects }));
+}
+
+/// Where Desktop Hub's search field is while it is open (screen pixels), so Momo can come and
+/// sit on it; `None` when it closes.
+pub fn search_field(rect: Option<[i32; 4]>) {
+    match rect {
+        Some(r) => send_json(serde_json::json!({ "event": "perch", "rects": [r] })),
+        None => send("perch_end"),
+    }
+}
+
 fn connect() -> Option<TcpStream> {
     let addr: SocketAddr = ADDR.parse().ok()?;
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(300)).ok()?;

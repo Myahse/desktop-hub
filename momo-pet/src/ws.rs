@@ -34,9 +34,12 @@ pub struct Event {
     /// for "say" / "ask" / "note": a line for Momo (his chat, a question from the island, a note)
     #[serde(default)]
     pub text: Option<String>,
+    /// for "widgets" / "perch": screen rectangles [left, top, right, bottom]
+    #[serde(default)]
+    pub rects: Option<Vec<[f32; 4]>>,
 }
 
-pub const KNOWN: &[&str] = &["ping", "wave", "hello", "notify", "happy", "jump", "dance", "sleep", "hide", "open_folder", "guitar", "glasses", "music", "eat", "coffee", "walk_to", "game_start", "game_over", "usb", "download_done", "new_song", "drop", "quit", "subscribe", "say", "ask", "note", "memory", "brain_setup"];
+pub const KNOWN: &[&str] = &["ping", "wave", "hello", "notify", "happy", "jump", "dance", "sleep", "hide", "open_folder", "guitar", "glasses", "music", "eat", "coffee", "walk_to", "game_start", "game_over", "usb", "download_done", "new_song", "drop", "quit", "subscribe", "say", "ask", "note", "memory", "brain_setup", "widgets", "perch", "perch_end"];
 
 pub fn start(tx: Sender<Event>) {
     std::thread::spawn(move || {
@@ -77,6 +80,16 @@ pub fn start(tx: Sender<Event>) {
                                     }
                                 }
                                 break;
+                            }
+                            // where Desktop Hub's widgets and search field are: kept for his senses
+                            Ok(ev) if matches!(ev.event.as_str(), "widgets" | "perch" | "perch_end") => {
+                                let rects = ev.rects.unwrap_or_default();
+                                match ev.event.as_str() {
+                                    "widgets" => crate::senses::set_widgets(rects),
+                                    "perch" => crate::senses::set_perch(rects.first().copied()),
+                                    _ => crate::senses::set_perch(None),
+                                }
+                                r#"{"ok":true}"#.to_string()
                             }
                             Ok(ev) if KNOWN.contains(&ev.event.as_str()) => {
                                 let ping = ev.event == "ping";

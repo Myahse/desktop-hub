@@ -27,7 +27,9 @@ Only *looks*: never touches other apps, never reads what you type (only that key
 | You open Spotify (or another music app) | gets excited: surprised, happy, a little dance; runs over to dance on its window when it is not maximized |
 | Music playing | hears it, bops on the beats, dances (on top of the music app's window when it is visible) |
 | A video (YouTube, Netflix, Twitch, VLC...) | goes to sit on top of it and watches |
-| You type | comes to sit on the line you are typing (apps that show their text cursor, like Notepad), else on the window or under the pointer; cheers when you press Enter |
+| You type | comes to sit on the line you are typing (apps that show their text cursor, like Notepad); in other apps (Claude, browsers...) on top of the box you type in, found with Windows accessibility (only where it is, never its text, never a password box), climbing up the app when it is high; cheers when you press Enter |
+| Desktop Hub's search bar opens | hops over and sits on it while it is open |
+| Desktop Hub's widgets | climbs onto the ones no window covers, plays a little or sits and watches |
 | A new message (unread count going up in WhatsApp, Telegram, Discord, Gmail tabs... even minimized) or a Windows notification | gets a surprise and rushes over to it |
 | You switch app / the page changes | comes to sniff the new window / looks around |
 | You go away, night | gets sleepy, naps; wakes up when you come back |

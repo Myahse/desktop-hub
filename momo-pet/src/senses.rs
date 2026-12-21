@@ -11,6 +11,8 @@
 //! - the window in front: when you switch app, when the page (title) changes.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use windows::core::{Interface, PWSTR};
@@ -26,6 +28,75 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::pet::{Ground, Spot};
 
+// ---- what Desktop Hub tells him (ws.rs): where its widgets and its search field are
+
+static WIDGETS: Mutex<Vec<[f32; 4]>> = Mutex::new(Vec::new());
+static PERCH: Mutex<Option<[f32; 4]>> = Mutex::new(None);
+
+pub fn set_widgets(rects: Vec<[f32; 4]>) {
+    if let Ok(mut w) = WIDGETS.lock() {
+        *w = rects.into_iter().take(64).collect();
+    }
+}
+
+pub fn set_perch(rect: Option<[f32; 4]>) {
+    if let Ok(mut p) = PERCH.lock() {
+        *p = rect;
+    }
+}
+
+// ---- the text box you type in, for apps that show no text cursor (Claude, browsers...):
+// Windows' accessibility tells where the focused box is. Only its place and whether it is a
+// password box are read, never its text. On its own thread, at most twice a second, only
+// while you type.
+
+/// the window being typed in (0: nobody types)
+static WANT_BOX: AtomicIsize = AtomicIsize::new(0);
+/// that window, and its focused box: left, top, right, bottom
+static TYPE_BOX: Mutex<Option<(isize, [f32; 4], Instant)>> = Mutex::new(None);
+
+fn start_box_finder() {
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("momo-typebox".into()).spawn(|| unsafe {
+        use windows::Win32::UI::Accessibility::*;
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let Ok(ui) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) else { return };
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(450));
+            let fg = WANT_BOX.load(Ordering::SeqCst);
+            if fg == 0 {
+                continue;
+            }
+            let found = (|| -> Option<[f32; 4]> {
+                let el = ui.GetFocusedElement().ok()?;
+                if el.CurrentIsPassword().ok()?.as_bool() {
+                    return None;
+                }
+                // it must belong to the window in front
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(HWND(fg as *mut _), Some(&mut pid));
+                if el.CurrentProcessId().ok()? as u32 != pid {
+                    return None;
+                }
+                let kind = el.CurrentControlType().ok()?;
+                if kind != UIA_EditControlTypeId && kind != UIA_DocumentControlTypeId && kind != UIA_ComboBoxControlTypeId {
+                    return None;
+                }
+                let r = el.CurrentBoundingRectangle().ok()?;
+                let (w, h) = (r.right - r.left, r.bottom - r.top);
+                // a text field, not a whole page (a document fills the window: the window top does)
+                (w >= 60 && h >= 12 && h <= 420).then_some([r.left as f32, r.top as f32, r.right as f32, r.bottom as f32])
+            })();
+            if let Ok(mut b) = TYPE_BOX.lock() {
+                *b = found.map(|r| (fg, r, Instant::now()));
+            }
+        }
+    });
+}
+
 pub struct Sensed {
     pub ledges: Vec<Ground>,
     /// how surely music has been playing for a little while, 0..1
@@ -38,6 +109,11 @@ pub struct Sensed {
     pub typing_in: Option<isize>,
     /// text cursor: x, top, bottom (screen pixels)
     pub caret: Option<(f32, f32, f32)>,
+    /// no text cursor, but the box being typed in (or Desktop Hub's search field): left, top, right
+    pub type_box: Option<(f32, f32, f32)>,
+    /// Desktop Hub's search field just opened / is open
+    pub perch_new: bool,
+    pub perching: bool,
     pub sent: bool,
     pub message: Option<isize>,
     pub fg: Option<isize>,
@@ -71,6 +147,7 @@ pub struct Senses {
     first: bool,
     /// music app windows that were up (not minimized) last time
     music_up: Vec<isize>,
+    perch_was: bool,
 }
 
 /// the keys whose presses count as typing: letters, digits, space, backspace, punctuation
@@ -189,6 +266,7 @@ impl Senses {
             fg_title: String::new(),
             first: true,
             music_up: Vec::new(),
+            perch_was: false,
         };
         s.audio = Self::open_audio();
         s
@@ -322,6 +400,54 @@ impl Senses {
         out
     }
 
+    /// the tops of Desktop Hub's widgets (on the desktop, so behind every window): the parts
+    /// no window covers
+    fn widget_ledges(wins: &[Win]) -> Vec<Ground> {
+        let rects = WIDGETS.lock().map(|w| w.clone()).unwrap_or_default();
+        let mut out = Vec::new();
+        for (i, r) in rects.iter().enumerate() {
+            let [l, t, rt, b] = r.map(|v| v as i32);
+            if rt - l < 90 || b - t < 30 {
+                continue;
+            }
+            let mut free = vec![(l, rt)];
+            for c in wins.iter().filter(|c| c.occludes) {
+                if c.r.top <= t + 3 && c.r.bottom >= t - 3 {
+                    let mut next = Vec::new();
+                    for (a, z) in free {
+                        if c.r.right <= a || c.r.left >= z {
+                            next.push((a, z));
+                            continue;
+                        }
+                        if c.r.left > a {
+                            next.push((a, c.r.left));
+                        }
+                        if c.r.right < z {
+                            next.push((c.r.right, z));
+                        }
+                    }
+                    free = next;
+                }
+            }
+            for (a, z) in free {
+                if z - a < 90 {
+                    continue;
+                }
+                out.push(Ground {
+                    y: t as f32,
+                    x0: a as f32 + 8.0,
+                    x1: z as f32 - 8.0,
+                    id: -100 - i as isize,
+                    kind: Spot::Widget,
+                    bottom: b as f32,
+                    wall_l: (a == l).then_some(l as f32),
+                    wall_r: (z == rt).then_some(rt as f32),
+                });
+            }
+        }
+        out
+    }
+
     fn loudest_app(&mut self) -> Option<String> {
         let audio = self.audio.as_ref()?;
         let mut best: Option<(f32, u32)> = None;
@@ -347,7 +473,8 @@ impl Senses {
 
     pub fn tick(&mut self, own: HWND, dt: f32) -> Sensed {
         let wins = self.windows(own);
-        let ledges = Self::ledges(&wins);
+        let mut ledges = Self::ledges(&wins);
+        ledges.extend(Self::widget_ledges(&wins));
 
         // ---- sound
         let mut peak = 0.0;
@@ -443,6 +570,24 @@ impl Senses {
             }
         }
 
+        // no text cursor: the box being typed in (Desktop Hub's search field first)
+        let perch = PERCH.lock().ok().and_then(|p| *p);
+        let perch_new = perch.is_some() && !self.perch_was;
+        self.perch_was = perch.is_some();
+        let mut type_box = perch.map(|r| (r[0], r[2], r[1]));
+        if type_box.is_none() && caret.is_none() && fg_ok && self.typing > 0.3 {
+            start_box_finder();
+            WANT_BOX.store(fg, Ordering::SeqCst);
+            type_box = TYPE_BOX
+                .lock()
+                .ok()
+                .and_then(|b| *b)
+                .filter(|(h, _, at)| *h == fg && at.elapsed().as_secs_f32() < 2.0)
+                .map(|(_, r, _)| (r[0], r[2], r[1]));
+        } else if self.typing <= 0.3 {
+            WANT_BOX.store(0, Ordering::SeqCst);
+        }
+
         // ---- messages: an unread count going up, or a notification popping up
         let mut message = None;
         let mut seen = HashMap::new();
@@ -485,6 +630,9 @@ impl Senses {
             typing: self.typing,
             typing_in: fg_ok.then_some(fg).filter(|_| self.typing > 0.3),
             caret,
+            type_box,
+            perch_new,
+            perching: perch.is_some(),
             sent,
             message,
             fg: fg_ok.then_some(fg),

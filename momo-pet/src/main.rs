@@ -470,7 +470,16 @@ fn main() {
             let caret = s.caret.map(|(x, _top, bottom)| {
                 let x0 = x + maxdim * 0.3;
                 pet::Ground { y: bottom, x0, x1: x0 + maxdim * 0.6, id: -1, kind: pet::Spot::Caret, bottom, wall_l: None, wall_r: None }
-            });
+            })
+            // no text cursor shown: the top of the box being typed in. Its sides reach down to
+            // the floor, so he can climb up the app to it when it is too high to jump.
+            .or(s.type_box.map(|(l, r, top)| {
+                let x0 = l + 10.0;
+                let x1 = (r - 10.0).max(x0 + maxdim * 0.6);
+                let floor = wa.bottom as f32;
+                let bottom = if floor > top + 24.0 { floor } else { top };
+                pet::Ground { y: top, x0, x1, id: -1, kind: pet::Spot::Caret, bottom, wall_l: Some(l), wall_r: Some(r) }
+            }));
             let world = pet::World {
                 floor: pet::Ground::floor(wa.bottom as f32, wa.left as f32, wa.right as f32),
                 ledges: s.ledges,
@@ -490,6 +499,8 @@ fn main() {
                 fg_changed: s.fg_changed,
                 page_changed: s.page_changed,
                 music_app: s.music_app,
+                perch_new: s.perch_new,
+                perching: s.perching,
             };
 
             // mouse: press = pick up once it moves a little; a click without moving = a poke
@@ -720,7 +731,7 @@ fn main() {
                     .map(|l| format!("{:?} y{:.0} x{:.0}-{:.0} bot{:.0} walls{:?}/{:?}", l.kind, l.y, l.x0, l.x1, l.bottom, l.wall_l, l.wall_r))
                     .collect();
                 eprintln!(
-                    "[momo] spotify_opened={:?} ledges={} {:?} music={:.2} beats/s={} at={:?} video={} typing={:.1} caret={} sent={} msg={:?} fg_changed={} page={}\n        {}",
+                    "[momo] spotify_opened={:?} ledges={} {:?} music={:.2} beats/s={} at={:?} video={} typing={:.1} caret={} perch={} sent={} msg={:?} fg_changed={} page={}\n        {}",
                     world.music_app,
                     world.ledges.len(),
                     kinds,
@@ -730,6 +741,7 @@ fn main() {
                     world.video,
                     world.typing,
                     world.caret.is_some(),
+                    world.perching,
                     world.sent,
                     world.message,
                     world.fg_changed,

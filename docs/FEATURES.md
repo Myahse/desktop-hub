@@ -140,3 +140,7 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 ## New in 0.3.10
 
 - **Store apps everywhere**: apps installed from the Microsoft Store (ChatGPT, WhatsApp…) now show in the search bar, the Start menu and the app widgets, with their icons, and open from there.
+
+## New in 0.3.11
+
+- **Momo gets into your apps**: while you type, he finds the box you are typing in (Claude, browsers, most apps; only where it is, never what you type, never a password box) and climbs up to sit on it. He hops onto Desktop Hub's search bar when it opens, and climbs and plays on your desktop widgets.

@@ -760,6 +760,16 @@ mod imp {
                 let extra = if v.def.map(|d| d.glass).unwrap_or(true) { 0.0 } else { v.h * 0.6 };
                 rect(v.x, v.y, v.w, v.h + extra)
             }).collect();
+            // Momo (the pet app) can climb onto the widgets: tell him where they are on screen
+            let on_screen: Vec<[i32; 4]> = view_boxes
+                .iter()
+                .zip(self.views.iter())
+                .map(|(r, v)| {
+                    let px = |x: f32| (x * scale).round() as i32;
+                    [self.mon.left + px(r.left), self.mon.top + px(r.top), self.mon.left + px(r.left + v.w), self.mon.top + px(r.top + v.h)]
+                })
+                .collect();
+            crate::momo_link::widgets(&on_screen);
             let mut parts: Vec<D2D_RECT_F> = if full {
                 vec![screen]
             } else {

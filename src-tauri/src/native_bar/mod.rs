@@ -1164,6 +1164,22 @@ mod imp {
             }
         }
 
+        /// While the search field is open, Momo (the pet app) may come and sit on it.
+        fn momo_perch(&mut self) {
+            static SENT: Mutex<Option<[i32; 4]>> = Mutex::new(None);
+            let now = self.popover.as_ref().filter(|p| matches!(p.kind, Kind::Search | Kind::Start) && p.closing.is_none()).and_then(|p| unsafe {
+                let mut r = RECT::default();
+                GetWindowRect(p.hwnd, &mut r).ok()?;
+                let m = (crate::native_bar::imp::popover::MARGIN * self.scale).round() as i32;
+                Some([r.left + m, r.top + m, r.right - m, r.bottom - m])
+            });
+            let Ok(mut sent) = SENT.lock() else { return };
+            if *sent != now {
+                *sent = now;
+                crate::momo_link::search_field(now);
+            }
+        }
+
         /// "follow": the pointer rested a second on another screen: the bar moves there.
         fn follow_pointer(&mut self) {
             if self.prefs.screen != "follow" || self.popover.is_some() || self.dropping {
@@ -3350,6 +3366,7 @@ mod imp {
                     self.refresh_trash(false);
                     self.follow_pointer();
                     self.idle_trim();
+                    self.momo_perch();
                     // the island's timer counts down each second
                     // (the big panel opening or closing moves the island aside or back)
                     let panel = crate::notch_native::panel_is_open();
