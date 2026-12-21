@@ -699,7 +699,11 @@ mod windows_impl {
 
         // a Store app (WhatsApp...): its program file has no proper icon; Windows' app list has
         let store = exe_path.as_deref().is_some_and(|p| p.to_ascii_lowercase().contains("\\windowsapps\\"));
-        let icon = store.then(|| store_icon(pid)).flatten().or_else(|| exe_path.as_deref().and_then(icon_for_path));
+        // web apps from Edge/Chrome (Snapchat, TikTok...) and Settings say which app they are
+        let icon = window_app_id(hwnd)
+            .and_then(|id| app_id_icon(&id))
+            .or_else(|| store.then(|| store_icon(pid)).flatten())
+            .or_else(|| exe_path.as_deref().and_then(icon_for_path));
 
         COLLECT.with(|slot| {
             let hwnd_id = hwnd.0 as i64;
@@ -740,6 +744,37 @@ mod windows_impl {
         static PROC_NAMES: RefCell<(HashMap<u32, (String, Option<String>)>, Option<std::time::Instant>)> = RefCell::new((HashMap::new(), None));
     }
 
+    /// The app id a window says it belongs to (Edge and Chrome web apps like Snapchat and
+    /// TikTok set their own; most windows set none).
+    fn window_app_id(hwnd: HWND) -> Option<String> {
+        use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
+        use windows::Win32::Foundation::PROPERTYKEY;
+        use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+        const PKEY_APP_ID: PROPERTYKEY = PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 5 };
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+            let store: IPropertyStore = SHGetPropertyStoreForWindow(hwnd).ok()?;
+            let v = store.GetValue(&PKEY_APP_ID).ok()?;
+            let s = PropVariantToStringAlloc(&v).ok()?;
+            let id = s.to_string().ok();
+            windows::Win32::System::Com::CoTaskMemFree(Some(s.0 as *const _));
+            id.filter(|i| !i.trim().is_empty())
+        }
+    }
+
+    /// The icon Windows' app list shows for this app id, if the list has it.
+    fn app_id_icon(aumid: &str) -> Option<String> {
+        let key = format!("store:{aumid}");
+        if let Some(cached) = ICON_CACHE.lock().ok()?.get(&key).cloned() {
+            return Some(cached);
+        }
+        let icon = crate::desktop_icons::store_app_icon(&format!("shell:AppsFolder\\{aumid}"), ICON_SRC_PX)?;
+        if let Ok(mut cache) = ICON_CACHE.lock() {
+            cache.insert(key, icon.clone());
+        }
+        Some(icon)
+    }
+
     /// A Store app's own icon, from its app id (as Windows' Start menu shows it).
     fn store_icon(pid: u32) -> Option<String> {
         use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
@@ -755,15 +790,7 @@ mod windows_impl {
             }
             String::from_utf16_lossy(&buf[..len.saturating_sub(1) as usize])
         };
-        let key = format!("store:{aumid}");
-        if let Some(cached) = ICON_CACHE.lock().ok()?.get(&key).cloned() {
-            return Some(cached);
-        }
-        let icon = crate::desktop_icons::store_app_icon(&format!("shell:AppsFolder\\{aumid}"), ICON_SRC_PX)?;
-        if let Ok(mut cache) = ICON_CACHE.lock() {
-            cache.insert(key, icon.clone());
-        }
-        Some(icon)
+        app_id_icon(&aumid)
     }
 
     fn process_info(pid: u32) -> (String, Option<String>) {
@@ -1684,4 +1711,5 @@ pub fn icon_from_path_index(path: &str, index: i32, size: i32) -> Option<String>
         None
     }
 }
+
 

@@ -148,3 +148,7 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 ## New in 0.3.12
 
 - **Store apps show their own icon on the taskbar** (WhatsApp…), the same one the Windows Start menu uses.
+
+## New in 0.3.13
+
+- **Web apps show their own icon on the taskbar**: Snapchat, TikTok and other sites installed as apps through Edge or Chrome, and Windows Settings.
