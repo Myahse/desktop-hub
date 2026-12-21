@@ -991,7 +991,7 @@ impl Bar {
         let owner = self.hwnd.0 as isize;
         match item.action {
             SearchAction::OpenPath(path) => {
-                let _ = app.opener().open_path(path, None::<&str>);
+                crate::desktop_icons::open_app(&app, &path);
             }
             SearchAction::Window(hwnd) => {
                 std::thread::spawn(move || {

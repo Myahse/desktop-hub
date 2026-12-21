@@ -2199,7 +2199,7 @@ mod imp {
                 }
                 Action::StartApp(i) => {
                     if let Some(app) = self.start_apps.get(i) {
-                        let _ = self.app.opener().open_path(app.path.clone(), None::<&str>);
+                        crate::desktop_icons::open_app(&self.app, &app.path);
                     }
                     self.focus_return = 0;
                     self.close_popover();

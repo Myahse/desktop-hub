@@ -136,3 +136,7 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 ## New in 0.3.9
 
 - **Every open app shows on the taskbar**: apps built like Desktop Hub (Tauri) were left out; now they show, and any window marked "show on taskbar" always does.
+
+## New in 0.3.10
+
+- **Store apps everywhere**: apps installed from the Microsoft Store (ChatGPT, WhatsApp…) now show in the search bar, the Start menu and the app widgets, with their icons, and open from there.

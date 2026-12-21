@@ -569,7 +569,7 @@ impl<'a> Act<'a> {
         if target.starts_with("http://") || target.starts_with("https://") || target.contains("://") {
             let _ = self.app.opener().open_url(target, None::<&str>);
         } else {
-            let _ = self.app.opener().open_path(target, None::<&str>);
+            crate::desktop_icons::open_app(&self.app, target);
         }
     }
 }

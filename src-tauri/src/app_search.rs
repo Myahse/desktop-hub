@@ -106,6 +106,13 @@ fn index() -> Vec<Entry> {
     for root in roots() {
         walk(&root, 0, &mut entries);
     }
+    // Store apps (ChatGPT, WhatsApp…) have no shortcut file: Windows' own app list has them.
+    for (name, id) in crate::desktop_icons::apps_folder() {
+        let lower = name.to_lowercase();
+        if !is_noise(&lower) {
+            entries.push(Entry { name, lower, path: PathBuf::from(format!("shell:AppsFolder\\{id}")) });
+        }
+    }
     // One entry per name: the Start Menu copy wins over a Desktop duplicate.
     let mut seen = std::collections::HashSet::new();
     entries.retain(|e| seen.insert(e.lower.clone()));
@@ -149,7 +156,12 @@ fn icon(path: &Path) -> Option<String> {
         if let Some(hit) = cache.get(path) {
             return hit.clone();
         }
-        let found = crate::taskbar_apps::file_icon_data_uri_sized(&path.to_string_lossy(), 32);
+        let p = path.to_string_lossy();
+        let found = if p.starts_with("shell:") {
+            crate::desktop_icons::store_app_icon(&p, 48)
+        } else {
+            crate::taskbar_apps::file_icon_data_uri_sized(&p, 32)
+        };
         cache.insert(path.to_path_buf(), found.clone());
         return found;
     }
@@ -175,3 +187,4 @@ fn search(query: &str) -> Vec<AppHit> {
         })
         .collect()
 }
+

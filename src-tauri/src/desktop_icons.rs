@@ -114,6 +114,10 @@ fn extract_desktop_icon(path: &str, kind: Option<&str>) -> Option<String> {
         }
     }
 
+    // a Store app: Windows draws its own tile image
+    if path.starts_with("shell:AppsFolder") {
+        return shell_app_image(path, 128);
+    }
     // app widgets: the shell's own high-resolution app image (no shortcut arrow)
     if kind == Some("app") {
         // a shortcut's own icon file (a game's .exe, an .ico) gives the real picture; the
@@ -357,8 +361,91 @@ pub fn list_installed_apps() -> Vec<InstalledApp> {
     for root in roots {
         walk_apps(&root, 0, &mut out, &mut seen);
     }
+    // Store apps (ChatGPT, WhatsApp…) have no shortcut file: Windows' own app list has them.
+    for (name, id) in apps_folder() {
+        let lower = name.to_lowercase();
+        if is_not_an_app(&lower) || !seen.insert(lower.clone()) {
+            continue;
+        }
+        let full = format!("shell:AppsFolder\\{id}");
+        let category = app_category(&lower, &full.to_lowercase(), Path::new(""));
+        out.push(InstalledApp { name, path: full, category: category.to_string() });
+    }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     out
+}
+
+/// Not apps: uninstallers, help, readmes, websites.
+fn is_not_an_app(lower: &str) -> bool {
+    lower == "run"
+        || [
+            "uninstall", "unistall", "désinstaller", "help", "aide de", "readme", "manual", "manuel", "documentation", "release notes",
+            "website", "license", "support", "telemetry", "language preferences", "spreadsheet compare", "administrative tools",
+            "safe mode", "quelles sont", "module docs", "recording manager", "what's new",
+        ]
+        .iter()
+        .any(|w| lower.contains(w))
+}
+
+/// Every app in Windows' own app list (the Start menu's "All apps"): (name, app id).
+#[cfg(windows)]
+pub fn apps_folder() -> Vec<(String, String)> {
+    use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::Shell::{
+        BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, SHGetKnownFolderItem, KF_FLAG_DEFAULT,
+        SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+    };
+    let mut out = Vec::new();
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let Ok(folder) = SHGetKnownFolderItem::<IShellItem>(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None) else { return out };
+        let Ok(items) = folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) else { return out };
+        loop {
+            let mut got = [None];
+            let mut n = 0u32;
+            if items.Next(&mut got, Some(&mut n)).is_err() || n == 0 {
+                break;
+            }
+            let Some(item) = got[0].take() else { break };
+            let read = |kind| -> Option<String> {
+                let p = item.GetDisplayName(kind).ok()?;
+                let s = p.to_string().ok();
+                CoTaskMemFree(Some(p.0 as *const _));
+                s
+            };
+            if let (Some(name), Some(id)) = (read(SIGDN_NORMALDISPLAY), read(SIGDN_PARENTRELATIVEPARSING)) {
+                // (a plain web link in the list is not an app)
+                if !name.trim().is_empty() && !id.starts_with("http") {
+                    out.push((name, id));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+pub fn apps_folder() -> Vec<(String, String)> {
+    Vec::new()
+}
+
+/// A Store app's own tile image ("shell:AppsFolder\\…"), as a data URI.
+pub fn store_app_icon(path: &str, size: i32) -> Option<String> {
+    shell_app_image(path, size)
+}
+
+/// Opens an app from the list: a shortcut or file, or a Store app ("shell:AppsFolder\…").
+pub fn open_app(app: &AppHandle, path: &str) {
+    if path.starts_with("shell:") {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let _ = std::process::Command::new("explorer.exe").arg(path).creation_flags(0x0800_0000).spawn();
+        }
+        return;
+    }
+    use tauri_plugin_opener::OpenerExt;
+    let _ = app.opener().open_path(path, None::<&str>);
 }
 
 fn walk_apps(dir: &Path, depth: u32, out: &mut Vec<InstalledApp>, seen: &mut std::collections::HashSet<String>) {
@@ -379,16 +466,7 @@ fn walk_apps(dir: &Path, depth: u32, out: &mut Vec<InstalledApp>, seen: &mut std
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
         let lower = stem.to_lowercase();
         // not apps: uninstallers, help, readmes, websites
-        if stem.is_empty()
-            || lower == "run"
-            || [
-                "uninstall", "unistall", "désinstaller", "help", "aide de", "readme", "manual", "manuel", "documentation", "release notes",
-                "website", "license", "support", "telemetry", "language preferences", "spreadsheet compare", "administrative tools",
-                "safe mode", "quelles sont", "module docs", "recording manager", "what's new",
-            ]
-            .iter()
-            .any(|w| lower.contains(w))
-        {
+        if stem.is_empty() || is_not_an_app(&lower) {
             continue;
         }
         if !seen.insert(lower.clone()) {
@@ -608,3 +686,4 @@ pub(crate) fn wallpaper_path() -> Option<String> {
 pub(crate) fn wallpaper_path() -> Option<String> {
     None
 }
+
