@@ -171,3 +171,7 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 
 - **Open video pages are no longer shown as playing**: a browser tab's title only names what really plays.
 - **No more freezes from the recycle bin**: it is read in the background (a sleeping or cloud drive could stall the taskbar), and a dropped file's icon comes from its type, without opening the file. If the taskbar ever gets stuck, Desktop Hub notes where in its log (boot.log).
+
+## New in 0.3.18
+
+- **Low-memory warning** in the island: when free RAM stays under 3 GB (a tenth of the RAM on smaller PCs), it says how much is left and which app uses the most; click it to free some. At most every 15 minutes, never over a full-screen app.

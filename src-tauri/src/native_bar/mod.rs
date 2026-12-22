@@ -795,6 +795,10 @@ mod imp {
                 }
                 post(WM_APP_DATA);
                 tick = tick.wrapping_add(1);
+                // running out of RAM: the island says so (every ~6 s; not over a game or video)
+                if tick % 5 == 0 && !fullscreen {
+                    crate::memory::watch_low();
+                }
                 // see-through apps: their newly opened windows too (every few seconds)
                 if tick % 2 == 0 {
                     crate::seethrough::keep_applied(&app);

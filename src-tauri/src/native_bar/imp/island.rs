@@ -3335,6 +3335,11 @@ impl Bar {
                         crate::spotify_here::play_here();
                         return;
                     }
+                    if isl.toasts.front().and_then(|t| t.open) == Some("free_ram") {
+                        isl.toasts.clear();
+                        crate::memory::free_and_tell();
+                        return;
+                    }
                     if isl.toasts.front().and_then(|t| t.open) == Some("update") {
                         isl.toasts.clear();
                         crate::updater::install();
