@@ -166,3 +166,8 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 
 - **Pick Wi-Fi and Bluetooth from the menu bar** (Quick settings): the Wi-Fi networks in range, to join with a click (a new one with a password opens Windows' Wi-Fi page to type it); Bluetooth devices open Windows' Bluetooth page, plus "Add a device".
 - **Browser pages are no longer taken for music**: a browser tab only shows as media when it really plays sound (or you just paused it).
+
+## New in 0.3.17
+
+- **Open video pages are no longer shown as playing**: a browser tab's title only names what really plays.
+- **No more freezes from the recycle bin**: it is read in the background (a sleeping or cloud drive could stall the taskbar), and a dropped file's icon comes from its type, without opening the file. If the taskbar ever gets stuck, Desktop Hub notes where in its log (boot.log).

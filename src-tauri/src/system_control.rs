@@ -458,23 +458,14 @@ try {
     /// Fills gaps in the Windows session from the best playing browser tab.
     pub fn with_browser_tab(mut session: Option<MediaSessionInfo>) -> Option<MediaSessionInfo> {
 
-        if let Some(browser) = best_browser_media_tab() {
-            if let Some(ref mut current) = session {
+        // A browser tab's title only names what a real media session plays (YouTube's
+        // "Song - Artist"); an open video page alone is never taken for something playing.
+        if let Some(ref mut current) = session {
+            if let Some(browser) = best_browser_media_tab() {
                 sync_browser_tab(current, &browser);
-            } else {
-                session = Some(MediaSessionInfo {
-                    playing: true,
-                    ..browser
-                });
             }
         }
-
-        session.or_else(|| {
-            best_browser_media_tab().map(|browser| MediaSessionInfo {
-                playing: true,
-                ..browser
-            })
-        })
+        session
     }
 
     fn sync_browser_tab(session: &mut MediaSessionInfo, browser: &MediaSessionInfo) {

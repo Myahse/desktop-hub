@@ -23,6 +23,51 @@ use tauri::AppHandle;
 /// Whether the big notch panel was open at the last tick.
 pub(crate) static PANEL_WAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// Notes when the taskbar's thread is stuck in one message for long (Windows would call it
+/// "not responding"): which message, written to boot.log, so a freeze can be found.
+mod watch {
+    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+    static T0: OnceLock<Instant> = OnceLock::new();
+    /// When the message being handled started (ms since T0; 0: none).
+    static SINCE: AtomicU64 = AtomicU64::new(0);
+    static MSG: AtomicU32 = AtomicU32::new(0);
+
+    fn now() -> u64 {
+        T0.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+    }
+
+    pub fn enter(msg: u32) {
+        MSG.store(msg, Ordering::SeqCst);
+        // a message inside a message (a nested call) keeps the outer start
+        let _ = SINCE.compare_exchange(0, now(), Ordering::SeqCst, Ordering::SeqCst);
+        start();
+    }
+
+    pub fn leave() {
+        SINCE.store(0, Ordering::SeqCst);
+    }
+
+    fn start() {
+        static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if ON.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let _ = std::thread::Builder::new().name("bar-watch".into()).spawn(|| {
+            let mut told = 0u64;
+            loop {
+                std::thread::sleep(Duration::from_secs(2));
+                let since = SINCE.load(Ordering::SeqCst);
+                if since != 0 && since != told && now() - since > 4000 {
+                    told = since;
+                    crate::boot_log::step(&format!("taskbar stuck {} s in message 0x{:04x}", (now() - since) / 1000, MSG.load(Ordering::SeqCst)));
+                }
+            }
+        });
+    }
+}
 static BAR_HWND: AtomicIsize = AtomicIsize::new(0);
 /// A popover of the bar is open in the shell: stay up until it closes.
 static HOLD: AtomicBool = AtomicBool::new(false);
@@ -2637,7 +2682,7 @@ mod imp {
             let t = self.m.tile;
             let icon = t * 0.5;
             let (ix, iy) = (r.left + (t - icon) / 2.0, r.top + (t - icon) / 2.0);
-            let full = self.trash.0 > 0;
+            let full = self.trash.0 > 0 && self.trash.0 != u64::MAX;
             self.draw_bin(dc, ix, iy, icon, full);
             if full {
                 // the count, small, in the corner
@@ -2829,10 +2874,26 @@ mod imp {
 
         /// Reads the Recycle Bin again (every few seconds, and after it changes).
         fn refresh_trash(&mut self, force: bool) {
-            if force || self.trash_at.elapsed() > Duration::from_secs(4) {
+            // (Windows reads every drive's bin for this, which can stall on a sleeping or cloud
+            // drive: it is read on a worker, and the answer is picked up on a later tick)
+            static READ: Mutex<Option<(u64, u64)>> = Mutex::new(None);
+            static BUSY: AtomicBool = AtomicBool::new(false);
+            if (force || self.trash_at.elapsed() > Duration::from_secs(4)) && !BUSY.swap(true, Ordering::SeqCst) {
                 self.trash_at = Instant::now();
-                let now = crate::trash::state();
-                if now != self.trash {
+                std::thread::spawn(|| {
+                    let s = crate::trash::state();
+                    if let Ok(mut r) = READ.lock() {
+                        *r = Some(s);
+                    }
+                    BUSY.store(false, Ordering::SeqCst);
+                    post(WM_APP_WAKE);
+                });
+            }
+            if let Some(now) = READ.lock().ok().and_then(|mut r| r.take()) {
+                if self.trash.0 == u64::MAX {
+                    self.trash = now;
+                    self.moving = true;
+                } else if now != self.trash {
                     // something went in: it gulps; emptied: it shakes the papers out
                     let just_dropped = self.trash_dropped_at.is_some_and(|at| at.elapsed() < Duration::from_secs(12));
                     if now.0 > self.trash.0 && !just_dropped {
@@ -2885,7 +2946,10 @@ mod imp {
                 self.moving = true;
                 if !paths.is_empty() {
                     // the file's own icon flies in (and the bar stays up to see it)
-                    let icon = crate::taskbar_apps::file_icon_data_uri_sized(&paths[0], 48)
+                    // its type's icon: never opens the file (a cloud file would have to download)
+                    let first = std::path::Path::new(&paths[0]);
+                    let ext = if first.is_dir() { "folder".to_string() } else { first.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default() };
+                    let icon = crate::taskbar_apps::file_type_icon_data_uri(&ext, 48)
                         .and_then(|uri| data_uri_bytes(&uri))
                         .and_then(|bytes| self.gfx.decode(&bytes));
                     self.trash_drop_icon = Some((icon, paths.len()));
@@ -3538,7 +3602,7 @@ mod imp {
                 }
                 WM_RBUTTONUP if self.hover == Hit::Trash => {
                     // right-click the Recycle Bin: empty it (Windows asks first)
-                    if self.trash.0 > 0 {
+                    if self.trash.0 > 0 && self.trash.0 != u64::MAX {
                         crate::trash::empty();
                         self.trash_at = Instant::now() - Duration::from_secs(10);
                     }
@@ -3733,7 +3797,10 @@ mod imp {
                 }
                 _ => {}
             }
-            if let Some(Some(result)) = with_bar(|bar| bar.handle(msg, wparam, lparam)) {
+            crate::native_bar::watch::enter(msg);
+            let handled = with_bar(|bar| bar.handle(msg, wparam, lparam));
+            crate::native_bar::watch::leave();
+            if let Some(Some(result)) = handled {
                 return result;
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -3867,8 +3934,9 @@ mod imp {
                 shelf: Vec::new(),
                 dropping: false,
                 trash_drop: false,
-                trash: crate::trash::state(),
-                trash_at: Instant::now(),
+                // not read yet (u64::MAX): the first read comes from a worker, without a gulp
+                trash: (u64::MAX, 0),
+                trash_at: Instant::now() - Duration::from_secs(10),
                 trash_lid: 0.0,
                 trash_fx: None,
                 trash_drop_icon: None,
