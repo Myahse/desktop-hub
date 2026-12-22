@@ -91,6 +91,10 @@ pub enum Action {
     QuickToggle(usize),
     BrightnessSlider,
     QuickSettings,
+    /// Quick settings: a Wi-Fi network in range (index among the ones listed).
+    WifiNet(usize),
+    /// Quick settings: Windows' Bluetooth page (pair a device, the others).
+    BtSettings,
     /// Ask programs to give back memory they are not using.
     FreeRam,
     /// Start menu: open a folder, go back to Pinned, open an app (index into the bar's list).
@@ -276,8 +280,10 @@ fn size_of(kind: Kind, rows: usize) -> (f32, f32) {
             PAD + 2.0 * QUICK_TILE_H + 8.0 + 16.0 + 36.0
                 + if rows & 1 != 0 { 44.0 } else { 0.0 }
                 + if rows & 2 != 0 { 34.0 } else { 0.0 }
-                // bits 8…: Bluetooth rows
-                + if rows >> 8 > 0 { 26.0 + (rows >> 8) as f32 * OUT_ROW + 6.0 } else { 0.0 }
+                // bits 4…7: Wi-Fi networks listed
+                + if (rows >> 4) & 0xF > 0 { 26.0 + ((rows >> 4) & 0xF) as f32 * OUT_ROW + 6.0 } else { 0.0 }
+                // bits 8…: Bluetooth rows; bit 2: Bluetooth is on (its settings row)
+                + if rows >> 8 > 0 || rows & 4 != 0 { 26.0 + (rows >> 8) as f32 * OUT_ROW + 30.0 + 6.0 } else { 0.0 }
                 + 30.0 + PAD,
         ),
         Kind::Preview => {

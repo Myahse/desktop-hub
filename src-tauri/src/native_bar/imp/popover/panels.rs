@@ -77,6 +77,17 @@ pub fn quick_state(id: &str, ctx: &Ctx) -> (Option<bool>, String) {
     }
 }
 
+/// The Wi-Fi networks Quick settings lists: in range, the one in use first, at most five
+/// (none while Wi-Fi is off).
+pub fn quick_networks<'a>(ctx: &'a Ctx) -> Vec<&'a crate::network::WifiNetwork> {
+    let Some(conn) = ctx.conn else { return Vec::new() };
+    let on = conn.wifi_enabled || ctx.net.as_ref().is_some_and(|n| n.wifi);
+    if !on {
+        return Vec::new();
+    }
+    conn.wifi.networks.iter().filter(|n| n.in_range || n.connected).take(5).collect()
+}
+
 fn days(d: NaiveDate) -> i32 {
     d.num_days_from_ce()
 }
@@ -530,9 +541,58 @@ impl Popover {
             y += 34.0;
         }
 
+        // Wi-Fi: the networks in range, to join with a click (a new one with a password opens
+        // Windows' Wi-Fi page to type it)
+        let nets = quick_networks(ctx);
+        if !nets.is_empty() {
+            Self::text(gfx, dc, "WI-FI", rect(PAD, y + 2.0, 120.0, 16.0), 11.0, 600, false, fade(th.text, 0.62));
+            y += 24.0;
+            for (i, n) in nets.iter().enumerate() {
+                let r = rect(PAD - 4.0, y, inner + 8.0, super::OUT_ROW - 4.0);
+                let action = Action::WifiNet(i);
+                if n.connected {
+                    Self::fill(gfx, dc, r, 10.0, fade(th.accent, 0.22));
+                } else if self.is_hover(action) {
+                    Self::fill(gfx, dc, r, 10.0, self.veil(0.1));
+                }
+                let bars = match n.signal.unwrap_or(0) {
+                    0..=35 => "wifi-1",
+                    36..=65 => "wifi-2",
+                    _ => "wifi",
+                };
+                if bars != "wifi" {
+                    gfx.icon(dc, "wifi", r.left + 8.0, r.top + 8.0, 18.0, fade(th.text, 0.25));
+                }
+                gfx.icon(dc, bars, r.left + 8.0, r.top + 8.0, 18.0, th.text);
+                let (tag, tag_c) = if n.connected {
+                    ("Connected", th.accent)
+                } else if n.saved {
+                    ("Saved", fade(th.text, 0.6))
+                } else if n.secured {
+                    ("", fade(th.text, 0.6))
+                } else {
+                    ("Open", fade(th.text, 0.6))
+                };
+                let mut right = r.right - 8.0;
+                if n.secured && !n.saved && !n.connected {
+                    gfx.icon(dc, "lock", right - 16.0, r.top + 9.0, 15.0, fade(th.text, 0.6));
+                    right -= 22.0;
+                } else {
+                    let tw = gfx.text_width(tag, 11.0, 600);
+                    Self::text(gfx, dc, tag, rect(right - tw, r.top, tw + 2.0, super::OUT_ROW - 4.0), 11.0, 600, false, tag_c);
+                    right -= tw + 8.0;
+                }
+                Self::text(gfx, dc, &n.ssid, rect(r.left + 34.0, r.top, right - r.left - 38.0, super::OUT_ROW - 4.0), 12.5, if n.connected { 700 } else { 500 }, false, th.text);
+                self.controls.push((r, action));
+                y += super::OUT_ROW;
+            }
+            y += 6.0;
+        }
+
         // Bluetooth: earbuds and speakers to connect or switch to, and the other devices
         let bt_out: Vec<usize> = ctx.outputs.iter().enumerate().filter(|(_, o)| o.bluetooth).map(|(i, _)| i).collect();
-        if !bt_out.is_empty() || !ctx.bt_others.is_empty() {
+        let bt_on = ctx.conn.is_some_and(|c| c.bluetooth.available && c.bluetooth.enabled);
+        if !bt_out.is_empty() || !ctx.bt_others.is_empty() || bt_on {
             Self::text(gfx, dc, "BLUETOOTH", rect(PAD, y + 2.0, 120.0, 16.0), 11.0, 600, false, fade(th.text, 0.62));
             y += 24.0;
             for i in bt_out {
@@ -550,9 +610,21 @@ impl Popover {
                     right -= 44.0;
                 }
                 Self::text(gfx, dc, &d.name, rect(r.left + 34.0, r.top, right - r.left - 38.0, super::OUT_ROW - 4.0), 12.5, 500, false, th.text);
+                // mice, keyboards…: Windows connects them; its page is a click away
+                if self.is_hover(Action::BtSettings) {
+                    Self::fill(gfx, dc, r, 10.0, self.veil(0.06));
+                }
+                self.controls.push((r, Action::BtSettings));
                 y += super::OUT_ROW;
             }
-            y += 6.0;
+            let link = rect(PAD - 4.0, y, inner + 8.0, 26.0);
+            if self.is_hover(Action::BtSettings) {
+                Self::fill(gfx, dc, link, 8.0, self.veil(0.1));
+            }
+            gfx.icon(dc, "plus", link.left + 6.0, link.top + 5.0, 16.0, fade(th.text, 0.7));
+            Self::text(gfx, dc, "Bluetooth settings · Add a device", rect(link.left + 30.0, link.top, inner - 30.0, 26.0), 12.0, 500, false, fade(th.text, 0.75));
+            self.controls.push((link, Action::BtSettings));
+            y += 30.0 + 6.0;
         }
 
         // Settings link.

@@ -161,3 +161,8 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 ## New in 0.3.15
 
 - **Learn with Momo in the Hub** (Hub → Learn): the Momo language app's streak, your words coming back for review and today's lesson (phrases, readings, meanings, tips), drawn natively; Call Momo and Start the lesson open the Momo app. Reads the app's learner id and profile, changes nothing.
+
+## New in 0.3.16
+
+- **Pick Wi-Fi and Bluetooth from the menu bar** (Quick settings): the Wi-Fi networks in range, to join with a click (a new one with a password opens Windows' Wi-Fi page to type it); Bluetooth devices open Windows' Bluetooth page, plus "Add a device".
+- **Browser pages are no longer taken for music**: a browser tab only shows as media when it really plays sound (or you just paused it).

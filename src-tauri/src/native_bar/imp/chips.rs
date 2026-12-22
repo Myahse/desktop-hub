@@ -1254,7 +1254,9 @@ impl Bar {
     /// What the Quick settings card shows (bit 0 brightness, bit 1 battery): its height.
     pub(super) fn quick_rows(&self) -> usize {
         let bt = self.outputs.iter().filter(|o| o.bluetooth).count() + self.bt_others.len();
-        usize::from(self.brightness.is_some()) | (usize::from(self.battery.0.is_some()) << 1) | (bt << 8)
+        let bt_on = self.conn.as_ref().is_some_and(|c| c.bluetooth.available && c.bluetooth.enabled);
+        let wifi = self.wifi_listed().len().min(5);
+        usize::from(self.brightness.is_some()) | (usize::from(self.battery.0.is_some()) << 1) | (usize::from(bt_on) << 2) | (wifi << 4) | (bt << 8)
     }
 
     /// New outputs and Bluetooth devices arrived: the open card grows or shrinks to fit.
@@ -1403,6 +1405,61 @@ impl Bar {
                 s.ram = Some(result);
             }
             post(WM_APP_DATA);
+        });
+    }
+
+    /// The Wi-Fi networks the Quick settings card lists (same rule as the card).
+    fn wifi_listed(&self) -> Vec<crate::network::WifiNetwork> {
+        let Some(conn) = self.conn.as_ref() else { return Vec::new() };
+        let on = conn.wifi_enabled || self.net.as_ref().is_some_and(|n| n.wifi);
+        if !on {
+            return Vec::new();
+        }
+        conn.wifi.networks.iter().filter(|n| n.in_range || n.connected).take(5).cloned().collect()
+    }
+
+    /// A Wi-Fi network was picked: join it, or open Windows' page when it needs a password.
+    pub(super) fn wifi_pick(&mut self, i: usize) {
+        let Some(n) = self.wifi_listed().get(i).cloned() else { return };
+        let app = self.app.clone();
+        if n.connected {
+            return;
+        }
+        if n.secured && !n.saved {
+            // a new network with a password: Windows asks for it on its own page
+            self.close_popover();
+            std::thread::spawn(move || {
+                let _ = crate::network::open_connectivity_setting(app, "wifi".into());
+            });
+            crate::native_bar::notch_toast("Type the password in Settings", &n.ssid, "wifi");
+            return;
+        }
+        crate::native_bar::notch_toast("Connecting…", &n.ssid, "wifi");
+        let slot = self.data.clone();
+        std::thread::spawn(move || {
+            let result = crate::network::connect_wifi(app.clone(), n.ssid.clone(), None);
+            match result {
+                Ok(()) => crate::native_bar::notch_toast("Connected", &n.ssid, "wifi"),
+                Err(_) => {
+                    // it didn't take: Windows' page shows why and lets you try again
+                    crate::native_bar::notch_toast("Couldn't connect", &format!("{} · opening Wi-Fi settings", n.ssid), "wifi");
+                    let _ = crate::network::open_connectivity_setting(app, "wifi".into());
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            let conn = crate::network::connectivity_snapshot();
+            if let Ok(mut s) = slot.lock() {
+                s.conn = Some(conn);
+            }
+            post(WM_APP_DATA);
+        });
+    }
+
+    pub(super) fn open_bluetooth_settings(&mut self) {
+        let app = self.app.clone();
+        self.close_popover();
+        std::thread::spawn(move || {
+            let _ = crate::network::open_connectivity_setting(app, "bluetooth".into());
         });
     }
 

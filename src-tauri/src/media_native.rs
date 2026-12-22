@@ -147,13 +147,20 @@ fn pick(manager: &Manager) -> windows::core::Result<Option<Session>> {
         // A music app first: browsers often say "playing" for a muted video, a preview or a
         // forgotten tab, and used to win over Spotify. A playing browser still beats a
         // paused music app.
+        let playing = info.PlaybackStatus().ok() == Some(Status::Playing);
         if MUSIC_APPS.iter().any(|m| lower.contains(m)) {
             score += 80;
-        } else if BROWSERS.iter().any(|b| lower.contains(b)) {
+        } else if let Some(b) = BROWSERS.iter().find(|b| lower.contains(*b)) {
+            // Browsers list every page with a video or a sound, paused or muted: only one that
+            // really plays (sound coming out), or the one you were just playing, counts.
+            let just_shown = LAST.lock().ok().is_some_and(|l| l.as_deref() == Some(lower.as_str()))
+                && LAST_AT.lock().ok().and_then(|t| *t).is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(120));
+            if !(playing && audible(b)) && !just_shown {
+                continue;
+            }
             score -= 30;
         }
         // the one already shown stays while it plays (no flipping between two players)
-        let playing = info.PlaybackStatus().ok() == Some(Status::Playing);
         if playing && LAST.lock().ok().is_some_and(|l| l.as_deref() == Some(lower.as_str())) {
             score += 150;
         }
@@ -170,12 +177,19 @@ fn pick(manager: &Manager) -> windows::core::Result<Option<Session>> {
     }
     let chosen = match best {
         Some((_, s)) => Some(s),
-        None => manager.GetCurrentSession().ok(),
+        // nothing worth showing: Windows' own pick, unless it is a browser tab we left out
+        None => manager.GetCurrentSession().ok().filter(|s| {
+            let app = s.SourceAppUserModelId().map(|a| a.to_string().to_lowercase()).unwrap_or_default();
+            !BROWSERS.iter().any(|b| app.contains(b))
+        }),
     };
     if let (Some(s), Ok(mut last)) = (&chosen, LAST.lock()) {
         let playing = s.GetPlaybackInfo().ok().and_then(|i| i.PlaybackStatus().ok()) == Some(Status::Playing);
         if playing {
             *last = s.SourceAppUserModelId().ok().map(|a| a.to_string().to_lowercase());
+            if let Ok(mut at) = LAST_AT.lock() {
+                *at = Some(std::time::Instant::now());
+            }
         }
     }
     Ok(chosen)
@@ -189,6 +203,78 @@ const BROWSERS: [&str; 8] = ["brave", "chrome", "chromium", "edge", "opera", "vi
 
 /// The app last shown playing (its id, lower case): it keeps the island while it plays.
 static LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// When it was last seen playing (a paused browser tab stays a little while after).
+static LAST_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Whether this browser has really made sound in the last few seconds (Windows' per-app
+/// sound levels, as the volume mixer shows them; read at most once a second).
+fn audible(browser: &str) -> bool {
+    use std::time::{Duration, Instant};
+    static HEARD: std::sync::Mutex<(Option<Instant>, Vec<(String, Instant)>)> = std::sync::Mutex::new((None, Vec::new()));
+    let Ok(mut heard) = HEARD.lock() else { return true };
+    if heard.0.is_none_or(|t| t.elapsed() > Duration::from_millis(900)) {
+        heard.0 = Some(Instant::now());
+        for exe in sounding_exes() {
+            match heard.1.iter_mut().find(|(e, _)| *e == exe) {
+                Some(entry) => entry.1 = Instant::now(),
+                None => heard.1.push((exe, Instant::now())),
+            }
+        }
+        heard.1.retain(|(_, t)| t.elapsed() < Duration::from_secs(60));
+    }
+    // the exe a browser's media id stands for ("thebrowsercompany" is Arc)
+    let key = if browser == "thebrowsercompany" { "arc" } else { browser };
+    heard.1.iter().any(|(exe, t)| exe.contains(key) && t.elapsed() < Duration::from_secs(5))
+}
+
+/// The programs whose sound is coming out right now (lower-case exe names, no ".exe").
+fn sounding_exes() -> Vec<String> {
+    use windows::core::Interface;
+    use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
+    use windows::Win32::Media::Audio::{eConsole, eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+    let mut out = Vec::new();
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let Ok(enumerator) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return out };
+        let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eConsole) else { return out };
+        let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { return out };
+        let Ok(sessions) = manager.GetSessionEnumerator() else { return out };
+        for i in 0..sessions.GetCount().unwrap_or(0) {
+            let Ok(control) = sessions.GetSession(i) else { continue };
+            let Ok(meter) = control.cast::<IAudioMeterInformation>() else { continue };
+            if meter.GetPeakValue().unwrap_or(0.0) <= 0.0005 {
+                continue;
+            }
+            let Ok(c2) = control.cast::<IAudioSessionControl2>() else { continue };
+            let pid = c2.GetProcessId().unwrap_or(0);
+            if let Some(name) = exe_of(pid) {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
+fn exe_of(pid: u32) -> Option<String> {
+    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    if pid == 0 {
+        return None;
+    }
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+        let _ = windows::Win32::Foundation::CloseHandle(h);
+        if !ok {
+            return None;
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
+        let name = path.rsplit('\\').next()?.trim_end_matches(".exe").to_string();
+        Some(name)
+    }
+}
 
 fn describe(session: &Session, with_cover: bool) -> windows::core::Result<Option<MediaSessionInfo>> {
     let status = session.GetPlaybackInfo()?.PlaybackStatus()?;
@@ -418,3 +504,4 @@ mod tests {
         assert_eq!(t("Rick Astley - Never Gonna Give You Up (Official Music Video) - YouTube", ""), ("Never Gonna Give You Up".into(), "Rick Astley".into()));
     }
 }
+

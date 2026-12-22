@@ -1522,6 +1522,13 @@ mod imp {
             }
             if let Some(c) = snap.conn {
                 self.conn = Some(c);
+                // the networks arrived: the open card grows to list them
+                if self.popover.as_ref().is_some_and(|p| p.kind == Kind::Quick) {
+                    let rows = self.quick_rows();
+                    if let Some(p) = self.popover.as_mut() {
+                        p.set_rows(rows);
+                    }
+                }
             }
             self.quick_busy &= !snap.quick_done;
             if let Some(b) = snap.brightness {
@@ -2198,6 +2205,8 @@ mod imp {
                 Action::QuickToggle(i) => self.quick_toggle(i),
                 Action::BrightnessSlider => {}
                 Action::QuickSettings => self.open_network_settings(),
+                Action::WifiNet(i) => self.wifi_pick(i),
+                Action::BtSettings => self.open_bluetooth_settings(),
                 Action::FreeRam => self.free_ram(),
                 Action::SetTheme(_)
                 | Action::SetStart(_)
