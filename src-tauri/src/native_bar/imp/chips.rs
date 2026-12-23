@@ -48,7 +48,8 @@ pub struct SearchItem {
     pub confirm: Option<&'static str>,
 }
 
-const COMMANDS: [(&[&str], &str, &str, &str, Option<&str>); 14] = [
+const COMMANDS: [(&[&str], &str, &str, &str, Option<&str>); 15] = [
+    (&["music", "musique", "lyrics", "paroles"], "Music", "music", "music", None),
     (&["see-through", "see through", "transparent", "transparence", "transparent window"], "See-through window (the one behind)", "seethrough", "eye-off", None),
     (&["notifications", "notification center", "notifs", "notifications centre"], "Notification center", "notifications", "bell", None),
     (&["playtest", "play test"], "Start or end a playtest", "playtest", "note", None),
@@ -1016,6 +1017,7 @@ impl Bar {
                 self.open_notifications();
                 return;
             }
+            SearchAction::Power("music") => crate::native_hub::open_music(&app),
             SearchAction::Power("clip") => crate::gamer::clip(),
             SearchAction::Power("playtest") => crate::devtools::playtest_toggle(),
             SearchAction::PlaytestNote(text) => crate::devtools::playtest_note(&text),

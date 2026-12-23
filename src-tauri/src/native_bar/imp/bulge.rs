@@ -272,6 +272,21 @@ impl Bar {
         WAVE_H * env * lift.min(1.15)
     }
 
+    /// How far the glass's top edge is lifted at `x`, by the bump and the wave.
+    fn lift_at(&self, x: f32) -> f32 {
+        let u = (x - self.bulge_cx()) / self.bulge_half();
+        let k = if u.abs() < 1.0 { 0.5 + 0.5 * (std::f32::consts::PI * u).cos() } else { 0.0 };
+        (self.bulge_a.max(0.0) * BULGE_H * k + self.wave_lift(x)).min(HEAD - 1.0)
+    }
+
+    /// The snow lying along the top of the bar; it rides the wave and the bump.
+    pub(super) fn paint_snow(&self, dc: &ID2D1DeviceContext) {
+        use crate::native_desk::snow;
+        let (w, rad) = (self.rects.width, self.m.h / 2.0);
+        let inset = rad * 0.45;
+        snow::draw_pile(&self.gfx, dc, inset, w - inset, snow::lying(), 1.0, 5.0, &|x| snow::corner_drop(x, 0.0, w, rad) - self.lift_at(x));
+    }
+
     /// The glass's outline, `d` DIPs inside the tube, with the bump on its top edge.
     pub(super) fn tube_path(&self, d: f32) -> Option<ID2D1PathGeometry> {
         let (w, h) = (self.rects.width, self.m.h);
@@ -280,19 +295,13 @@ impl Bar {
         if r - l < 2.0 * rad {
             return None;
         }
-        let amp = self.bulge_a.max(0.0) * BULGE_H;
-        let half = self.bulge_half();
-        let cx = self.bulge_cx();
         let (x0, x1) = (l + rad, r - rad);
         let mut pts: Vec<(f32, f32)> = Vec::with_capacity(220);
         // the bump and the wave are smooth: a point every 7 DIPs is plenty
         let steps = ((x1 - x0) / 7.0).ceil().max(1.0) as usize;
         for i in 0..=steps {
             let x = x0 + (x1 - x0) * i as f32 / steps as f32;
-            let u = (x - cx) / half;
-            let k = if u.abs() < 1.0 { 0.5 + 0.5 * (std::f32::consts::PI * u).cos() } else { 0.0 };
-            let lift = (amp * k + self.wave_lift(x)).min(HEAD - 1.0);
-            pts.push((x, t - lift));
+            pts.push((x, t - self.lift_at(x)));
         }
         let cy = t + rad;
         for i in 1..=24 {
@@ -355,7 +364,9 @@ impl Bar {
                 wave_pts.push(POINT { x: (b * s).ceil() as i32, y: head });
             }
         }
-        let key = (w, h, head ^ wave_key.wrapping_shl(6), if active { cx / 2 } else { i32::MIN });
+        // the snow lying on the glass shows a little above it
+        let snow = if crate::native_desk::snow::lying() > 0.0 { ((crate::native_desk::snow::PILE_H + 1.0) * s).ceil() as i32 } else { 1 };
+        let key = (w, h + snow * 10_000, head ^ wave_key.wrapping_shl(6), if active { cx / 2 } else { i32::MIN });
         if self.region_key == Some(key) {
             return;
         }
@@ -368,7 +379,7 @@ impl Bar {
         self.region_key = Some(key);
         unsafe {
             // The glass (a pixel of room for its soft edge) ...
-            let rgn = CreateRectRgn(0, head - 1, w, h);
+            let rgn = CreateRectRgn(0, head - snow, w, h);
             if active {
                 // ... and the bump above it.
                 let bump = CreateRectRgn(cx - half, 0, cx + half, head + 1);

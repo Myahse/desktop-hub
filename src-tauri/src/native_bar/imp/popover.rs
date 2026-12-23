@@ -801,6 +801,7 @@ impl Popover {
             gfx.icon(dc, "music", cx - 14.0, 138.0, 28.0, fade(self.th.text, 0.45));
             Self::text(gfx, dc, "Nothing playing", rect(PAD, 200.0, inner, 22.0), 15.0, 600, true, self.th.text);
             Self::text(gfx, dc, "Start music in any app and it shows up here.", rect(PAD, 222.0, inner, 18.0), 12.0, 400, true, fade(self.th.text, 0.62));
+            self.open_music_chip(gfx, dc, rect(cx - 48.0, 256.0, 96.0, 28.0));
             return;
         };
         // The cover, square, cropped to fill.
@@ -903,6 +904,16 @@ impl Popover {
         gfx.icon(dc, "detach", chip.left + 10.0, chip.top + 6.5, 13.0, self.th.text);
         Self::text(gfx, dc, "Detach", rect(chip.left + 28.0, chip.top, 52.0, 26.0), 12.0, 600, false, self.th.text);
         self.controls.push((chip, detach));
+        self.open_music_chip(gfx, dc, rect(chip.left - 78.0, y + 2.0, 72.0, 26.0));
+    }
+
+    /// Opens the Music window.
+    fn open_music_chip(&mut self, gfx: &mut Gfx, dc: &ID2D1DeviceContext, r: D2D_RECT_F) {
+        let open = Action::Web("music");
+        Self::fill(gfx, dc, r, 13.0, self.veil(if self.is_hover(open) { 0.16 } else { 0.09 }));
+        gfx.icon(dc, "external", r.left + 10.0, r.top + (r.bottom - r.top - 13.0) / 2.0, 13.0, self.th.text);
+        Self::text(gfx, dc, "Open", rect(r.left + 28.0, r.top, r.right - r.left - 32.0, r.bottom - r.top), 12.0, 600, false, self.th.text);
+        self.controls.push((r, open));
     }
 
     // —— Window previews ——

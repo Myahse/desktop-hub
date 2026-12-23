@@ -292,6 +292,9 @@ pub fn library() -> Vec<Game> {
     #[cfg(not(windows))]
     let mut all: Vec<Game> = Vec::new();
     all.sort_by(|a, b| b.minutes.unwrap_or(0).cmp(&a.minutes.unwrap_or(0)).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    // a Steam library on two drives (or listed twice) names its games again
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|g| seen.insert((g.store, g.name.to_lowercase())));
     if let Ok(mut l) = LIBRARY.lock() {
         *l = Some((Instant::now(), all.clone()));
     }
@@ -419,6 +422,11 @@ pub fn session_start(name: &str) {
     }
 }
 
+/// The game going now and how long it has run.
+pub fn session() -> Option<(String, Duration)> {
+    SESSION.lock().ok().and_then(|s| s.as_ref().map(|(t, n)| (n.clone(), t.elapsed())))
+}
+
 /// How long the game going now has run.
 pub fn session_len() -> Option<Duration> {
     SESSION.lock().ok().and_then(|s| s.as_ref().map(|(t, _)| t.elapsed()))
@@ -431,6 +439,7 @@ pub fn session_end(app: &AppHandle) {
     if secs < 60 {
         return;
     }
+    crate::recent::note_game(app, &name, secs);
     let mut t = week_times(app);
     *t.entry(name.clone()).or_default() += secs;
     if let Some(db) = app.try_state::<crate::db::DbState>() {

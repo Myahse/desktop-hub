@@ -125,13 +125,25 @@ pub fn free_and_tell() {
     });
 }
 
-fn gb(bytes: u64) -> String {
+pub fn gb(bytes: u64) -> String {
     format!("{:.1} GB", bytes as f64 / GB as f64)
 }
 
-/// The app using the most RAM, its processes added up (exe name, bytes).
+/// The app using the most RAM (exe name, bytes).
 #[cfg(windows)]
 fn biggest_app() -> Option<(String, u64)> {
+    by_app().into_iter().max_by_key(|(_, b)| *b)
+}
+
+/// (free, total) RAM in bytes.
+#[cfg(windows)]
+pub fn now() -> (u64, u64) {
+    memory_now()
+}
+
+/// The RAM each app uses, its processes added up (exe name in small letters → bytes).
+#[cfg(windows)]
+pub fn by_app() -> std::collections::HashMap<String, u64> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::ProcessStatus::{K32EnumProcesses, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
     use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
@@ -140,7 +152,7 @@ fn biggest_app() -> Option<(String, u64)> {
         let mut pids = vec![0u32; 4096];
         let mut bytes = 0u32;
         if !K32EnumProcesses(pids.as_mut_ptr(), (pids.len() * 4) as u32, &mut bytes).as_bool() {
-            return None;
+            return sums;
         }
         pids.truncate(bytes as usize / 4);
         for pid in pids.into_iter().filter(|p| *p > 4) {
@@ -163,7 +175,7 @@ fn biggest_app() -> Option<(String, u64)> {
             }
         }
     }
-    sums.into_iter().max_by_key(|(_, b)| *b)
+    sums
 }
 
 #[cfg(test)]

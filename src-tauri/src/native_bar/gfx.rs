@@ -289,7 +289,81 @@ impl PartsLayer {
     }
 }
 
+/// A few small pictures shown many times (snowflakes): each is drawn once, and the copies
+/// are layers that Windows' compositor moves, turns and blends. Nothing is redrawn.
+pub struct Sprites {
+    _target: IDCompositionTarget,
+    root: IDCompositionVisual2,
+    device: IDCompositionDesktopDevice,
+    pictures: Vec<IDCompositionSurface>,
+    copies: Vec<IDCompositionVisual2>,
+}
+
+impl Sprites {
+    pub fn new(gfx: &Gfx, hwnd: HWND) -> Result<Self> {
+        unsafe {
+            let target = gfx.dcomp.CreateTargetForHwnd(hwnd, true)?;
+            let root = gfx.dcomp.CreateVisual()?;
+            target.SetRoot(&root)?;
+            Ok(Self { _target: target, root, device: gfx.dcomp.clone(), pictures: Vec::new(), copies: Vec::new() })
+        }
+    }
+
+    /// Draws one square picture, `size` DIPs across.
+    pub fn picture(&mut self, gfx: &Gfx, size: f32, scale: f32, draw: impl FnOnce(&ID2D1DeviceContext)) -> Result<()> {
+        let px = (size * scale).ceil().max(1.0) as u32;
+        unsafe {
+            let surface = gfx.dcomp.CreateSurface(px, px, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED)?;
+            let mut offset = POINT::default();
+            let dc: ID2D1DeviceContext = surface.BeginDraw(None, &mut offset)?;
+            dc.SetDpi(96.0 * scale, 96.0 * scale);
+            dc.SetTransform(&Matrix3x2::translation(offset.x as f32 / scale, offset.y as f32 / scale));
+            dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            dc.Clear(Some(&rgba(0, 0, 0, 0.0)));
+            draw(&dc);
+            surface.EndDraw()?;
+            self.pictures.push(surface);
+        }
+        Ok(())
+    }
+
+    /// Adds a copy of picture `kind`; copies are numbered in the order they're added.
+    pub fn add(&mut self, gfx: &Gfx, kind: usize) -> Result<()> {
+        let Some(picture) = self.pictures.get(kind) else { return Err(windows::core::Error::empty()) };
+        unsafe {
+            let v = gfx.dcomp.CreateVisual()?;
+            v.SetContent(picture)?;
+            self.root.AddVisual(&v, true, None)?;
+            self.copies.push(v);
+        }
+        Ok(())
+    }
+
+    /// Puts copy `i` where `m` says (physical pixels); shown at the next `commit`.
+    pub fn place(&self, i: usize, m: &Matrix3x2) {
+        if let Some(v) = self.copies.get(i) {
+            unsafe {
+                let _ = v.SetTransform2(m);
+            }
+        }
+    }
+
+    pub fn commit(&self) {
+        unsafe {
+            let _ = self.device.Commit();
+        }
+    }
+}
+
+/// The lightest device that still draws everything we do. The driver keeps far less memory
+/// for the older feature level, and without its own worker threads (measured on Intel
+/// graphics: 191 MB down to 117 MB, and 27 fewer threads). Our drawing is small: it doesn't
+/// need either.
 fn d3d_device() -> Result<ID3D11Device> {
+    use windows::Win32::Graphics::Direct3D::{D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_11_0};
+    use windows::Win32::Graphics::Direct3D11::D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
+    let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
+    let levels = [D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_11_0];
     let mut last = None;
     for driver in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
         let mut device = None;
@@ -298,8 +372,8 @@ fn d3d_device() -> Result<ID3D11Device> {
                 None,
                 driver,
                 HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                None,
+                flags,
+                Some(&levels),
                 D3D11_SDK_VERSION,
                 Some(&mut device),
                 None,
@@ -384,6 +458,12 @@ pub fn trim() {
     unsafe {
         if let Some(s) = SHARED.lock().ok().and_then(|g| g.clone()) {
             s.device.ClearResources(0);
+            // what was let go is only given back once the driver's queue is flushed
+            if let (Ok(lock), Ok(cx)) = (s.factory.cast::<windows::Win32::Graphics::Direct2D::ID2D1Multithread>(), s._d3d.GetImmediateContext()) {
+                lock.Enter();
+                cx.Flush();
+                lock.Leave();
+            }
             if let Ok(d3) = s._d3d.cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice3>() {
                 d3.Trim();
             }
@@ -874,6 +954,39 @@ impl Gfx {
                 src.as_ref().map(|r| r as *const D2D_RECT_F),
                 None,
             );
+        }
+    }
+
+    /// Draws a bitmap turned in space: `m` takes a point of `dest` to the screen, with depth.
+    pub fn draw_bitmap_3d(dc: &ID2D1DeviceContext, bitmap: &ID2D1Bitmap1, dest: D2D_RECT_F, opacity: f32, m: &windows_numerics::Matrix4x4) {
+        unsafe {
+            dc.DrawBitmap(bitmap, Some(&dest), opacity, D2D1_INTERPOLATION_MODE_LINEAR, None, Some(m as *const _));
+        }
+    }
+
+    /// Draws something once into a picture of `w`×`h` pixels.
+    pub fn picture(&mut self, w: u32, h: u32, draw: impl FnOnce(&mut Gfx, &ID2D1DeviceContext)) -> Option<ID2D1Bitmap1> {
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+            colorContext: std::mem::ManuallyDrop::new(None),
+        };
+        let dc = self.dc.clone();
+        unsafe {
+            let target = dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &props).ok()?;
+            let previous = dc.GetTarget().ok();
+            dc.SetTarget(&target);
+            dc.BeginDraw();
+            dc.SetTransform(&Matrix3x2::identity());
+            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            dc.Clear(Some(&rgba(0, 0, 0, 0.0)));
+            draw(self, &dc);
+            let done = dc.EndDraw(None, None);
+            dc.SetTarget(previous.as_ref());
+            done.ok()?;
+            Some(target)
         }
     }
 

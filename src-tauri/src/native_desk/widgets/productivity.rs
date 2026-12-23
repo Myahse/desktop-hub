@@ -329,15 +329,7 @@ fn wheel(scroll: &mut usize, d: f32) {
 
 // —— Checklist rows (to-do, shopping, planner) ——
 
-#[derive(Clone, Serialize, Deserialize, Default)]
-struct Item {
-    #[serde(default)]
-    id: String,
-    #[serde(default)]
-    text: String,
-    #[serde(default)]
-    done: bool,
-}
+use crate::todo::Item;
 
 fn items(list: &[(&str, bool)]) -> Vec<Item> {
     list.iter().enumerate().map(|(i, (t, d))| Item { id: format!("s{i}"), text: t.to_string(), done: *d }).collect()
@@ -412,6 +404,26 @@ impl Checklist {
         Checklist { cfg, list, entry: Entry::default(), scroll: 0, seeded: false }
     }
     /// Indexes, open ones first.
+    /// The to-do list is shared with the Hub's Tasks page (a shopping list is its own).
+    fn shared(&self) -> bool {
+        self.cfg.title == TODO.title
+    }
+    fn read(&mut self, app: &tauri::AppHandle) {
+        if self.shared() {
+            match crate::todo::list(app) {
+                Some(l) => self.list = l,
+                // the first time: this widget's own list becomes the shared one
+                None if !self.list.is_empty() => crate::todo::save(app, &self.list),
+                None => {}
+            }
+        }
+    }
+    fn keep(&self, act: &mut Act) {
+        if self.shared() {
+            crate::todo::save(act.app, &self.list);
+        }
+        act.save(json!(self.list));
+    }
     fn ordered(&self) -> Vec<usize> {
         let mut v: Vec<usize> = (0..self.list.len()).filter(|&i| !self.list[i].done).collect();
         v.extend((0..self.list.len()).filter(|&i| self.list[i].done));
@@ -424,6 +436,9 @@ impl Widget for Checklist {
         if cx.preview && !self.seeded {
             self.list = items(self.cfg.sample);
             self.seeded = true;
+        }
+        if !cx.preview {
+            self.read(cx.app);
         }
         let style = pick(cx.style, &["list", "card", "receipt"]);
         let receipt = style == "receipt";
@@ -487,16 +502,17 @@ impl Widget for Checklist {
         input(cx, INPUT, r(0.0, h - ih, w, ih), &v, self.cfg.placeholder, bg, ink);
     }
     fn event(&mut self, ev: Ev, act: &mut Act) {
+        self.read(act.app);
         if let Some(t) = self.entry.ev(&ev, INPUT) {
             self.list.push(Item { id: uid(), text: t, done: false });
-            act.save(json!(self.list));
+            self.keep(act);
             return;
         }
         match ev {
             Ev::Wheel(_, d) => wheel(&mut self.scroll, d),
             Ev::Click(B1) => {
                 self.list.retain(|i| !i.done);
-                act.save(json!(self.list));
+                self.keep(act);
             }
             Ev::Click(id) => {
                 let Some((slot, k)) = row_of(id) else { return };
@@ -507,7 +523,7 @@ impl Widget for Checklist {
                 } else {
                     self.list.remove(ix);
                 }
-                act.save(json!(self.list));
+                self.keep(act);
             }
             _ => {}
         }

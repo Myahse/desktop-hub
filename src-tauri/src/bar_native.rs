@@ -43,6 +43,12 @@ pub fn adjust_volume_now(target: &str, delta: f32) -> Option<AppVolume> {
     imp::adjust(target, delta)
 }
 
+/// The apps with sound now: (exe name without .exe, volume). Call it off the UI thread.
+#[cfg(windows)]
+pub fn mixer() -> Vec<(String, AppVolume)> {
+    imp::stems().into_iter().filter_map(|s| imp::adjust(&s, 0.0).map(|v| (s, v))).collect()
+}
+
 pub fn show_desktop_now() {
     imp::show_desktop();
 }
@@ -105,6 +111,29 @@ mod imp {
                 .map(|s| s.to_string_lossy().to_ascii_lowercase())
                 .unwrap_or_default()
         }
+    }
+
+    /// The programs that have a sound session (once each), Windows' own sounds left out.
+    pub fn stems() -> Vec<String> {
+        let read = || -> windows::core::Result<Vec<String>> {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+                let manager = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)?;
+                let sessions = manager.GetSessionEnumerator()?;
+                let mut out: Vec<String> = Vec::new();
+                for i in 0..sessions.GetCount()? {
+                    let Ok(control) = sessions.GetSession(i).and_then(|c| c.cast::<IAudioSessionControl2>()) else { continue };
+                    let stem = exe_stem(control.GetProcessId().unwrap_or(0));
+                    if !stem.is_empty() && !stem.eq_ignore_ascii_case("desktop-hub") && !out.contains(&stem) {
+                        out.push(stem);
+                    }
+                }
+                out.sort();
+                Ok(out)
+            }
+        };
+        read().unwrap_or_default()
     }
 
     pub fn adjust(target: &str, delta: f32) -> Option<AppVolume> {

@@ -58,6 +58,12 @@ mod spotify_here;
 mod bluetooth;
 mod calls;
 mod island_extras;
+pub mod outside;
+mod local_music;
+mod lyric_screen;
+mod recent;
+mod song_search;
+mod todo;
 mod pet;
 mod screen_rec;
 mod voice;
@@ -94,7 +100,7 @@ pub fn run() {
             boot_log::step("setup:start");
             let db = open_db(data_dir.clone())?;
             boot_log::step("setup:db");
-            shell_recovery::recover_if_crashed(&data_dir, &db);
+            let crashed = shell_recovery::recover_if_crashed(&data_dir, &db);
             shell_recovery::install_exit_guard(data_dir.clone());
             // Drop stale pin flag — desktop mode is opt-in each session via Show desktop.
             if !data_dir.join("shell_hidden").is_file() {
@@ -114,6 +120,7 @@ pub fn run() {
             }
 
             let show_i = MenuItem::with_id(app, "show", "Show Hub", true, None::<&str>)?;
+            let music_i = MenuItem::with_id(app, "music", "Music", true, None::<&str>)?;
             let pin_i = MenuItem::with_id(app, "pin", "Show desktop", true, None::<&str>)?;
             let hide_i = MenuItem::with_id(app, "hide", "Hide Hub", true, None::<&str>)?;
             let pause_i = MenuItem::with_id(app, "pause", "Pause polling", true, None::<&str>)?;
@@ -128,6 +135,7 @@ pub fn run() {
             let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[
                 &show_i,
+                &music_i,
                 &pin_i,
                 &hide_i,
                 &restore_i,
@@ -144,6 +152,7 @@ pub fn run() {
                 .tooltip("Desktop Hub")
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "show" => native_hub::open(app),
+                    "music" => native_hub::open_music(app),
                     // Desktop-layer work can create windows and wait on them; inside a
                     // menu handler that would block (or deadlock) the main thread.
                     "pin" => {
@@ -169,7 +178,12 @@ pub fn run() {
                     }
                     "restore_shell" => {
                         let app = app.clone();
-                        thread::spawn(move || pin::shutdown_desktop_layer(&app));
+                        thread::spawn(move || {
+                            if let Some(db) = app.try_state::<db::DbState>() {
+                                pin::keep_desktop(&db, false);
+                            }
+                            pin::shutdown_desktop_layer(&app)
+                        });
                     }
                     "check_update" => updater::check_now(),
                     "quit" => {
@@ -221,6 +235,13 @@ pub fn run() {
                     native_hub::open_page(&h, &page);
                 });
             }
+            // LUCENT_PROBE_SLEEP=1: a small sleep screen behind the windows (testing)
+            if std::env::var_os("LUCENT_PROBE_SLEEP").is_some() {
+                std::thread::spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_secs(10));
+                    lyric_screen::open();
+                });
+            }
             // LUCENT_PROBE_SETTINGS=1: opens Hub → Settings shortly after start (testing)
             if std::env::var("LUCENT_PROBE_SETTINGS").is_ok_and(|v| v == "1") {
                 let h = app.handle().clone();
@@ -240,13 +261,14 @@ pub fn run() {
             // The Hub is native (src/native_hub); the old web Hub window is no longer created.
             // Started in desktop mode (with Windows), it isn't opened at all: it would only be
             // put away again, holding its whole drawing engine. It opens when asked for.
-            let desktop_mode = std::env::args().any(|a| a == "--desktop") || std::env::var_os("LUCENT_PROBE_DESKTOP").is_some();
+            // Without the argument (the Start menu, an update): as you left it, unless it crashed.
+            let desktop_mode = std::env::args().any(|a| a == "--desktop") || std::env::var_os("LUCENT_PROBE_DESKTOP").is_some() || (!crashed && pin::was_desktop(&db));
             if !desktop_mode || std::env::var_os("LUCENT_PROBE_SETTINGS").is_some() || std::env::var_os("LUCENT_PROBE_WELCOME").is_some() {
                 native_hub::open(app.handle());
             }
             // `--desktop` (the startup shortcut, see scripts/startup.ps1) or the test variable:
             // go straight into desktop mode, with the Hub window put away.
-            if std::env::args().any(|a| a == "--desktop") || std::env::var_os("LUCENT_PROBE_DESKTOP").is_some() {
+            if desktop_mode {
                 let probe = app.handle().clone();
                 thread::spawn(move || {
                     thread::sleep(std::time::Duration::from_secs(3));

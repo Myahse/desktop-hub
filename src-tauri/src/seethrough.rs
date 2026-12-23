@@ -107,6 +107,23 @@ pub fn keep_applied(app: &AppHandle) {
 /// "chrome.exe" → "Chrome".
 pub fn pretty(exe: &str) -> String {
     let base = exe.trim_end_matches(".exe");
+    let known = match base.to_lowercase().as_str() {
+        "msedge" => "Microsoft Edge",
+        "msedgewebview2" => "Web apps",
+        "chrome" => "Google Chrome",
+        "explorer" => "File Explorer",
+        "code" => "VS Code",
+        "winword" => "Word",
+        "powerpnt" => "PowerPoint",
+        "windowsterminal" => "Terminal",
+        "applicationframehost" => "Windows app",
+        "systemsettings" => "Settings",
+        "vlc" => "VLC",
+        _ => "",
+    };
+    if !known.is_empty() {
+        return known.to_string();
+    }
     let mut c = base.chars();
     match c.next() {
         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),

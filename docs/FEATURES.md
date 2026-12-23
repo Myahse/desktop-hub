@@ -175,3 +175,16 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 ## New in 0.3.18
 
 - **Low-memory warning** in the island: when free RAM stays under 3 GB (a tenth of the RAM on smaller PCs), it says how much is left and which app uses the most; click it to free some. At most every 15 minutes, never over a full-screen app.
+
+## New in 0.3.19
+
+- **Lighter**: less than half the memory it used before (the drawing engine asks the graphics driver for less).
+- **Snow on the desktop**: by itself from 1 December to 6 January, behind your windows, piling up on the app icons and the taskbar. It stops for games, on battery saver and behind a maximized window. Hub → Settings → Look turns it off, or on all year.
+- **Your setup comes back**: after an update, or started from the Start menu, Desktop Hub returns to the desktop mode you left it in; and it always uses the same settings folder, whichever app starts it.
+- **Music** has its own window (open it from the Hub's list, the taskbar's music card, the tray menu, or by typing "music" in the search): the album's colours fill the page, with a tall clock and the lyrics popping in word by word, big and glowing. At the left, your songs heard lately (or Spotify's queue, once Spotify is connected). The search button opens the covers, standing in a row that turns: the artist's albums, or whatever you type. The player at the bottom has the source (Spotify, YouTube Music, SoundCloud, Apple Music, Amazon Music, Deezer, your own files), the volume of each app and the outputs. It can fill the whole screen, with light along the edges that moves with the sound; Esc comes back.
+- **What a click on a song does**: your own files play right away. With Spotify connected (Premium), the song starts there; otherwise the source opens at that song. Covers and searches come from Apple's public music catalogue, which gets the words typed or the song's title and artist.
+- **Your files keep playing** when the Hub closes, and the keyboard's media keys, the island and the taskbar control them.
+- **Music sleep screen**: away for 5 minutes with a music app playing, the screen turns black with the clock and the lyrics. Any key or the mouse puts it away. The moon in the player opens it now; Hub → Settings → Look turns it off. Never over a video, a game or a full-screen app.
+- **Games center** (Hub → Games): the game going now, your whole library to search and start, this week's play time, game boost, controllers, Steam friends, free games, clips and freeing RAM.
+- **Tasks center** (Hub → Tasks): your to-dos (the same list as the To-do widget), the open apps with the RAM each one uses (switch, minimize, close), and the apps used lately, to open them again.
+- **It remembers what you use**: apps, songs and games, with when and how long. On this PC only, names and times, never window titles; the Tasks page pauses it or forgets it all.

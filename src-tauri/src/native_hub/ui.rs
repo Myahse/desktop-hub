@@ -199,6 +199,8 @@ pub struct Ui<'a> {
     pub busy: bool,
     /// Something changes slowly: draw again in this many ms.
     pub wake: Option<u32>,
+    /// A panel lies here: what is drawn before it doesn't take the pointer under it.
+    pub cover: Option<D2D_RECT_F>,
     /// Scroll offset and clip of the area being drawn (window coordinates).
     oy: f32,
     clip: Option<D2D_RECT_F>,
@@ -209,7 +211,7 @@ impl<'a> Ui<'a> {
     pub fn new(gfx: &'a mut Gfx, dc: &'a ID2D1DeviceContext, input: &'a Input, st: &'a mut UiState, images: &'a mut Images) -> Self {
         let mut base = Matrix3x2::identity();
         unsafe { dc.GetTransform(&mut base) };
-        Self { gfx, dc, input, st, images, interactive: Vec::new(), hand: false, busy: false, wake: None, oy: 0.0, clip: None, base }
+        Self { gfx, dc, input, st, images, interactive: Vec::new(), hand: false, busy: false, wake: None, cover: None, oy: 0.0, clip: None, base }
     }
 
     pub fn wake_in(&mut self, ms: u32) {
@@ -237,6 +239,9 @@ impl<'a> Ui<'a> {
         let Some(s) = self.screen(r) else { return (false, false, false) };
         self.interactive.push(s);
         let (mx, my) = self.input.mouse;
+        if self.cover.is_some_and(|c| inside(&c, mx, my)) {
+            return (false, false, false);
+        }
         let hover = inside(&s, mx, my);
         if hover {
             self.hand = true;
@@ -252,6 +257,13 @@ impl<'a> Ui<'a> {
     }
 
     // —— Drawing ——
+
+    /// Draws with everything moved by `m` (outside scrolling areas). Clicks aren't moved.
+    pub fn moved(&mut self, m: &Matrix3x2, draw: impl FnOnce(&mut Self)) {
+        unsafe { self.dc.SetTransform(&(*m * self.base)) };
+        draw(self);
+        unsafe { self.dc.SetTransform(&self.base) };
+    }
 
     pub fn fill(&self, r: D2D_RECT_F, radius: f32, c: C) {
         if let Some(b) = self.gfx.solid(col(c)) {

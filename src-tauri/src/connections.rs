@@ -808,6 +808,39 @@ pub fn get_spotify_playback(db: State<DbState>) -> Result<Option<SpotifyPlayback
     }))
 }
 
+/// What Spotify plays next: (title, artists, cover). Errors when it isn't connected.
+pub fn spotify_queue(db: &DbState) -> Result<Vec<(String, String, String)>, String> {
+    let token = valid_access_token(db, "spotify")?;
+    let v = api_get(&token, "https://api.spotify.com/v1/me/player/queue")?;
+    let text = |x: &Value, p: &str| x.pointer(p).and_then(|s| s.as_str()).unwrap_or("").to_string();
+    let items = v.get("queue").and_then(|q| q.as_array()).cloned().unwrap_or_default();
+    Ok(items
+        .iter()
+        .filter(|t| t.get("artists").is_some())
+        .map(|t| {
+            let by = t["artists"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str()).collect::<Vec<_>>().join(", ");
+            (text(t, "/name"), by, text(t, "/album/images/1/url"))
+        })
+        .collect())
+}
+
+/// Finds a song or an album on Spotify and plays it (Premium accounts).
+pub fn spotify_play(db: &DbState, words: &str, album: bool) -> Result<(), String> {
+    let token = valid_access_token(db, "spotify")?;
+    let kind = if album { "album" } else { "track" };
+    let v = api_get(&token, &format!("https://api.spotify.com/v1/search?type={kind}&limit=1&q={}", crate::song_search::enc(words)))?;
+    let uri = v.pointer(&format!("/{kind}s/items/0/uri")).and_then(|u| u.as_str()).ok_or("Spotify doesn't have it")?;
+    let body = if album { serde_json::json!({ "context_uri": uri }) } else { serde_json::json!({ "uris": [uri] }) };
+    let res = reqwest::blocking::Client::new()
+        .put("https://api.spotify.com/v1/me/player/play")
+        .bearer_auth(token)
+        .header("Content-Type", "application/json")
+        .body(body.to_string())
+        .send()
+        .map_err(|e| e.to_string())?;
+    if res.status().is_success() { Ok(()) } else { Err(format!("Spotify {}", res.status())) }
+}
+
 #[tauri::command]
 pub fn spotify_playback_control(db: State<DbState>, action: String) -> Result<(), String> {
     let token = valid_access_token(&db, "spotify")?;

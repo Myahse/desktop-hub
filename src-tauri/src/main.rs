@@ -11,5 +11,10 @@ fn main() {
     if desktop_hub_lib::shell_recovery::try_cli_recovery() {
         return;
     }
+    // started from inside another app: start again outside it, on the real settings
+    if desktop_hub_lib::outside::move_out() {
+        return;
+    }
+    desktop_hub_lib::outside::take_env();
     desktop_hub_lib::run()
 }

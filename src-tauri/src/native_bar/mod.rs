@@ -681,6 +681,10 @@ mod imp {
     }
 
     fn fullscreen_in_front() -> bool {
+        // the sleep screen covers everything, without taking the keyboard
+        if crate::lyric_screen::is_open() || crate::native_hub::covers_screen() {
+            return true;
+        }
         unsafe {
             let fg = GetForegroundWindow();
             if fg.0.is_null() {
@@ -756,7 +760,17 @@ mod imp {
                 } else {
                     None
                 };
+                // what you use lately (apps, songs), for the Hub's Tasks and Music pages
+                if let Some(a) = &apps {
+                    crate::recent::note_apps(&app, a);
+                }
+                if let Some(m) = &media {
+                    crate::recent::note_song(&app, m.as_ref());
+                }
                 let fullscreen = fullscreen_in_front();
+                if let Some(m) = &media {
+                    crate::lyric_screen::watch(&app, m.as_ref(), fullscreen);
+                }
                 // The shelf changes rarely (and the bar refreshes it after its own edits).
                 let shelf = if tick % 5 == 0 { Some(read_shelf(&app)) } else { None };
                 if let Ok(mut s) = slot.lock() {
@@ -1079,7 +1093,7 @@ mod imp {
         /// soon after start, hand unused memory back (see `gfx::trim`).
         fn idle_trim(&mut self) {
             let due = match self.trimmed {
-                None => self.started.elapsed() > Duration::from_secs(40),
+                None => self.started.elapsed() > Duration::from_secs(25),
                 Some(t) => t.elapsed() > Duration::from_secs(60),
             };
             if due {
@@ -1730,6 +1744,7 @@ mod imp {
             format!("{:?}", self.battery).hash(&mut h);
             (self.events.len(), self.tray.len(), self.shelf.len(), self.fullscreen).hash(&mut h);
             self.clock.hash(&mut h);
+            crate::native_desk::snow::lying().to_bits().hash(&mut h);
             format!("{:?}", self.live_vals).hash(&mut h);
             h.finish()
         }
@@ -2149,6 +2164,7 @@ mod imp {
                 "edit" => return crate::native_desk::edit(true),
                 "gallery" => return crate::native_desk::open_gallery(),
                 "hub" => return crate::native_hub::open(&self.app),
+                "music" => return crate::native_hub::open_music(&self.app),
                 "folder" => {
                     let _ = crate::desktop_icons::open_desktop_folder(self.app.clone());
                     return;
@@ -2160,6 +2176,7 @@ mod imp {
                     std::thread::spawn(move || {
                         if let Some(db) = app.try_state::<crate::db::DbState>() {
                             let _ = crate::db::set_setting(&db.lock(), "pin_active", "0");
+                            crate::pin::keep_desktop(&db, false);
                         }
                         crate::pin::shutdown_desktop_layer(&app);
                     });
@@ -2615,6 +2632,7 @@ mod imp {
                 self.paint_tint(dc, s, fill_r.as_ref(), edge_r.as_ref());
             }
             self.paint_wave_colour(dc);
+            self.paint_snow(dc);
         }
 
 

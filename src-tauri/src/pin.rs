@@ -208,6 +208,9 @@ fn pin_layer_active(app: &AppHandle) -> bool {
 
 #[tauri::command]
 pub async fn restore_native_shell(app: AppHandle) -> Result<(), String> {
+    if let Some(db) = app.try_state::<DbState>() {
+        keep_desktop(&db, false);
+    }
     off_main_thread(move || {
         shutdown_desktop_layer(&app);
         Ok(())
@@ -239,6 +242,16 @@ fn ensure_desktop_visible(app: &AppHandle, db: &DbState) -> Result<(), String> {
     finish_desktop_layers(app, db, false)
 }
 
+/// Whether you were in desktop mode, so a start without `--desktop` (from the Start menu, or
+/// after an update) brings your bar and widgets back. Only leaving desktop mode clears it.
+pub fn keep_desktop(db: &DbState, on: bool) {
+    let _ = set_setting(&db.lock(), "desktop_last", if on { "1" } else { "0" });
+}
+
+pub fn was_desktop(db: &DbState) -> bool {
+    get_setting(&db.lock(), "desktop_last").is_ok_and(|v| v == "1")
+}
+
 pub fn open_pin(
     app: &AppHandle,
     db: &DbState,
@@ -258,6 +271,7 @@ pub fn open_pin(
         crate::native_hub::open(app);
         return Err(e);
     }
+    keep_desktop(db, true);
     Ok(load_pin_settings(db))
 }
 
@@ -507,6 +521,7 @@ pub async fn open_pin_widget(
 
 #[tauri::command]
 pub async fn close_pin_widget(app: AppHandle, db: State<'_, DbState>) -> Result<(), String> {
+    keep_desktop(&db, false);
     set_setting(&db.lock(), "pin_active", "0")?;
     off_main_thread(move || {
         shutdown_desktop_layer(&app);

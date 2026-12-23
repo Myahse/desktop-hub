@@ -195,6 +195,23 @@ impl Stage {
     }
 }
 
+/// A slider filling `r` (its line in the middle). Returns the new value (0–1) while it is
+/// held; `knob` shows the handle always, else only under the pointer.
+pub fn slider(ui: &mut Ui, r: D2D_RECT_F, value: f32, knob: bool) -> Option<f32> {
+    let grab = rect(r.left - 8.0, r.top, r.right - r.left + 16.0, r.bottom - r.top);
+    let (hover, pressed, clicked) = ui.hit(grab);
+    let w = (r.right - r.left).max(1.0);
+    let to = (pressed || clicked).then(|| ((ui.input.mouse.0 - r.left) / w).clamp(0.0, 1.0));
+    let v = to.unwrap_or(value).clamp(0.0, 1.0);
+    let cy = (r.top + r.bottom) / 2.0;
+    ui.fill(rect(r.left, cy - 2.0, w, 4.0), 2.0, (255, 255, 255, 0.14));
+    ui.fill(rect(r.left, cy - 2.0, w * v, 4.0), 2.0, th::ACCENT);
+    if knob || hover {
+        ui.fill(rect(r.left + w * v - 7.0, cy - 7.0, 14.0, 14.0), 7.0, (255, 255, 255, 1.0));
+    }
+    to
+}
+
 /// "Seen today" style badge, right-aligned on a header.
 pub fn header_chip(ui: &mut Ui, a: D2D_RECT_F, x_right: f32, label: &str) {
     let w = ui.width(label, 11.0, 700) + 22.0;

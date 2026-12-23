@@ -50,6 +50,7 @@ thread_local! {
 
 pub fn wake() {
     post(WM_HUB_WAKE);
+    super::music_app::wake();
 }
 
 fn post(msg: u32) {
@@ -336,7 +337,7 @@ impl Hub {
                 }
                 WM_GETMINMAXINFO => {
                     let info = &mut *(lparam.0 as *mut MINMAXINFO);
-                    info.ptMinTrackSize = POINT { x: (880.0 * self.scale) as i32, y: (560.0 * self.scale) as i32 };
+                    info.ptMinTrackSize = POINT { x: (880.0 * self.scale) as i32, y: (650.0 * self.scale) as i32 };
                     Some(LRESULT(0))
                 }
                 WM_SIZE => {
@@ -484,6 +485,13 @@ impl Hub {
     }
 
     fn render(&mut self) {
+        // minimized: nothing to draw (coming back draws again)
+        if unsafe { IsIconic(self.hwnd).as_bool() } {
+            if self.timer_ms.take().is_some() {
+                let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_FRAME) };
+            }
+            return;
+        }
         let mut r = RECT::default();
         unsafe {
             let _ = GetClientRect(self.hwnd, &mut r);
@@ -577,14 +585,14 @@ fn paint_shell(ui: &mut Ui, shell: &mut Shell, app: &AppHandle, hwnd: HWND, w: f
     ui.text("DESKTOP", rect(64.0, 2.0, 80.0, TITLE_H), 9.5, 700, th::MUTED);
 
     // Widget controls.
-    let mut x = SIDE_W + 24.0;
+    let mut x = SIDE_W + 16.0;
     let cy = (TITLE_H - 30.0) / 2.0;
     ui.text("WIDGETS", rect(x, 0.0, 70.0, TITLE_H), 10.0, 700, th::MUTED);
     x += 70.0;
     if ui.checkbox(rect(x, cy, 70.0, 30.0), "Alerts", shell.notify) {
         shell.notify = !shell.notify;
     }
-    x += 82.0;
+    x += 76.0;
     // Top bar: a two-way switch between the island and the minimal bar.
     ui.text("TOP BAR", rect(x, 0.0, 60.0, TITLE_H), 10.0, 700, th::MUTED);
     x += 60.0;
@@ -607,7 +615,7 @@ fn paint_shell(ui: &mut Ui, shell: &mut Shell, app: &AppHandle, hwnd: HWND, w: f
             shell_job(shell, app, None, move |app| crate::pin::set_shell_top_bar(app.clone(), app.state(), mode.into()).map(|_| None));
         }
     }
-    x += 210.0;
+    x += 204.0;
     if shell.pin_open {
         for (label, which) in [("Edit widgets", 0), ("Gallery", 1), ("Sidebar", 2), ("Hide", 3)] {
             let bw = ui.width(label, 12.0, 600) + 26.0;
@@ -642,7 +650,7 @@ fn paint_shell(ui: &mut Ui, shell: &mut Shell, app: &AppHandle, hwnd: HWND, w: f
                     }
                 });
             }
-            x += bw + 8.0;
+            x += bw + 6.0;
         }
     } else {
         let label = if shell.busy { "Enabling…" } else { "Enable widgets" };
@@ -691,7 +699,7 @@ fn paint_shell(ui: &mut Ui, shell: &mut Shell, app: &AppHandle, hwnd: HWND, w: f
                         let _ = ShowWindow(hwnd, if IsZoomed(hwnd).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
                     }
                     _ => {
-                        let _ = ShowWindow(hwnd, SW_HIDE);
+                        post(WM_HUB_HIDE);
                     }
                 }
             }
@@ -701,7 +709,8 @@ fn paint_shell(ui: &mut Ui, shell: &mut Shell, app: &AppHandle, hwnd: HWND, w: f
 
     // Channels, with a highlight that glides to the chosen one.
     ui.text("CHANNELS", rect(22.0, TITLE_H + 14.0, 160.0, 20.0), 10.0, 700, th::MUTED);
-    let row_h = 40.0;
+    // 15 channels have to fit the smallest window
+    let row_h = 34.0;
     let top = TITLE_H + 40.0;
     let active_i = PAGES.iter().position(|(p, _, _)| p == page).unwrap_or(0) as f32;
     let target = top + active_i * (row_h + 2.0);
@@ -714,7 +723,7 @@ fn paint_shell(ui: &mut Ui, shell: &mut Shell, app: &AppHandle, hwnd: HWND, w: f
     }
     let hl = rect(12.0, *y, SIDE_W - 24.0, row_h);
     ui.fill(hl, 12.0, (255, 255, 255, 0.1));
-    ui.fill(rect(12.0, *y + 11.0, 3.0, row_h - 22.0), 1.5, th::ACCENT);
+    ui.fill(rect(12.0, *y + 9.0, 3.0, row_h - 18.0), 1.5, th::ACCENT);
     for (i, (p, label, icon)) in PAGES.iter().enumerate() {
         let r = rect(12.0, top + i as f32 * (row_h + 2.0), SIDE_W - 24.0, row_h);
         let (hover, _, clicked) = ui.hit(r);
@@ -723,9 +732,15 @@ fn paint_shell(ui: &mut Ui, shell: &mut Shell, app: &AppHandle, hwnd: HWND, w: f
             ui.fill(r, 12.0, (255, 255, 255, 0.05));
         }
         let c = if on { th::TEXT } else { fade(th::SOFT, if hover { 1.1 } else { 1.0 }) };
-        ui.icon(icon, r.left + 14.0, r.top + 11.0, 18.0, if on { th::ACCENT } else { c });
+        ui.icon(icon, r.left + 14.0, r.top + 8.0, 18.0, if on { th::ACCENT } else { c });
         ui.text(label, rect(r.left + 44.0, r.top, r.right - r.left - 50.0, row_h), 13.5, if on { 700 } else { 500 }, c);
-        if clicked {
+        if *p == Page::Music {
+            ui.icon("external", r.right - 26.0, r.top + 10.0, 14.0, fade(th::MUTED, if hover { 1.6 } else { 1.0 }));
+        }
+        if clicked && *p == Page::Music {
+            // Music is a window of its own
+            super::music_app::open(app);
+        } else if clicked {
             *page = *p;
         }
     }

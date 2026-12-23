@@ -6,12 +6,14 @@ mod brief;
 pub mod common;
 mod connect;
 mod events;
+mod games;
 mod learn;
 mod mail;
-mod music;
+pub mod music;
 mod news;
 mod notes;
 mod settings;
+mod tasks;
 mod welcome;
 mod topics;
 mod youtube;
@@ -29,7 +31,9 @@ pub enum Page {
     YouTube,
     Mail,
     Notes,
+    Tasks,
     Music,
+    Games,
     Learn,
     Events,
     Ambient,
@@ -38,14 +42,16 @@ pub enum Page {
     Welcome,
 }
 
-pub const PAGES: [(Page, &str, &str); 13] = [
+pub const PAGES: [(Page, &str, &str); 15] = [
     (Page::Brief, "Brief", "brief"),
     (Page::News, "News", "news"),
     (Page::Topics, "Topics", "hash"),
     (Page::YouTube, "YouTube", "youtube"),
     (Page::Mail, "Mail", "mail"),
     (Page::Notes, "Notes", "note"),
+    (Page::Tasks, "Tasks", "tasks"),
     (Page::Music, "Music", "music"),
+    (Page::Games, "Games", "gamepad"),
     (Page::Learn, "Learn", "learn"),
     (Page::Events, "Events", "calendar"),
     (Page::Ambient, "Ambient", "bulb"),
@@ -107,7 +113,8 @@ pub struct Pages {
     youtube: youtube::YouTube,
     mail: mail::Mail,
     notes: notes::Notes,
-    music: music::Music,
+    games: games::Games,
+    tasks: tasks::Tasks,
     learn: learn::Learn,
     events: events::Events,
     ambient: ambient::Ambient,
@@ -125,7 +132,8 @@ impl Pages {
             youtube: youtube::YouTube::new(),
             mail: mail::Mail::new(),
             notes: notes::Notes::new(),
-            music: music::Music::new(),
+            games: games::Games::new(),
+            tasks: tasks::Tasks::new(),
             learn: learn::Learn::new(),
             events: events::Events::new(),
             ambient: ambient::Ambient::new(),
@@ -143,7 +151,10 @@ impl Pages {
             Page::YouTube => self.youtube.paint(ui, ctx),
             Page::Mail => self.mail.paint(ui, ctx),
             Page::Notes => self.notes.paint(ui, ctx),
-            Page::Music => self.music.paint(ui, ctx),
+            // its own window (`music_app`)
+            Page::Music => {}
+            Page::Games => self.games.paint(ui, ctx),
+            Page::Tasks => self.tasks.paint(ui, ctx),
             Page::Learn => self.learn.paint(ui, ctx),
             Page::Events => self.events.paint(ui, ctx),
             Page::Ambient => self.ambient.paint(ui, ctx),

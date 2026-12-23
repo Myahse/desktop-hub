@@ -79,6 +79,25 @@ pub fn transport(action: &str) -> Result<(), String> {
     .map_err(|_| "media thread panicked".to_string())?
 }
 
+/// Jumps to `ms` in the song the bar shows (players that allow it).
+pub fn seek(ms: i64) {
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let run = || -> windows::core::Result<()> {
+            let manager = Manager::RequestAsync()?.get()?;
+            if let Some(session) = pick(&manager)? {
+                // in 100-nanosecond units
+                session.TryChangePlaybackPositionAsync(ms * 10_000)?.get()?;
+            }
+            Ok(())
+        };
+        let _ = run();
+        crate::system_control::media_forget();
+    });
+}
+
 fn read() -> windows::core::Result<Option<MediaSessionInfo>> {
     let manager = Manager::RequestAsync()?.get()?;
     match pick(&manager)? {
@@ -196,6 +215,12 @@ fn pick(manager: &Manager) -> windows::core::Result<Option<Session>> {
 }
 
 /// Players whose music the island shows first.
+/// Whether a player's id is a music app's (not a browser's, nor a video player's).
+pub fn is_music_app(id: &str) -> bool {
+    let id = id.to_lowercase();
+    MUSIC_APPS.iter().any(|m| *m != "vlc" && id.contains(m))
+}
+
 const MUSIC_APPS: [&str; 16] = [
     "spotify", "applemusic", "apple.music", "itunes", "deezer", "tidal", "amazonmusic", "youtube music", "ytmusic", "zunemusic", "vlc", "foobar", "aimp", "musicbee", "winamp", "soundcloud",
 ];

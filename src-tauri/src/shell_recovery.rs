@@ -12,14 +12,16 @@ const CLEAN_MARKER: &str = "shell_clean_exit";
 static GUARD_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 /// Restore taskbar + desktop icons if a prior session crashed while the shell was hidden.
-pub fn recover_if_crashed(data_dir: &Path, db: &DbState) {
+/// True when it did.
+pub fn recover_if_crashed(data_dir: &Path, db: &DbState) -> bool {
     let hidden = data_dir.join(HIDDEN_MARKER);
     if !hidden.is_file() {
-        return;
+        return false;
     }
 
     force_recover(data_dir);
     let _ = set_setting(&db.lock(), "pin_active", "0");
+    true
 }
 
 pub fn on_shell_hidden(data_dir: &Path) {

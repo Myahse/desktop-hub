@@ -42,10 +42,12 @@ const ISLAND: [(&str, &str, &str, bool); 4] = [
     ("islandWeather", "Weather and rain alerts", "Uses the weather city, or this PC's location (rounded)", true),
 ];
 
-const LOOK: [(&str, &str, &str, bool); 3] = [
+const LOOK: [(&str, &str, &str, bool); 5] = [
     ("ambient", "Music colours", "The bar glows in the album's colours", true),
     ("lyrics", "Live lyrics", "In the island and the player", true),
     ("reserve", "Keep windows above the bar", "Maximized windows stop above it", true),
+    ("sleepScreen", "Music sleep screen", "The lyrics, big on black, after 5 minutes away", true),
+    ("snow", "Snow on the desktop", "Piles up on icons and the taskbar. By itself 1 Dec – 6 Jan", true),
 ];
 
 impl Settings {
@@ -131,7 +133,8 @@ impl Settings {
         }
         ly += ROW;
         for (key, label, hint, default) in LOOK {
-            let on = self.flag(key, default);
+            // snow follows the season until you choose
+            let on = self.flag(key, if key == "snow" { crate::native_desk::snow::by_default() } else { default });
             if Self::row(ui, lx, ly, lw, label, hint, on, &format!("set-{key}")) {
                 self.save(ctx.app, key, serde_json::Value::Bool(!on));
             }

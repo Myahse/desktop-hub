@@ -4,6 +4,8 @@
 //! a native gallery). Widgets themselves live in `widgets/` and use the toolkit in `kit`.
 
 pub mod kit;
+#[cfg(windows)]
+pub mod snow;
 pub mod weather;
 pub mod widgets;
 
@@ -278,6 +280,8 @@ mod imp {
 
     struct Desk {
         app: AppHandle,
+        /// how much snow the app icons were last drawn with
+        snow_drawn: f32,
         hwnd: HWND,
         gfx: Gfx,
         layer: Layer,
@@ -360,6 +364,7 @@ mod imp {
             let layout = load_layout(&app);
             let states = load_states(&app);
             let desk = Desk {
+                snow_drawn: 0.0,
                 app: app.clone(),
                 hwnd,
                 gfx,
@@ -425,6 +430,7 @@ mod imp {
             }
             app.unlisten(listener);
             app.unlisten(drop_listener);
+            super::snow::stop();
             DESK.with(|d| *d.borrow_mut() = None);
             let _ = DestroyWindow(hwnd);
         }
@@ -1137,6 +1143,8 @@ mod imp {
 
         fn paint_apps(&mut self, dc: &ID2D1DeviceContext, wall: Option<&ID2D1BitmapBrush1>) {
             let list = self.dapps.clone();
+            let snow = super::snow::lying();
+            self.snow_drawn = snow;
             for a in &list {
                 let (mut cx, mut cy) = self.app_cell_pos(a.col, a.row);
                 if let Some((id, x, y, true)) = &self.app_drag {
@@ -1213,6 +1221,10 @@ mod imp {
                         }
                     }
                 }
+                // the snow lying on it
+                super::snow::draw_pile(&self.gfx, dc, tile.left + 1.0, tile.right - 1.0, snow, (a.col * 7 + a.row * 3) as f32, 2.0, &|x| {
+                    tile.top + super::snow::corner_drop(x, tile.left, tile.right, 16.0)
+                });
                 // the name, two lines at most, with a soft shadow
                 let name_area = rect(cx + 2.0, cy + 6.0 + APP_TILE + 6.0, APP_CELL_W - 4.0, 30.0);
                 if let Some(b) = self.gfx.solid(rgba(0, 0, 0, 0.45)) {
@@ -1756,6 +1768,15 @@ mod imp {
             WM_TIMER => {
                 if wparam.0 == TIMER_Z {
                     place_low(hwnd);
+                    with(|d| {
+                        let before = super::snow::lying();
+                        super::snow::tick(&d.app, &d.gfx, hwnd, d.scale);
+                        // the piles on the app icons grow a little at a time
+                        let now = super::snow::lying();
+                        if !d.dapps.is_empty() && (now != before || now != d.snow_drawn) {
+                            d.dirty = true;
+                        }
+                    });
                 } else if wparam.0 == TIMER_ANIM {
                     with(|d| {
                         d.dirty = true;

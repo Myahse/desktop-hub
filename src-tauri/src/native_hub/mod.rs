@@ -11,6 +11,8 @@
 #[cfg(windows)]
 mod imp;
 #[cfg(windows)]
+mod music_app;
+#[cfg(windows)]
 mod pages;
 #[cfg(windows)]
 mod ui;
@@ -29,6 +31,9 @@ pub fn open(app: &AppHandle) {
 pub fn open_page(app: &AppHandle, page: &str) {
     #[cfg(windows)]
     {
+        if page.eq_ignore_ascii_case("music") {
+            return music_app::open(app);
+        }
         let i = pages::Page::from_id(page).map(|p| pages::PAGES.iter().position(|(q, _, _)| *q == p).unwrap_or(0)).unwrap_or(0);
         imp::open(app, imp::Start::Page(i));
     }
@@ -53,6 +58,30 @@ pub fn hide() {
 pub fn imp_wake() {
     #[cfg(windows)]
     imp::wake();
+}
+
+/// Opens Music: a window of its own, beside the Hub.
+pub fn open_music(app: &AppHandle) {
+    #[cfg(windows)]
+    music_app::open(app);
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
+/// Music's window, while it is open.
+pub fn music_hwnd() -> Option<isize> {
+    #[cfg(windows)]
+    return music_app::hwnd();
+    #[cfg(not(windows))]
+    None
+}
+
+/// Music fills the screen (and is in front).
+pub fn covers_screen() -> bool {
+    #[cfg(windows)]
+    return music_app::covers_screen();
+    #[cfg(not(windows))]
+    false
 }
 
 /// The Hub's window handle, while it exists.
