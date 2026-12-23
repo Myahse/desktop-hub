@@ -105,6 +105,9 @@ pub enum Img {
 
 pub struct Images {
     map: HashMap<String, Img>,
+    /// The frame each picture was last drawn in, and the frame now.
+    used: HashMap<String, u64>,
+    frame: u64,
     tx: mpsc::Sender<String>,
     inbox: Arc<Mutex<Vec<(String, Option<Vec<u8>>)>>>,
 }
@@ -121,14 +124,14 @@ impl Images {
                 .build()
                 .ok();
             while let Ok(url) = rx.recv() {
-                let bytes = fetch(&client, &url);
+                let bytes = fetch(&client, sized(&url).1);
                 if let Ok(mut v) = out.lock() {
                     v.push((url, bytes));
                 }
                 wake();
             }
         });
-        Self { map: HashMap::new(), tx, inbox }
+        Self { map: HashMap::new(), used: HashMap::new(), frame: 0, tx, inbox }
     }
 
     /// Takes finished downloads; true when something new is ready.
@@ -136,18 +139,32 @@ impl Images {
         let done: Vec<_> = self.inbox.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default();
         let any = !done.is_empty();
         for (url, bytes) in done {
-            let img = bytes.and_then(|b| gfx.decode(&b)).map(Img::Ready).unwrap_or(Img::Failed);
+            let most = sized(&url).0;
+            let img = bytes.and_then(|b| gfx.decode_max(&b, most)).map(Img::Ready).unwrap_or(Img::Failed);
             self.map.insert(url, img);
         }
         if self.map.len() > 300 {
             self.map.retain(|_, v| !matches!(v, Img::Failed));
         }
+        for url in too_many(&self.used, self.frame, KEEP) {
+            self.used.remove(&url);
+            self.forget(&url);
+        }
+        self.frame += 1;
         any
     }
 
     /// Forgets the decoded pictures (the Hub is hidden); they load again when shown.
     pub fn clear(&mut self) {
         self.map.retain(|_, v| matches!(v, Img::Loading));
+        self.used.clear();
+    }
+
+    /// Lets go of one picture.
+    pub fn forget(&mut self, url: &str) {
+        if matches!(self.map.get(url), Some(Img::Ready(_))) {
+            self.map.remove(url);
+        }
     }
 
     pub fn get(&mut self, url: &str) -> Option<ID2D1Bitmap1> {
@@ -155,7 +172,15 @@ impl Images {
             return None;
         }
         match self.map.get(url) {
-            Some(Img::Ready(b)) => Some(b.clone()),
+            Some(Img::Ready(b)) => {
+                match self.used.get_mut(url) {
+                    Some(f) => *f = self.frame,
+                    None => {
+                        self.used.insert(url.to_string(), self.frame);
+                    }
+                }
+                Some(b.clone())
+            }
             Some(_) => None,
             None => {
                 self.map.insert(url.to_string(), Img::Loading);
@@ -164,6 +189,25 @@ impl Images {
             }
         }
     }
+}
+
+/// The most pictures kept once they are out of sight.
+const KEEP: usize = 70;
+
+/// Which pictures to let go so that `keep` stay: the ones not seen for longest, never one that
+/// was in the last frame.
+fn too_many(used: &HashMap<String, u64>, now: u64, keep: usize) -> Vec<String> {
+    if used.len() <= keep {
+        return Vec::new();
+    }
+    let mut old: Vec<(&String, u64)> = used.iter().filter(|(_, f)| **f < now).map(|(u, f)| (u, *f)).collect();
+    old.sort_by_key(|(_, f)| *f);
+    old.into_iter().take(used.len() - keep).map(|(u, _)| u.clone()).collect()
+}
+
+/// "300|picture" is that picture, at most 300 pixels on its longer side.
+fn sized(key: &str) -> (u32, &str) {
+    key.split_once('|').and_then(|(n, url)| Some((n.parse().ok()?, url))).unwrap_or((1024, key))
 }
 
 fn fetch(client: &Option<reqwest::blocking::Client>, url: &str) -> Option<Vec<u8>> {
@@ -587,5 +631,19 @@ impl<'a> Ui<'a> {
     /// Scrolls an area back to the top.
     pub fn scroll_top(&mut self, key: &str) {
         self.st.scroll.remove(&id(key));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    #[test]
+    fn old_pictures_go_first() {
+        let used: HashMap<String, u64> = [("a", 1), ("b", 9), ("c", 3), ("d", 9)].into_iter().map(|(u, f)| (u.to_string(), f)).collect();
+        assert_eq!(super::too_many(&used, 9, 3), ["a"]);
+        assert!(super::too_many(&used, 9, 4).is_empty());
+        // what is on the screen stays, however many there are
+        assert_eq!(super::too_many(&used, 9, 0).len(), 2);
     }
 }

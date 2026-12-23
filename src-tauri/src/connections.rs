@@ -831,8 +831,13 @@ pub fn spotify_play(db: &DbState, words: &str, album: bool) -> Result<(), String
     let v = api_get(&token, &format!("https://api.spotify.com/v1/search?type={kind}&limit=1&q={}", crate::song_search::enc(words)))?;
     let uri = v.pointer(&format!("/{kind}s/items/0/uri")).and_then(|u| u.as_str()).ok_or("Spotify doesn't have it")?;
     let body = if album { serde_json::json!({ "context_uri": uri }) } else { serde_json::json!({ "uris": [uri] }) };
+    // the player in use, else this PC's, else any: Spotify needs one that is open
+    let list = api_get(&token, "https://api.spotify.com/v1/me/player/devices")?;
+    let all = list.get("devices").and_then(|d| d.as_array()).cloned().unwrap_or_default();
+    let on = all.iter().find(|d| d["is_active"] == true).or_else(|| all.iter().find(|d| d["type"] == "Computer")).or(all.first());
+    let id = on.and_then(|d| d["id"].as_str()).ok_or("Spotify isn't open anywhere")?;
     let res = reqwest::blocking::Client::new()
-        .put("https://api.spotify.com/v1/me/player/play")
+        .put(format!("https://api.spotify.com/v1/me/player/play?device_id={}", crate::song_search::enc(id)))
         .bearer_auth(token)
         .header("Content-Type", "application/json")
         .body(body.to_string())

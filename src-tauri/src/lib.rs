@@ -46,6 +46,7 @@ mod autostart;
 mod backup;
 mod otaku;
 mod design;
+mod game_start;
 mod gamer;
 mod wallpaper;
 mod devtools;
@@ -97,6 +98,7 @@ pub fn run() {
                 .app_data_dir()
                 .map_err(|e| e.to_string())?;
             boot_log::init(&data_dir);
+            boot_log::watch_crashes(&data_dir);
             boot_log::step("setup:start");
             let db = open_db(data_dir.clone())?;
             boot_log::step("setup:db");
@@ -121,6 +123,7 @@ pub fn run() {
 
             let show_i = MenuItem::with_id(app, "show", "Show Hub", true, None::<&str>)?;
             let music_i = MenuItem::with_id(app, "music", "Music", true, None::<&str>)?;
+            let games_i = MenuItem::with_id(app, "games", "Games", true, None::<&str>)?;
             let pin_i = MenuItem::with_id(app, "pin", "Show desktop", true, None::<&str>)?;
             let hide_i = MenuItem::with_id(app, "hide", "Hide Hub", true, None::<&str>)?;
             let pause_i = MenuItem::with_id(app, "pause", "Pause polling", true, None::<&str>)?;
@@ -136,6 +139,7 @@ pub fn run() {
             let menu = Menu::with_items(app, &[
                 &show_i,
                 &music_i,
+                &games_i,
                 &pin_i,
                 &hide_i,
                 &restore_i,
@@ -153,6 +157,7 @@ pub fn run() {
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "show" => native_hub::open(app),
                     "music" => native_hub::open_music(app),
+                    "games" => native_hub::open_games(app),
                     // Desktop-layer work can create windows and wait on them; inside a
                     // menu handler that would block (or deadlock) the main thread.
                     "pin" => {

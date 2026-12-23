@@ -38,6 +38,9 @@ pub struct Icon {
     pub rect: RECT,
 }
 
+/// A window left alone for now (0: none): something else is showing and hiding it.
+pub static LEAVE: AtomicIsize = AtomicIsize::new(0);
+
 static ICONS: std::sync::Mutex<Vec<Icon>> = std::sync::Mutex::new(Vec::new());
 /// The bar's window, so the overlay sits just under it.
 static BAR: AtomicIsize = AtomicIsize::new(0);
@@ -326,6 +329,9 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id_
         return;
     }
     let h = hwnd.0 as isize;
+    if h != 0 && h == LEAVE.load(Ordering::SeqCst) {
+        return;
+    }
     match event {
         EVENT_OBJECT_LOCATIONCHANGE => {
             STATE.with(|s| {
@@ -551,6 +557,19 @@ unsafe fn is_back(a: &Anim) -> bool {
 unsafe fn release(a: &Anim) {
     if a.parked {
         if let Some(r) = PARK.with(|p| p.borrow().get(&(a.src.0 as isize)).copied()) {
+            // minimized meanwhile: it would open off-screen next time
+            if IsIconic(a.src).as_bool() {
+                let mut p = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+                let (vx, _, _, _) = virtual_screen();
+                if GetWindowPlacement(a.src, &mut p).is_ok() && p.rcNormalPosition.right <= vx {
+                    let by = r.left - (vx - (r.right - r.left) - 200);
+                    p.rcNormalPosition.left += by;
+                    p.rcNormalPosition.right += by;
+                    p.flags = WPF_ASYNCWINDOWPLACEMENT;
+                    let _ = SetWindowPlacement(a.src, &p);
+                }
+                return;
+            }
             let _ = SetWindowPos(
                 a.src,
                 None,

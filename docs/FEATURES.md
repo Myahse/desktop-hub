@@ -176,6 +176,21 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 
 - **Low-memory warning** in the island: when free RAM stays under 3 GB (a tenth of the RAM on smaller PCs), it says how much is left and which app uses the most; click it to free some. At most every 15 minutes, never over a full-screen app.
 
+## New in 0.3.20
+
+- **A click plays the whole song**: with the Spotify app on this PC, a click on any song starts it there while Spotify stays out of sight; no account to link. The same artist's songs come next, in Spotify's order, not shuffled. Your own files play right away. Without Spotify, a 30-second sample plays inside Music, with an "Open in…" button.
+- **Music fits any size**: from a small strip with the cover and the buttons, to a card, to the full page. One button switches between the small player and the page.
+- **Pin Music to the desktop**: the pin keeps it on the wallpaper, under your windows, and it comes back when the desktop starts.
+- **A new wave in Music**: a liquid along the bottom that swells with the sound, with a ripple from the middle on every beat.
+- **Games has its own window** (from the Hub's list, the tray menu, or by typing "games" in the search): your library in tall covers over the chosen game's own picture. A double click or Play starts it while Steam or Epic stays out of the way; when the launcher needs an answer from you, its window comes back. Arrows and Enter work too, F11 fills the screen, and the pin keeps it on the desktop. Play time, boost, controllers and clips are under Activity; friends and free games under Friends.
+- **Five ways to choose a game**: a grid, covers that turn as in Music, or rows in the manner of a PS5, a Switch or an Xbox. The small picture beside the search changes it, and it is remembered. Arrows, the wheel, a click and Enter work in all of them; so does an Xbox controller (stick or cross, A to start, Y for the full screen).
+- **Accounts, inside Games**: connect Steam (your ID is found on this PC, the key comes from Steam's own page) and your whole library shows up, installed or not, with your play time and your friends. Epic's games come from the Epic launcher once you are signed in there. GOG, EA, Ubisoft, Xbox, Battle.net and Rockstar have no way to link an account to another program: the games you install show up by themselves, and a button opens each app.
+- **Snow builds up where it falls**: flakes that come down on the taskbar or on an app icon stay there and pile up, into deep drifts if you let them. Over a maximized window only a little of it shows. Sweep the snow away with the mouse: some is pushed ahead, the rest tumbles down.
+- **A cleaner hour in Music and on the sleep screen**, drawn like the desktop clock.
+- **Lighter while music plays**: about 40% less memory. The glow around the taskbar no longer makes new colours on every frame, and what the graphics driver keeps is handed back every few seconds.
+- **Fixed**: Desktop Hub could stop when you clicked a window in the overview of all windows. If it ever stops again, `crash.log` in its settings folder says where in the code.
+- **Fixed**: a window minimized while it was still growing out of its icon could open off the screen the next time.
+
 ## New in 0.3.19
 
 - **Lighter**: less than half the memory it used before (the drawing engine asks the graphics driver for less).

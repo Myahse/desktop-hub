@@ -136,6 +136,9 @@ pub fn transport_for(needle: &str, action: &str) -> Result<(), String> {
         let op = match action.as_str() {
             "next" => session.TrySkipNextAsync(),
             "previous" | "prev" => session.TrySkipPreviousAsync(),
+            "play" => session.TryPlayAsync(),
+            "pause" => session.TryPauseAsync(),
+            "in order" => session.TryChangeShuffleActiveAsync(false),
             _ => session.TryTogglePlayPauseAsync(),
         };
         match op.and_then(|o| o.get()) {

@@ -51,7 +51,7 @@ pub fn songs(words: &str) -> Vec<Cover> {
 }
 
 /// The first artist of "A, B & C feat. D".
-fn first_artist(artist: &str) -> &str {
+pub fn first_artist(artist: &str) -> &str {
     [",", " & ", " feat", " ft.", " x ", ";"].iter().filter_map(|s| artist.find(s)).min().map_or(artist, |i| &artist[..i]).trim()
 }
 
@@ -78,9 +78,43 @@ pub fn cover_of(title: &str, artist: &str) -> Option<String> {
     art
 }
 
+/// The 30-second sample Apple gives of a song (or of an album's first one): (address, title, artist).
+pub fn sample(title: &str, artist: &str) -> Option<(String, String, String)> {
+    let v = ask(&format!("{title} {}", first_artist(artist)), "song", None, 10)?;
+    pick_sample(&v, artist)
+}
+
+/// The first one by that artist: better nothing than somebody else's song.
+fn pick_sample(v: &Value, artist: &str) -> Option<(String, String, String)> {
+    let who = first_artist(artist).to_lowercase();
+    v.get("results")?.as_array()?.iter().find_map(|r| {
+        let get = |k: &str| r.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let (url, by) = (get("previewUrl"), get("artistName"));
+        (url.starts_with("https://") && by.to_lowercase().contains(&who)).then(|| (url, get("trackName"), by))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn samples_are_by_the_same_artist() {
+        let v = serde_json::json!({"results": [
+            {"trackName": "Demo", "artistName": "Someone", "previewUrl": "https://x/1.m4a"},
+            {"trackName": "Demo", "artistName": "The Band", "previewUrl": "https://x/2.m4a"}
+        ]});
+        assert_eq!(pick_sample(&v, "Band feat. X").unwrap().0, "https://x/2.m4a");
+        assert!(pick_sample(&v, "Nobody").is_none());
+    }
+
+    /// Asks Apple and plays without a sound: `cargo test plays_a_sample -- --ignored`.
+    #[test]
+    #[ignore]
+    fn plays_a_sample() {
+        let (url, title, artist) = sample("Jingle Bells", "Frank Sinatra").expect("a sample");
+        crate::local_music::play_sample_silently(&url, &title, &artist).expect("it plays");
+    }
 
     #[test]
     fn reads_covers_once_each() {

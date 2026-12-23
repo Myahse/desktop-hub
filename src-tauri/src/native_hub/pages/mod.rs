@@ -6,7 +6,8 @@ mod brief;
 pub mod common;
 mod connect;
 mod events;
-mod games;
+pub mod games;
+mod games_looks;
 mod learn;
 mod mail;
 pub mod music;
@@ -64,6 +65,15 @@ impl Page {
     pub fn from_id(id: &str) -> Option<Page> {
         PAGES.iter().find(|(_, label, _)| label.eq_ignore_ascii_case(id)).map(|(p, _, _)| *p)
     }
+
+    /// The window of its own, for the pages that aren't in the Hub.
+    pub fn window(self) -> Option<&'static super::own_window::Win> {
+        match self {
+            Page::Music => Some(&super::own_window::MUSIC),
+            Page::Games => Some(&super::own_window::GAMES),
+            _ => None,
+        }
+    }
 }
 
 /// A value loaded on a worker thread; the Hub redraws when it lands.
@@ -113,7 +123,6 @@ pub struct Pages {
     youtube: youtube::YouTube,
     mail: mail::Mail,
     notes: notes::Notes,
-    games: games::Games,
     tasks: tasks::Tasks,
     learn: learn::Learn,
     events: events::Events,
@@ -132,7 +141,6 @@ impl Pages {
             youtube: youtube::YouTube::new(),
             mail: mail::Mail::new(),
             notes: notes::Notes::new(),
-            games: games::Games::new(),
             tasks: tasks::Tasks::new(),
             learn: learn::Learn::new(),
             events: events::Events::new(),
@@ -151,9 +159,8 @@ impl Pages {
             Page::YouTube => self.youtube.paint(ui, ctx),
             Page::Mail => self.mail.paint(ui, ctx),
             Page::Notes => self.notes.paint(ui, ctx),
-            // its own window (`music_app`)
-            Page::Music => {}
-            Page::Games => self.games.paint(ui, ctx),
+            // their own windows (`own_window`)
+            Page::Music | Page::Games => {}
             Page::Tasks => self.tasks.paint(ui, ctx),
             Page::Learn => self.learn.paint(ui, ctx),
             Page::Events => self.events.paint(ui, ctx),

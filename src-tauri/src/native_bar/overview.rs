@@ -251,7 +251,8 @@ unsafe fn run() {
         DispatchMessageW(&msg);
     }
     ST.with(|s| {
-        if let Some(st) = s.borrow_mut().take() {
+        let was = s.borrow_mut().take();
+        if let Some(st) = was {
             for t in &st.tiles {
                 let _ = DwmUnregisterThumbnail(t.thumb);
             }
@@ -262,9 +263,11 @@ unsafe fn run() {
 
 /// Places every thumbnail for this moment, and the veil's darkness.
 unsafe fn frame() {
-    let done = ST.with(|s| {
-        let mut s = s.borrow_mut();
-        let Some(st) = s.as_mut() else { return true };
+    // What reaches other windows waits until the state is let go: bringing one to the front
+    // makes Windows tell this one at once that it lost the focus, and that wants the state too.
+    let now = ST.with(|s| {
+        let mut s = s.try_borrow_mut().ok()?;
+        let st = s.as_mut()?;
         let open_t = ease(st.opened.elapsed().as_secs_f32() / OPEN_S);
         let (t, finished, go) = match st.closing {
             Some((at, go)) => {
@@ -273,15 +276,12 @@ unsafe fn frame() {
             }
             None => (open_t, false, None),
         };
-        let mut moving = t < 1.0 || st.closing.is_some();
         for (i, tile) in st.tiles.iter().enumerate() {
             let to = if st.hot == Some(i) { 1.0 } else { 0.0 };
             let m = &mut st.hot_mix[i];
             *m += (to - *m) * 0.3;
             if (to - *m).abs() < 0.01 {
                 *m = to;
-            } else {
-                moving = true;
             }
             let r = grow(lerp_rect(tile.from, tile.to, t), 0.035 * *m * t);
             let props = DWM_THUMBNAIL_PROPERTIES {
@@ -294,27 +294,29 @@ unsafe fn frame() {
             };
             let _ = DwmUpdateThumbnailProperties(tile.thumb, &props);
         }
-        let _ = SetLayeredWindowAttributes(st.hwnd, COLORREF(0), (t * 190.0) as u8, LWA_ALPHA);
-        let _ = InvalidateRect(Some(st.hwnd), None, false);
-        if finished {
-            if let Some(h) = go {
-                if IsIconic(h).as_bool() {
-                    let _ = ShowWindow(h, SW_RESTORE);
-                }
-                let _ = SetForegroundWindow(h);
-            }
-            let _ = PostMessageW(Some(st.hwnd), WM_QUIT_OVERVIEW, WPARAM(0), LPARAM(0));
-        }
-        !moving
+        Some((st.hwnd, t, finished, go))
     });
-    let _ = done;
+    let Some((hwnd, t, finished, go)) = now else { return };
+    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), (t * 190.0) as u8, LWA_ALPHA);
+    let _ = InvalidateRect(Some(hwnd), None, false);
+    if finished {
+        // (once: the timer would come here again)
+        let _ = KillTimer(Some(hwnd), TIMER);
+        if let Some(h) = go {
+            if IsIconic(h).as_bool() {
+                let _ = ShowWindow(h, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(h);
+        }
+        let _ = PostMessageW(Some(hwnd), WM_QUIT_OVERVIEW, WPARAM(0), LPARAM(0));
+    }
 }
 
 const WM_QUIT_OVERVIEW: u32 = WM_APP + 7;
 
 fn close(go: Option<HWND>) {
     ST.with(|s| {
-        if let Some(st) = s.borrow_mut().as_mut() {
+        if let Some(st) = s.try_borrow_mut().ok().as_mut().and_then(|s| s.as_mut()) {
             if st.closing.is_none() {
                 st.closing = Some((Instant::now(), go));
                 st.hot = None;
@@ -325,7 +327,7 @@ fn close(go: Option<HWND>) {
 
 fn hit(x: i32, y: i32) -> Option<usize> {
     ST.with(|s| {
-        let s = s.borrow();
+        let s = s.try_borrow().ok()?;
         let st = s.as_ref()?;
         st.tiles.iter().position(|t| x >= t.to.left && x < t.to.right && y >= t.to.top && y < t.to.bottom)
     })
@@ -341,7 +343,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             let (x, y) = ((lp.0 & 0xffff) as i16 as i32, ((lp.0 >> 16) & 0xffff) as i16 as i32);
             let h = hit(x, y);
             ST.with(|s| {
-                if let Some(st) = s.borrow_mut().as_mut() {
+                if let Some(st) = s.try_borrow_mut().ok().as_mut().and_then(|s| s.as_mut()) {
                     if st.closing.is_none() {
                         st.hot = h;
                     }
@@ -351,7 +353,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
         }
         WM_LBUTTONUP => {
             let (x, y) = ((lp.0 & 0xffff) as i16 as i32, ((lp.0 >> 16) & 0xffff) as i16 as i32);
-            let go = hit(x, y).and_then(|i| ST.with(|s| s.borrow().as_ref().map(|st| st.tiles[i].hwnd)));
+            let go = hit(x, y).and_then(|i| ST.with(|s| s.try_borrow().ok()?.as_ref().and_then(|st| st.tiles.get(i)).map(|t| t.hwnd)));
             close(go);
             LRESULT(0)
         }
@@ -390,7 +392,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, COLORREF(0x00ffffff));
             ST.with(|s| {
-                if let Some(st) = s.borrow().as_ref() {
+                if let Some(st) = s.try_borrow().ok().as_ref().and_then(|s| s.as_ref()) {
                     let t = ease(st.opened.elapsed().as_secs_f32() / OPEN_S);
                     if t > 0.6 && st.closing.is_none() {
                         for tile in &st.tiles {

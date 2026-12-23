@@ -133,11 +133,6 @@ impl Pen<'_> {
 
     /// `s` centred on (cx, cy), `size` DIPs tall.
     fn word(&mut self, s: &str, cx: f32, cy: f32, size: f32, weight: u32, alpha: f32) {
-        self.stretched(s, cx, cy, size, (1.0, 1.0), weight, alpha);
-    }
-
-    /// The same, `by` times wider and taller.
-    fn stretched(&mut self, s: &str, cx: f32, cy: f32, size: f32, by: (f32, f32), weight: u32, alpha: f32) {
         let a = alpha * self.alpha;
         if a <= 0.01 {
             return;
@@ -146,7 +141,7 @@ impl Pen<'_> {
         let w = self.gfx.text_width(s, FONT, weight) + 40.0;
         let Some(b) = self.gfx.solid(rgba(INK.0, INK.1, INK.2, a)) else { return };
         unsafe {
-            self.dc.SetTransform(&(Matrix3x2 { M11: k * by.0, M12: 0.0, M21: 0.0, M22: k * by.1, M31: cx, M32: cy } * self.base));
+            self.dc.SetTransform(&(Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: cx, M32: cy } * self.base));
             self.gfx.draw_text(self.dc, s, rect(-w / 2.0, -FONT, w, FONT * 2.0), FONT, weight, true, &b.into());
             self.dc.SetTransform(&self.base);
         }
@@ -170,9 +165,26 @@ pub fn draw_clock(gfx: &mut Gfx, dc: &ID2D1DeviceContext, area: D2D_RECT_F, alph
     let small = (size * 0.15).clamp(11.0, 24.0);
     let mut pen = Pen { gfx, dc, base, alpha };
     pen.word(&now.format("%a %-d %b").to_string(), cx, area.top + small, small, 600, 0.75);
-    let cy = area.top + small * 2.0 + size * 0.62;
-    pen.stretched(&now.format("%H:%M").to_string(), cx, cy, size, (0.62, 1.55), 350, 0.82);
-    cy + size * 0.62
+    // the desktop clock's digits: drawn tall, with one even, round line
+    let (top, dh) = (area.top + small * 2.3, size * 1.12);
+    let (dw, gap, dots) = (dh * 0.4, dh * 0.045, dh * 0.13);
+    // (in steps: a drawing is kept for each)
+    let a = (alpha * 0.92 * 20.0).round() / 20.0;
+    let mut x = cx - (dw * 4.0 + dots + gap * 4.0) / 2.0;
+    for (i, c) in now.format("%H%M").to_string().bytes().enumerate() {
+        if i == 2 {
+            if let Some(b) = gfx.solid(rgba(INK.0, INK.1, INK.2, a)) {
+                for y in [0.4, 0.62] {
+                    let dot = windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE { point: windows_numerics::Vector2 { X: x + dots / 2.0, Y: top + dh * y }, radiusX: dh * 0.036, radiusY: dh * 0.036 };
+                    unsafe { dc.FillEllipse(&dot, &b) };
+                }
+            }
+            x += dots + gap;
+        }
+        gfx.svg(dc, &crate::native_desk::widgets::time::digit_svg((c - b'0') as usize, (INK.0, INK.1, INK.2, a)), x, top, dw, dh);
+        x += dw + gap;
+    }
+    top + dh
 }
 
 /// Draws the clock and `m` in `area` (on whatever black is behind).

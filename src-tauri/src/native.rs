@@ -352,6 +352,7 @@ pub fn activate_desktop_shell(app: &AppHandle) {
     crate::menubar::on_shell_activated(app);
     crate::native_bar::start(app);
     crate::native_desk::start(app);
+    crate::native_hub::restore_windows(app);
     crate::pet::start(app);
 }
 

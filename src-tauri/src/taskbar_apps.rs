@@ -682,8 +682,8 @@ mod windows_impl {
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
         let (exe_name, exe_path) = process_info(pid);
-        // our own windows aren't apps, but Music is one; and DWM keeps a hidden helper around
-        let ours = exe_name.eq_ignore_ascii_case("desktop-hub.exe") && Some(hwnd.0 as isize) != crate::native_hub::music_hwnd();
+        // our own windows aren't apps, but Music and Games are; and DWM keeps a hidden helper around
+        let ours = exe_name.eq_ignore_ascii_case("desktop-hub.exe") && !crate::native_hub::is_app_window(hwnd.0 as isize);
         if ours
             || title == "DWM Notification Window"
             || SYSTEM_EXES.iter().any(|s| exe_name.eq_ignore_ascii_case(s))

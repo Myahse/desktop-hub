@@ -423,6 +423,7 @@ fn shared() -> Result<std::sync::Arc<Shared>> {
         device.SetMaximumTextureMemory(48 * 1024 * 1024);
         let s = std::sync::Arc::new(Shared { _d3d: d3d, factory, device });
         *slot = Some(s.clone());
+        let _ = std::thread::Builder::new().name("light".into()).spawn(stay_light);
         Ok(s)
     }
 }
@@ -452,6 +453,52 @@ pub fn clear_cache() {
     }
 }
 
+/// This process's own memory, in MB.
+fn own_mb() -> usize {
+    use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    let mut c = PROCESS_MEMORY_COUNTERS { cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32, ..Default::default() };
+    unsafe {
+        let _ = K32GetProcessMemoryInfo(windows::Win32::System::Threading::GetCurrentProcess(), &mut c, c.cb);
+    }
+    c.PagefileUsage >> 20
+}
+
+/// While music moves things all day, the graphics driver never sees a quiet moment and keeps
+/// its upload buffers (32 MB each) for good. Every few seconds, what isn't used is let go.
+fn stay_light() {
+    let log = std::env::var_os("LUCENT_PROBE_MEM");
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        let before = own_mb();
+        if before < 125 {
+            continue;
+        }
+        let at = std::time::Instant::now();
+        let s = SHARED.lock().ok().and_then(|g| g.clone());
+        if let Some(s) = s {
+            unsafe {
+                s.device.ClearResources(3000);
+                if let (Ok(lock), Ok(cx)) = (s.factory.cast::<windows::Win32::Graphics::Direct2D::ID2D1Multithread>(), s._d3d.GetImmediateContext()) {
+                    lock.Enter();
+                    cx.Flush();
+                    if let Ok(d3) = s._d3d.cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice3>() {
+                        d3.Trim();
+                    }
+                    lock.Leave();
+                }
+            }
+        }
+        if let Some(f) = &log {
+            use std::io::Write;
+            let took = at.elapsed().as_millis();
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(f) {
+                let _ = writeln!(f, "{before} -> {} MB, {took} ms", own_mb());
+            }
+        }
+    }
+}
+
 /// Gives memory back while nothing moves: Direct2D's cached images, the graphics
 /// driver's temporary buffers, freed heap pages, and the pages nobody is touching.
 pub fn trim() {
@@ -474,6 +521,15 @@ pub fn trim() {
         }
         let _ = windows::Win32::System::ProcessStatus::K32EmptyWorkingSet(windows::Win32::System::Threading::GetCurrentProcess());
     }
+}
+
+/// A gradient's stops in small steps (place, red, green, blue, share of the opacity), and its
+/// opacity: that of its strongest stop.
+fn colour_key(stops: &[(f32, D2D1_COLOR_F)]) -> (Vec<u32>, f32) {
+    let most = stops.iter().map(|(_, c)| c.a).fold(0.0f32, f32::max).clamp(0.0, 1.0);
+    let step = |x: f32, n: f32| (x.clamp(0.0, 1.0) * n).round() as u32;
+    let share = |a: f32| if most > 0.0 { step(a / most, 64.0) } else { 0 };
+    (stops.iter().flat_map(|(p, c)| [step(*p, 512.0), step(c.r, 85.0), step(c.g, 85.0), step(c.b, 85.0), share(c.a)]).collect(), most)
 }
 
 impl Gfx {
@@ -607,36 +663,46 @@ impl Gfx {
         Some(made)
     }
 
+    /// The colour table of a gradient, and how opaque to draw it. Each table is a picture in
+    /// graphics memory: a glow that breathes with the music used to make a new one on every
+    /// frame. Now only the opacity changes, and nearly equal colours share a table.
+    fn colours(&self, stops: &[(f32, D2D1_COLOR_F)]) -> Option<(windows::Win32::Graphics::Direct2D::ID2D1GradientStopCollection1, f32)> {
+        let (key, opacity) = colour_key(stops);
+        if let Some(c) = self.stop_sets.borrow().get(&key) {
+            return Some((c.clone(), opacity));
+        }
+        let list: Vec<D2D1_GRADIENT_STOP> = key
+            .chunks_exact(5)
+            .map(|k| D2D1_GRADIENT_STOP {
+                position: k[0] as f32 / 512.0,
+                color: D2D1_COLOR_F { r: k[1] as f32 / 85.0, g: k[2] as f32 / 85.0, b: k[3] as f32 / 85.0, a: k[4] as f32 / 64.0 },
+            })
+            .collect();
+        let made = unsafe {
+            self.dc
+                .CreateGradientStopCollection(
+                    &list,
+                    D2D1_COLOR_SPACE_SRGB,
+                    D2D1_COLOR_SPACE_SRGB,
+                    D2D1_BUFFER_PRECISION_8BPC_UNORM,
+                    D2D1_EXTEND_MODE_CLAMP,
+                    D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
+                )
+                .ok()?
+        };
+        let mut cache = self.stop_sets.borrow_mut();
+        if cache.len() > 200 {
+            cache.clear();
+        }
+        cache.insert(key, made.clone());
+        Some((made, opacity))
+    }
+
     /// A vertical (or any direction) gradient from `from` to `to` with the given stops.
     pub fn gradient(&self, from: (f32, f32), to: (f32, f32), stops: &[(f32, D2D1_COLOR_F)]) -> Option<ID2D1LinearGradientBrush> {
         unsafe {
-            let key: Vec<u32> = stops.iter().flat_map(|(p, c)| [p.to_bits(), c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()]).collect();
-            let cached = self.stop_sets.borrow().get(&key).cloned();
-            let collection = match cached {
-                Some(c) => c,
-                None => {
-                    let list: Vec<D2D1_GRADIENT_STOP> =
-                        stops.iter().map(|(p, c)| D2D1_GRADIENT_STOP { position: *p, color: *c }).collect();
-                    let c = self
-                        .dc
-                        .CreateGradientStopCollection(
-                            &list,
-                            D2D1_COLOR_SPACE_SRGB,
-                            D2D1_COLOR_SPACE_SRGB,
-                            D2D1_BUFFER_PRECISION_8BPC_UNORM,
-                            D2D1_EXTEND_MODE_CLAMP,
-                            D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
-                        )
-                        .ok()?;
-                    let mut cache = self.stop_sets.borrow_mut();
-                    if cache.len() > 400 {
-                        cache.clear();
-                    }
-                    cache.insert(key, c.clone());
-                    c
-                }
-            };
-            self.dc
+            let (collection, opacity) = self.colours(stops)?;
+            let brush = self.dc
                 .CreateLinearGradientBrush(
                     &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                         startPoint: Vector2 { X: from.0, Y: from.1 },
@@ -645,27 +711,17 @@ impl Gfx {
                     None,
                     &collection,
                 )
-                .ok()
+                .ok()?;
+            brush.SetOpacity(opacity);
+            Some(brush)
         }
     }
 
     /// A radial gradient (soft glows); move it with SetCenter / SetRadiusX / SetRadiusY.
     pub fn radial(&self, center: (f32, f32), rx: f32, ry: f32, stops: &[(f32, D2D1_COLOR_F)]) -> Option<ID2D1RadialGradientBrush> {
         unsafe {
-            let stops: Vec<D2D1_GRADIENT_STOP> =
-                stops.iter().map(|(p, c)| D2D1_GRADIENT_STOP { position: *p, color: *c }).collect();
-            let collection = self
-                .dc
-                .CreateGradientStopCollection(
-                    &stops,
-                    D2D1_COLOR_SPACE_SRGB,
-                    D2D1_COLOR_SPACE_SRGB,
-                    D2D1_BUFFER_PRECISION_8BPC_UNORM,
-                    D2D1_EXTEND_MODE_CLAMP,
-                    D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
-                )
-                .ok()?;
-            self.dc
+            let (collection, opacity) = self.colours(stops)?;
+            let brush = self.dc
                 .CreateRadialGradientBrush(
                     &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
                         center: Vector2 { X: center.0, Y: center.1 },
@@ -676,7 +732,9 @@ impl Gfx {
                     None,
                     &collection,
                 )
-                .ok()
+                .ok()?;
+            brush.SetOpacity(opacity);
+            Some(brush)
         }
     }
 
@@ -1043,7 +1101,9 @@ impl Gfx {
                 return;
             }
             let Some(brush) = self.solid(color) else { return };
-            dc.DrawGeometry(&path, &brush, width, self.round.as_ref());
+            // round joins at every point of a long, smooth line only make work for the driver
+            let style = if points.len() > 40 { None } else { self.round.as_ref() };
+            dc.DrawGeometry(&path, &brush, width, style);
         }
     }
 
@@ -1101,6 +1161,15 @@ pub fn accent_from_pixels(px: &[u8]) -> Option<(u8, u8, u8)> {
 #[cfg(test)]
 mod tests {
     use super::accent_from_pixels;
+
+    #[test]
+    fn a_breathing_glow_keeps_its_colours() {
+        use super::{colour_key, rgba};
+        let glow = |a: f32| colour_key(&[(0.0, rgba(40, 200, 90, a)), (0.5, rgba(40, 200, 90, a * 0.5)), (1.0, rgba(40, 200, 90, 0.0))]);
+        assert_eq!(glow(0.2).0, glow(0.83).0);
+        assert!((glow(0.83).1 - 0.83).abs() < 0.001 && glow(0.0).1 == 0.0);
+        assert_ne!(glow(0.5).0, colour_key(&[(0.0, rgba(200, 40, 90, 0.5)), (0.5, rgba(40, 200, 90, 0.25)), (1.0, rgba(40, 200, 90, 0.0))]).0);
+    }
 
     #[test]
     fn accent_prefers_colour_over_grey() {

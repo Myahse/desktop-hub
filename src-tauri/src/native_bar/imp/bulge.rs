@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Gdi::{CombineRgn, CreatePolygonRgn, CreateRectRgn,
 use windows_numerics::Vector2;
 
 /// Room above the glass for the bump and the music wave, in DIPs.
-pub(super) const HEAD: f32 = 40.0;
+pub(super) const HEAD: f32 = 68.0;
 /// How high the bump rises at rest under the pointer, in DIPs.
 const BULGE_H: f32 = 9.0;
 /// How high the music wave swells on a loud beat, in DIPs.
@@ -187,7 +187,7 @@ impl Bar {
         let left_c = Self::hue_turn(base, -turn);
         let right_c = Self::hue_turn(base, turn);
         let top = 0.5;
-        let steps = ((2.0 * half) / 7.0).ceil().max(2.0) as usize;
+        let steps = ((2.0 * half) / 10.0).ceil().max(2.0) as usize;
         let crest: Vec<(f32, f32)> = (0..=steps)
             .map(|i| {
                 let x = mx - half + 2.0 * half * i as f32 / steps as f32;
@@ -223,6 +223,7 @@ impl Bar {
         // an echo: a fainter line trailing just under the crest, a beat behind
         let echo: Vec<(f32, f32)> = crest
             .iter()
+            .step_by(2)
             .map(|&(x, _)| (x, top + 1.5 - (self.wave_lift_at(x, self.wave_t - 0.12) * 0.82).min(HEAD - 1.0)))
             .collect();
         gfx.stroke_path(dc, &echo, tone(right_c, 0.35 * a, 0.35), 1.2, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN);
@@ -284,7 +285,13 @@ impl Bar {
         use crate::native_desk::snow;
         let (w, rad) = (self.rects.width, self.m.h / 2.0);
         let inset = rad * 0.45;
-        snow::draw_pile(&self.gfx, dc, inset, w - inset, snow::lying(), 1.0, 5.0, &|x| snow::corner_drop(x, 0.0, w, rad) - self.lift_at(x));
+        let mut r = windows::Win32::Foundation::RECT::default();
+        if !snow::snowing() || unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(self.hwnd, &mut r) }.is_err() {
+            return;
+        }
+        let (s, x0) = (self.scale, r.left as f32);
+        snow::lies_on(snow::On::Bar, "", x0 + inset * s, x0 + (w - inset) * s, r.top as f32 + HEAD * s, s);
+        snow::draw_on(&self.gfx, dc, snow::On::Bar, "", (inset, w - inset), 1.0, 6.0, &|x| snow::corner_drop(x, 0.0, w, rad) - self.lift_at(x));
     }
 
     /// The glass's outline, `d` DIPs inside the tube, with the bump on its top edge.
@@ -297,8 +304,8 @@ impl Bar {
         }
         let (x0, x1) = (l + rad, r - rad);
         let mut pts: Vec<(f32, f32)> = Vec::with_capacity(220);
-        // the bump and the wave are smooth: a point every 7 DIPs is plenty
-        let steps = ((x1 - x0) / 7.0).ceil().max(1.0) as usize;
+        // the bump and the wave are smooth: a point every 10 DIPs is plenty
+        let steps = ((x1 - x0) / 10.0).ceil().max(1.0) as usize;
         for i in 0..=steps {
             let x = x0 + (x1 - x0) * i as f32 / steps as f32;
             pts.push((x, t - self.lift_at(x)));
@@ -343,6 +350,14 @@ impl Bar {
         let s = self.scale;
         let half = ((self.bulge_half() + 6.0) * s).ceil() as i32;
         let cx = (self.bulge_cx() * s).round() as i32;
+        // the snow lying on the glass, as high as it stands at each place
+        let inset = self.m.h / 2.0 * 0.45;
+        let heaps = if crate::native_desk::snow::snowing() { crate::native_desk::snow::bar_heights() } else { Vec::new() };
+        let snow_at = |x: f32| {
+            let i = (x - inset) / crate::native_desk::snow::CELL;
+            // (the neighbours too: it slopes)
+            [i - 0.5, i + 0.5].iter().filter(|i| **i >= 0.0).filter_map(|i| heaps.get(*i as usize)).copied().fold(0.0f32, f32::max)
+        };
         // While the music wave is up, the room above the glass shows just under the wave's
         // outline (so clicks still reach your windows everywhere else).
         let mut wave_pts: Vec<POINT> = Vec::new();
@@ -354,7 +369,7 @@ impl Bar {
                 let mut x = a;
                 while x <= b {
                     // a little roomier than the wave, since this is only redone 20 times a second
-                    let lift = (self.wave_lift(x) + 6.0).min(HEAD - 1.0);
+                    let lift = (self.wave_lift(x) + 6.0 + snow_at(x)).min(HEAD - 1.0);
                     let y = head - ((lift + 5.0) * s).ceil() as i32;
                     let yq = (y / 6) * 6;
                     wave_pts.push(POINT { x: (x * s).round() as i32, y: yq.max(0) });
@@ -364,9 +379,10 @@ impl Bar {
                 wave_pts.push(POINT { x: (b * s).ceil() as i32, y: head });
             }
         }
-        // the snow lying on the glass shows a little above it
-        let snow = if crate::native_desk::snow::lying() > 0.0 { ((crate::native_desk::snow::PILE_H + 1.0) * s).ceil() as i32 } else { 1 };
-        let key = (w, h + snow * 10_000, head ^ wave_key.wrapping_shl(6), if active { cx / 2 } else { i32::MIN });
+        // (in steps, so it isn't redone for every flake)
+        let steps: Vec<i32> = heaps.iter().map(|h| if *h < 0.15 { 0 } else { ((h + 1.5) * s / 5.0).ceil() as i32 * 5 }).collect();
+        let snow_key = steps.iter().fold(0i32, |k, v| k.wrapping_mul(31).wrapping_add(*v));
+        let key = (w, h ^ snow_key.wrapping_shl(9), head ^ wave_key.wrapping_shl(6), if active { cx / 2 } else { i32::MIN });
         if self.region_key == Some(key) {
             return;
         }
@@ -379,7 +395,21 @@ impl Bar {
         self.region_key = Some(key);
         unsafe {
             // The glass (a pixel of room for its soft edge) ...
-            let rgn = CreateRectRgn(0, head - snow, w, h);
+            let rgn = CreateRectRgn(0, head - 1, w, h);
+            if steps.iter().any(|v| *v > 0) {
+                let cell = crate::native_desk::snow::CELL * s;
+                let mut pts = vec![POINT { x: (inset * s) as i32, y: head }];
+                for (i, v) in steps.iter().enumerate() {
+                    let x = inset * s + i as f32 * cell;
+                    let y = (head - v).max(0);
+                    pts.push(POINT { x: x as i32, y });
+                    pts.push(POINT { x: ((x + cell) as i32).min(w), y });
+                }
+                pts.push(POINT { x: pts[pts.len() - 1].x, y: head });
+                let heap = CreatePolygonRgn(&pts, WINDING);
+                CombineRgn(Some(rgn), Some(rgn), Some(heap), RGN_OR);
+                let _ = DeleteObject(heap.into());
+            }
             if active {
                 // ... and the bump above it.
                 let bump = CreateRectRgn(cx - half, 0, cx + half, head + 1);

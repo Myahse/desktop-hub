@@ -48,8 +48,9 @@ pub struct SearchItem {
     pub confirm: Option<&'static str>,
 }
 
-const COMMANDS: [(&[&str], &str, &str, &str, Option<&str>); 15] = [
+const COMMANDS: [(&[&str], &str, &str, &str, Option<&str>); 16] = [
     (&["music", "musique", "lyrics", "paroles"], "Music", "music", "music", None),
+    (&["games", "jeux", "library", "steam"], "Games", "games", "gamepad", None),
     (&["see-through", "see through", "transparent", "transparence", "transparent window"], "See-through window (the one behind)", "seethrough", "eye-off", None),
     (&["notifications", "notification center", "notifs", "notifications centre"], "Notification center", "notifications", "bell", None),
     (&["playtest", "play test"], "Start or end a playtest", "playtest", "note", None),
@@ -1018,6 +1019,7 @@ impl Bar {
                 return;
             }
             SearchAction::Power("music") => crate::native_hub::open_music(&app),
+            SearchAction::Power("games") => crate::native_hub::open_games(&app),
             SearchAction::Power("clip") => crate::gamer::clip(),
             SearchAction::Power("playtest") => crate::devtools::playtest_toggle(),
             SearchAction::PlaytestNote(text) => crate::devtools::playtest_note(&text),
@@ -1036,6 +1038,10 @@ impl Bar {
                 });
             }
             SearchAction::Url(url) => {
+                if let Some(g) = crate::gamer::known(&url) {
+                    crate::gamer::launch(&app, &g);
+                    return;
+                }
                 let _ = app.opener().open_url(url, None::<&str>);
             }
             SearchAction::WindowsSearch(q) => {

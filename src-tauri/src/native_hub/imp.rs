@@ -50,7 +50,7 @@ thread_local! {
 
 pub fn wake() {
     post(WM_HUB_WAKE);
-    super::music_app::wake();
+    super::own_window::wake_all();
 }
 
 fn post(msg: u32) {
@@ -734,12 +734,12 @@ fn paint_shell(ui: &mut Ui, shell: &mut Shell, app: &AppHandle, hwnd: HWND, w: f
         let c = if on { th::TEXT } else { fade(th::SOFT, if hover { 1.1 } else { 1.0 }) };
         ui.icon(icon, r.left + 14.0, r.top + 8.0, 18.0, if on { th::ACCENT } else { c });
         ui.text(label, rect(r.left + 44.0, r.top, r.right - r.left - 50.0, row_h), 13.5, if on { 700 } else { 500 }, c);
-        if *p == Page::Music {
+        let own = p.window();
+        if own.is_some() {
             ui.icon("external", r.right - 26.0, r.top + 10.0, 14.0, fade(th::MUTED, if hover { 1.6 } else { 1.0 }));
         }
-        if clicked && *p == Page::Music {
-            // Music is a window of its own
-            super::music_app::open(app);
+        if let Some(own) = own.filter(|_| clicked) {
+            own.open(app);
         } else if clicked {
             *page = *p;
         }

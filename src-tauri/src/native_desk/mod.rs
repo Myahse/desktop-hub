@@ -281,7 +281,7 @@ mod imp {
     struct Desk {
         app: AppHandle,
         /// how much snow the app icons were last drawn with
-        snow_drawn: f32,
+        snow_drawn: u64,
         hwnd: HWND,
         gfx: Gfx,
         layer: Layer,
@@ -364,7 +364,7 @@ mod imp {
             let layout = load_layout(&app);
             let states = load_states(&app);
             let desk = Desk {
-                snow_drawn: 0.0,
+                snow_drawn: 0,
                 app: app.clone(),
                 hwnd,
                 gfx,
@@ -1143,8 +1143,9 @@ mod imp {
 
         fn paint_apps(&mut self, dc: &ID2D1DeviceContext, wall: Option<&ID2D1BitmapBrush1>) {
             let list = self.dapps.clone();
-            let snow = super::snow::lying();
-            self.snow_drawn = snow;
+            use super::snow::{self, On};
+            self.snow_drawn = snow::changed(On::Apps);
+            snow::only_apps(&list.iter().map(|a| a.id.as_str()).collect::<Vec<_>>());
             for a in &list {
                 let (mut cx, mut cy) = self.app_cell_pos(a.col, a.row);
                 if let Some((id, x, y, true)) = &self.app_drag {
@@ -1222,7 +1223,10 @@ mod imp {
                     }
                 }
                 // the snow lying on it
-                super::snow::draw_pile(&self.gfx, dc, tile.left + 1.0, tile.right - 1.0, snow, (a.col * 7 + a.row * 3) as f32, 2.0, &|x| {
+                let (s, mx, my) = (self.scale, self.mon.left as f32, self.mon.top as f32);
+                let ends = (tile.left + 1.0, tile.right - 1.0);
+                snow::lies_on(On::Apps, &a.id, mx + ends.0 * s, mx + ends.1 * s, my + tile.top * s, s);
+                snow::draw_on(&self.gfx, dc, On::Apps, &a.id, ends, (a.col * 7 + a.row * 3) as f32, 2.0, &|x| {
                     tile.top + super::snow::corner_drop(x, tile.left, tile.right, 16.0)
                 });
                 // the name, two lines at most, with a soft shadow
@@ -1769,11 +1773,10 @@ mod imp {
                 if wparam.0 == TIMER_Z {
                     place_low(hwnd);
                     with(|d| {
-                        let before = super::snow::lying();
                         super::snow::tick(&d.app, &d.gfx, hwnd, d.scale);
                         // the piles on the app icons grow a little at a time
-                        let now = super::snow::lying();
-                        if !d.dapps.is_empty() && (now != before || now != d.snow_drawn) {
+                        let now = super::snow::changed(super::snow::On::Apps);
+                        if !d.dapps.is_empty() && now != d.snow_drawn {
                             d.dirty = true;
                         }
                     });

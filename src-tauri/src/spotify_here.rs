@@ -49,13 +49,73 @@ pub fn play_here() {
     });
 }
 
+/// A song's name without its extras, to compare: "Demo (feat. X) - Live" is "demo".
+fn plain(title: &str) -> String {
+    let end = [" (", " [", " - "].iter().filter_map(|s| title.find(s)).filter(|&i| i > 0).min().unwrap_or(title.len());
+    title[..end].trim().to_lowercase()
+}
+
+/// "Play" in the languages Spotify comes in.
+const PLAY: [&str; 12] = ["play ", "lire ", "écouter ", "lecture ", "reproducir ", "reproduzir ", "tocar ", "riproduci ", " wiedergeben", " abspielen", "تشغيل ", " afspelen"];
+
+/// Among the links of a search (name, address): the song's, and its artist's right after it.
+fn pick(links: &[(String, String)], title: &str, artist: &str) -> Option<(usize, usize)> {
+    let songs = || links.iter().enumerate().filter(|(_, l)| l.1.contains("/track/"));
+    let by = |i: usize| (i + 1..links.len()).take_while(|&k| links[k].1.contains("/artist/")).find(|&k| links[k].0.to_lowercase().contains(artist));
+    songs().filter(|(_, l)| plain(&l.0) == title).chain(songs().filter(|(_, l)| l.0.to_lowercase().contains(title))).find_map(|(i, _)| by(i).map(|a| (i, a)))
+}
+
+/// Whether a button is an artist page's "Play `title` by `artist`".
+fn plays_by(button: &str, title: &str, artist: &str) -> bool {
+    let b = button.to_lowercase();
+    !title.is_empty() && b.rfind(artist).is_some_and(|at| at > b.find(title).unwrap_or(usize::MAX)) && PLAY.iter().any(|p| if p.starts_with(' ') { b.ends_with(p) } else { b.starts_with(p) })
+}
+
+/// Spotify is on this PC.
+#[cfg(windows)]
+pub fn installed() -> bool {
+    use windows::Win32::UI::Shell::{AssocQueryStringW, ASSOCF_NONE, ASSOCSTR_APPID, ASSOCSTR_COMMAND};
+    static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HAS.get_or_init(|| unsafe {
+        [ASSOCSTR_APPID, ASSOCSTR_COMMAND].into_iter().any(|what| {
+            let mut n = 0u32;
+            let _ = AssocQueryStringW(ASSOCF_NONE, what, windows::core::w!("spotify"), None, None, &mut n);
+            n > 1
+        })
+    })
+}
+
+/// Plays a whole song in the Spotify app without bringing it up: it looks for the song and
+/// presses its play button, behind the other windows. Call it off the UI thread.
+#[cfg(windows)]
+pub fn play_song(title: &str, artist: &str) -> Result<(), String> {
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return Err("Spotify is busy".into());
+    }
+    let (title, artist) = (title.to_string(), artist.to_string());
+    let done = std::thread::spawn(move || uia::play(&title, &artist)).join().unwrap_or_else(|_| Err("Spotify didn't answer".into()));
+    if done.is_ok() {
+        // what comes next comes in Spotify's order
+        let _ = crate::media_native::transport_for("spotify", "in order");
+    }
+    crate::native_bar::genie::LEAVE.store(0, Ordering::SeqCst);
+    BUSY.store(false, Ordering::SeqCst);
+    done
+}
+
 #[cfg(windows)]
 mod uia {
     use super::*;
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
     use windows::Win32::UI::Accessibility::{
-        CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, TreeScope_Children,
-        TreeScope_Descendants, UIA_InvokePatternId, UIA_LegacyIAccessiblePatternId,
+        CUIAutomation, IUIAutomation, IUIAutomationCondition, IUIAutomationElement, IUIAutomationValuePattern, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, TreeScope_Children,
+        TreeScope_Descendants, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_HyperlinkControlTypeId, UIA_ValuePatternId, UIA_InvokePatternId, UIA_LegacyIAccessiblePatternId,
+    };
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, IsIconic, IsWindowVisible, SetForegroundWindow, SetWindowPos, ShowWindowAsync, HWND_BOTTOM, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SW_MINIMIZE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE,
     };
 
     /// The device list's button, in the languages Spotify comes in.
@@ -93,6 +153,163 @@ mod uia {
                 }
             }
         }
+    }
+
+    /// Spotify's window, put out of the way while it works and back as it was afterwards.
+    struct Aside {
+        front: HWND,
+        win: Option<HWND>,
+        /// It could be seen before: it goes behind the window you use, not away.
+        was_open: bool,
+    }
+
+    impl Aside {
+        unsafe fn down(&mut self, h: HWND) {
+            use crate::native_bar::genie::LEAVE;
+            LEAVE.store(h.0 as isize, Ordering::SeqCst);
+            self.win = Some(h);
+            let _ = SetWindowPos(h, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            if GetForegroundWindow() == h && self.front != h {
+                let _ = SetForegroundWindow(self.front);
+            }
+        }
+
+        /// Spotify comes forward again by itself while it loads.
+        unsafe fn keep_back(&mut self, h: HWND) {
+            if GetForegroundWindow() == h && self.front != h {
+                self.down(h);
+            }
+        }
+    }
+
+    impl Drop for Aside {
+        fn drop(&mut self) {
+            let Some(h) = self.win else { return };
+            unsafe {
+                if !self.was_open {
+                    // (minimizing the window in use hands the keyboard to the next one)
+                    let _ = ShowWindowAsync(h, if GetForegroundWindow() == h { SW_MINIMIZE } else { SW_SHOWMINNOACTIVE });
+                } else if self.front != h {
+                    let _ = SetWindowPos(h, Some(self.front), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+                }
+                if GetForegroundWindow() == h && self.front != h {
+                    let _ = SetForegroundWindow(self.front);
+                }
+            }
+            // its last window messages pass before the taskbar's animation looks at it again
+            std::thread::sleep(Duration::from_millis(350));
+            unsafe {
+                if GetForegroundWindow() == h && self.front != h {
+                    let _ = SetForegroundWindow(self.front);
+                }
+            }
+        }
+    }
+
+    pub fn play(title: &str, artist: &str) -> Result<(), String> {
+        let want = plain(title);
+        let by = crate::song_search::first_artist(artist).to_lowercase();
+        // it's the one already there: just go on
+        if let Some(m) = crate::media_native::fetch_for("spotify") {
+            let same = plain(&m.title) == want && m.artist.as_deref().unwrap_or("").to_lowercase().contains(&by);
+            if same {
+                return if m.playing { Ok(()) } else { crate::media_native::transport_for("spotify", "play") };
+            }
+        }
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let ui = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string())?;
+            let handle = |w: &IUIAutomationElement| w.CurrentNativeWindowHandle().ok();
+            let before = spotify_window(&ui).as_ref().and_then(handle);
+            let mut aside = Aside { front: GetForegroundWindow(), win: None, was_open: before.is_some_and(|h| !IsIconic(h).as_bool() && IsWindowVisible(h).as_bool()) };
+            if let Some(h) = before {
+                crate::native_bar::genie::LEAVE.store(h.0 as isize, Ordering::SeqCst);
+            }
+            let words = format!("{} {}", want, by);
+            let address = windows::core::HSTRING::from(format!("spotify:search:{}", crate::song_search::enc(&words)));
+            let _ = ShellExecuteW(None, windows::core::w!("open"), &address, None, None, SW_SHOWNOACTIVATE);
+            let started = Instant::now();
+            let patience = Duration::from_secs(if before.is_some() { 9 } else { 25 });
+            // out of the way as soon as it shows
+            let h = loop {
+                if started.elapsed() > patience {
+                    return Err("Spotify didn't open".into());
+                }
+                let h = match before {
+                    Some(h) => Some(h),
+                    None => spotify_window(&ui).as_ref().and_then(handle),
+                };
+                match h {
+                    Some(h) if !IsIconic(h).as_bool() && IsWindowVisible(h).as_bool() && (!aside.was_open || GetForegroundWindow() == h || started.elapsed() > Duration::from_millis(700)) => break h,
+                    _ => std::thread::sleep(Duration::from_millis(8)),
+                }
+            };
+            aside.down(h);
+            let win = ui.ElementFromHandle(h).map_err(|e| e.to_string())?;
+            let kind = |id: i32| ui.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::Win32::System::Variant::VARIANT::from(id)).map_err(|e| e.to_string());
+            let (is_button, is_link) = (kind(UIA_ButtonControlTypeId.0)?, kind(UIA_HyperlinkControlTypeId.0)?);
+            let every = |c: &IUIAutomationCondition| -> Vec<IUIAutomationElement> {
+                let Ok(all) = win.FindAll(TreeScope_Descendants, c) else { return Vec::new() };
+                (0..all.Length().unwrap_or(0)).filter_map(|i| all.GetElement(i).ok()).collect()
+            };
+            // the song in the results: its page, and its artist's
+            let (track, by_link) = loop {
+                if started.elapsed() > patience {
+                    return Err("Spotify doesn't have it".into());
+                }
+                std::thread::sleep(Duration::from_millis(120));
+                aside.keep_back(h);
+                let links = every(&is_link);
+                let named: Vec<(String, String)> = links.iter().map(|l| (l.CurrentName().map(|n| n.to_string()).unwrap_or_default(), goes_to(l))).collect();
+                if let Some((track, artist)) = pick(&named, &want, &by) {
+                    break (named[track].1.clone(), links[artist].clone());
+                }
+            };
+            let id = |url: &str, what: &str| url.split_once(what).map(|(_, r)| r.chars().take_while(|c| c.is_ascii_alphanumeric()).collect::<String>()).unwrap_or_default();
+            // from the artist's page, so the artist's other songs come next
+            press(&by_link);
+            let asked = Instant::now();
+            let mut pressed: Option<Instant> = None;
+            while asked.elapsed() < Duration::from_millis(4500) {
+                std::thread::sleep(Duration::from_millis(150));
+                aside.keep_back(h);
+                if started_song(&want) {
+                    return Ok(());
+                }
+                // (a page still loading misses a press)
+                if pressed.is_none_or(|t| t.elapsed() > Duration::from_millis(1500)) {
+                    let row = every(&is_button).into_iter().find(|b| b.CurrentName().is_ok_and(|n| plays_by(&n.to_string(), &want, &by)));
+                    if let Some(b) = row {
+                        press(&b);
+                        pressed = Some(Instant::now());
+                    } else if pressed.is_none() && asked.elapsed() > Duration::from_millis(2600) {
+                        break;
+                    }
+                }
+            }
+            // not one of the best known: its own page plays it, and its album goes on
+            let track = windows::core::HSTRING::from(format!("spotify:track:{}", id(&track, "/track/")));
+            let _ = ShellExecuteW(None, windows::core::w!("open"), &track, None, None, SW_SHOWNOACTIVATE);
+            let asked = Instant::now();
+            while asked.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(100));
+                aside.keep_back(h);
+                if started_song(&want) {
+                    return Ok(());
+                }
+            }
+            Err("Spotify didn't start it".into())
+        }
+    }
+
+    /// Spotify plays that song now.
+    fn started_song(want: &str) -> bool {
+        crate::media_native::fetch_for("spotify").is_some_and(|m| m.playing && plain(&m.title) == want)
+    }
+
+    /// Where a link leads.
+    unsafe fn goes_to(el: &IUIAutomationElement) -> String {
+        el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).and_then(|p| p.CurrentValue()).map(|v| v.to_string()).unwrap_or_default()
     }
 
     unsafe fn spotify_window(ui: &IUIAutomation) -> Option<IUIAutomationElement> {
@@ -147,6 +364,55 @@ mod uia {
         }
         if let Ok(p) = el.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId) {
             let _ = p.DoDefaultAction();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_play_button() {
+        assert_eq!((plain("Demo (feat. X) - Live"), plain("(Intro)")), ("demo".into(), "(intro)".into()));
+        let is = |b: &str| plays_by(b, "baby demo", "the band");
+        assert!(is("Play Baby Demo by The Band") && is("Lire Baby Demo par The Band") && is("Baby Demo von The Band wiedergeben"));
+        assert!(!is("More options for Baby Demo by The Band") && !is("Play") && !is("Play Baby Demo") && !is("Play The Band Radio"));
+    }
+
+    #[test]
+    fn finds_the_song_and_its_artist() {
+        let l = |n: &str, u: &str| (n.to_string(), format!("https://x/{u}"));
+        let links = [l("Baby Demo", "album/0"), l("Other", "artist/0"), l("Baby Demo 2", "track/1"), l("The Band", "artist/1"), l("Baby Demo", "track/2"), l("Someone", "artist/2"), l("Baby Demo (Live)", "track/3"), l("Guest", "artist/3"), l("The Band", "artist/1")];
+        assert_eq!(pick(&links, "baby demo", "the band"), Some((6, 8)));
+        assert_eq!(pick(&links, "baby demo 2", "the band"), Some((2, 3)));
+        assert_eq!(pick(&links, "baby demo", "nobody"), None);
+    }
+
+    /// Plays a real song in Spotify, then stops it: `SONG="title|artist" cargo test plays_whole -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn plays_whole_songs() {
+        let song = std::env::var("SONG").expect("SONG");
+        let (t, a) = song.split_once('|').expect("title|artist");
+        let at = Instant::now();
+        let r = play_song(t, a);
+        println!("{r:?} after {} ms", at.elapsed().as_millis());
+        std::thread::sleep(Duration::from_millis(1500));
+        let m = crate::media_native::fetch_for("spotify");
+        println!("now: {:?}", m.map(|m| (m.title, m.artist, m.playing, m.duration_ms)));
+        let _ = crate::media_native::transport_for("spotify", "pause");
+        r.unwrap();
+    }
+
+    /// Skips to what Spotify plays next, twice, and says what came: run by hand.
+    #[test]
+    #[ignore]
+    fn says_what_comes_next() {
+        for _ in 0..2 {
+            let _ = crate::media_native::transport_for("spotify", "next");
+            std::thread::sleep(Duration::from_millis(1800));
+            println!("next: {:?}", crate::media_native::fetch_for("spotify").map(|m| (m.title, m.artist, m.playing)));
         }
     }
 }

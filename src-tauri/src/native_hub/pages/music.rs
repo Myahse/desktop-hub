@@ -17,7 +17,7 @@ use crate::system_control::MediaSessionInfo;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
-use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows_numerics::{Matrix3x2, Matrix4x4};
 
@@ -106,6 +106,36 @@ struct List {
     folder: String,
 }
 
+/// A source and the address that shows the song there.
+type Offer = (usize, String);
+
+/// How the page is laid out: it follows the window's size.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Shape {
+    /// One line: cover, song, buttons.
+    Strip,
+    /// A small card: a big cover over the song and its buttons.
+    Card,
+    /// The words or the covers, and the player.
+    Page,
+    /// The same with the songs at the left.
+    Wide,
+}
+
+pub fn shape(w: f32, h: f32) -> Shape {
+    match (w, h) {
+        (_, h) if h < 190.0 => Shape::Strip,
+        (w, h) if w < 460.0 || h < 330.0 => Shape::Card,
+        (w, h) if w < 780.0 || h < 420.0 => Shape::Page,
+        _ => Shape::Wide,
+    }
+}
+
+/// What fits on the player `w` wide: (the volume's slider, the moon and the sound button).
+fn fits(w: f32) -> (bool, bool) {
+    (w >= 620.0, w >= 470.0)
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum View {
     Words,
@@ -158,8 +188,10 @@ pub struct Music {
     cards: HashMap<String, ID2D1Bitmap1>,
     back: Option<(String, ID2D1Bitmap1)>,
     note: Option<(String, Instant)>,
-    note_slot: Slot<String>,
-    level: f32,
+    note_slot: Slot<(String, Option<Offer>)>,
+    /// Where the last song can be opened, only if its button is clicked.
+    offer: Option<(Offer, Instant)>,
+    pulse: Pulse,
     born: Instant,
     /// LUCENT_PROBE_MUSIC (testing): what to open with: covers, sources, sound, full, demo.
     probe: String,
@@ -207,7 +239,7 @@ fn glass(ui: &mut Ui, r: D2D_RECT_F, radius: f32) {
 }
 
 /// Where a card `w`×`h` turned by `angle` stands: `cx, cy` its middle, `far` the eye's distance.
-fn turned(cx: f32, cy: f32, angle: f32, far: f32) -> Matrix4x4 {
+pub fn turned(cx: f32, cy: f32, angle: f32, far: f32) -> Matrix4x4 {
     let (s, c) = (angle.sin() / far, angle.cos());
     Matrix4x4 {
         M11: c + cx * s, M12: cy * s, M13: 0.0, M14: s,
@@ -218,7 +250,7 @@ fn turned(cx: f32, cy: f32, angle: f32, far: f32) -> Matrix4x4 {
 }
 
 /// How far card `i` of `n` stands from the front when the row is at `at` (to the left: less than 0).
-fn ring_place(i: usize, at: f32, n: usize, ring: bool) -> f32 {
+pub fn ring_place(i: usize, at: f32, n: usize, ring: bool) -> f32 {
     let d = i as f32 - at;
     if ring { (d + n as f32 / 2.0).rem_euclid(n as f32) - n as f32 / 2.0 } else { d }
 }
@@ -227,6 +259,85 @@ fn ring_place(i: usize, at: f32, n: usize, ring: bool) -> f32 {
 /// whole until `soft` before the end, gone at the end.
 fn edge_light(out: f32, half: f32, soft: f32) -> f32 {
     ((half - out) / soft.max(1.0)).clamp(0.0, 1.0)
+}
+
+/// The time between two pictures: the window you use moves smoothly, others cost less.
+fn smooth() -> u32 {
+    if crate::native_hub::own_window::MUSIC.in_front() { 16 } else { 33 }
+}
+
+/// The music as a movement: it rises fast, falls softly, and remembers the last beats.
+struct Pulse {
+    at: Instant,
+    /// Its own time: it flows faster when the music is loud.
+    t: f32,
+    /// Seconds, for the beats.
+    now: f32,
+    level: f32,
+    avg: f32,
+    /// How high the liquid stands (0..1).
+    a: f32,
+    flash: f32,
+    /// (when, how strong)
+    beats: Vec<(f32, f32)>,
+}
+
+impl Default for Pulse {
+    fn default() -> Self {
+        Self { at: Instant::now(), t: 0.0, now: 0.0, level: 0.0, avg: 0.0, a: 0.0, flash: 0.0, beats: Vec::new() }
+    }
+}
+
+impl Pulse {
+    fn hear(&mut self, bands: Option<[f32; 5]>, playing: bool) {
+        let dt = self.at.elapsed().as_secs_f32().min(0.1);
+        self.at = Instant::now();
+        // drums and bass carry it; a calm swell when the sound can't be heard
+        let raw = match bands {
+            Some(b) => (0.34 * b[0] + 0.24 * b[1] + 0.2 * b[2] + 0.13 * b[3] + 0.09 * b[4]).min(1.0),
+            None if playing => 0.3,
+            None => 0.0,
+        };
+        self.step(raw, dt);
+    }
+
+    fn step(&mut self, raw: f32, dt: f32) {
+        let near = |now: f32, to: f32, rate: f32| now + (to - now) * (1.0 - (-dt * rate).exp());
+        self.level = near(self.level, raw, if raw > self.level { 32.0 } else { 9.0 });
+        // it never lies flat while a song plays, and stands tall on the hits
+        let to = if raw > 0.0 { 0.24 + 0.86 * self.level } else { 0.0 };
+        self.a = near(self.a, to, if to > self.a { 18.0 } else { 3.2 });
+        self.avg = near(self.avg, self.level, 3.0);
+        self.now += dt;
+        self.t += dt * (0.4 + 1.1 * self.level);
+        self.flash *= (-dt * 5.0).exp();
+        let since = self.beats.last().map_or(9.0, |b| self.now - b.0);
+        if self.level > self.avg * 1.15 + 0.05 && since > 0.16 {
+            let k = ((self.level - self.avg) * 2.6).clamp(0.25, 1.0);
+            self.beats.push((self.now, k));
+            self.flash = self.flash.max(k);
+        }
+        let now = self.now;
+        self.beats.retain(|b| now - b.0 < 1.8);
+    }
+
+    /// The height (0..1) at `x` from the middle of an edge `half` long each way, `ago` seconds ago.
+    fn lift(&self, x: f32, half: f32, ago: f32) -> f32 {
+        let t = self.t - ago;
+        // from the middle outward, round at the middle itself
+        let d = (x * x + 3600.0).sqrt() - 60.0;
+        let swell = 0.5 + 0.24 * (t * 5.0 - d / 46.0).sin() + 0.15 * (t * 2.9 + x / 83.0 + 1.3).sin() + 0.11 * (t * 1.6 - x / 131.0).sin();
+        let mut y = 0.95 * self.a * swell.max(0.05);
+        for (at, k) in &self.beats {
+            let age = self.now - ago - at;
+            if age > 0.0 {
+                let u = (d - age * half * 0.95) / (28.0 + half * 0.09 + age * 40.0);
+                y += k * 0.75 * (-age * 2.0).exp() * (-u * u).exp();
+            }
+        }
+        // softly full: never cut flat at the top
+        1.0 - (-1.35 * y).exp()
+    }
 }
 
 impl Music {
@@ -271,7 +382,8 @@ impl Music {
             back: None,
             note: None,
             note_slot: Slot::new(),
-            level: 0.0,
+            offer: None,
+            pulse: Pulse::default(),
             born: Instant::now(),
             probe,
         }
@@ -312,7 +424,11 @@ impl Music {
                 self.art = a;
             }
         }
-        if let Some(l) = self.list_slot.take() {
+        if let Some(mut l) = self.list_slot.take() {
+            // covers already found stay while they are looked for again
+            for i in l.items.iter_mut().filter(|i| i.art.is_none()) {
+                i.art = self.list.items.iter().find(|o| o.title == i.title && o.artist == i.artist).and_then(|o| o.art.clone());
+            }
             self.list = l;
         }
         if let Some((key, c)) = self.covers_slot.take() {
@@ -324,8 +440,10 @@ impl Music {
                 self.cards.clear();
             }
         }
-        if let Some(n) = self.note_slot.take() {
+        if let Some((n, offer)) = self.note_slot.take() {
             self.note = Some((n, Instant::now()));
+            self.offer = offer.map(|o| (o, Instant::now()));
+            self.now_asked = None;
         }
         if self.now_asked.is_none_or(|t| t.elapsed() > Duration::from_millis(1000)) {
             self.now_asked = Some(Instant::now());
@@ -372,7 +490,7 @@ impl Music {
         self.now_slot.load(move || {
             if remote {
                 let _ = crate::connections::spotify_playback_control(app.state(), action.into());
-            } else if SOURCES[source].app.is_empty() {
+            } else if SOURCES[source].app.is_empty() || crate::local_music::sampling() {
                 let _ = crate::media_native::transport(action);
             } else {
                 let _ = crate::media_native::transport_for(SOURCES[source].app, action);
@@ -393,33 +511,74 @@ impl Music {
         self.now_asked = Some(Instant::now());
     }
 
-    /// Plays a song or an album: a file here, else in the chosen source.
+    /// Plays a song or an album without leaving this window: a file here, Spotify in the
+    /// background when it is connected, else a short sample. Other apps open only by the
+    /// button this offers.
     fn start(&mut self, app: &AppHandle, title: &str, artist: &str, album: bool, path: Option<String>, heard_in: &str) {
         if let Some(p) = path {
             let app = app.clone();
             self.note_slot.load(move || match crate::local_music::play(&p) {
                 Ok(()) => {
                     let _ = crate::commands::set_last_music_track(app.state(), p);
-                    String::new()
+                    (String::new(), None)
                 }
-                Err(_) => "Windows can't play this file".into(),
+                Err(_) => ("Windows can't play this file".into(), None),
             });
             self.now_asked = None;
             return;
         }
         let playing = self.now.media.as_ref().and_then(|m| m.app.as_deref()).and_then(source_of);
         let to = match self.source.unwrap_or(AUTO) {
+            // whole songs, without an account to link
+            AUTO | FILES if crate::spotify_here::installed() => SPOTIFY,
             AUTO | FILES => source_of(heard_in).or(playing).unwrap_or(2),
             s => s,
         };
         let words = format!("{title} {artist}");
+        let (title, artist) = (title.to_string(), artist.to_string());
+        let other = self.now.media.as_ref().filter(|m| m.playing && !self.now.remote && !crate::local_music::sampling()).and_then(|m| m.app.clone());
+        self.note = Some(("Starting…".into(), Instant::now()));
+        self.offer = None;
         let app = app.clone();
         self.note_slot.load(move || {
             if to == SPOTIFY && crate::connections::spotify_play(&app.state::<DbState>(), &words, album).is_ok() {
-                return String::new();
+                std::thread::sleep(Duration::from_millis(400));
+                crate::system_control::media_forget();
+                return (String::new(), None);
             }
-            open_url(&app, &format!("{}{}", SOURCES[to].find, enc(&words)));
-            format!("Opening it in {}", SOURCES[to].name)
+            let offer = Some((to, format!("{}{}", SOURCES[to].find, enc(&words))));
+            if to == SPOTIFY && crate::spotify_here::installed() {
+                // the whole song, in the Spotify app, which stays out of sight
+                return match crate::spotify_here::play_song(&title, &artist) {
+                    Ok(()) => {
+                        // one at a time
+                        if let Some(o) = other.filter(|o| source_of(o) != Some(SPOTIFY)) {
+                            let _ = crate::media_native::transport_for(&o, "pause");
+                        }
+                        crate::system_control::media_forget();
+                        (String::new(), None)
+                    }
+                    Err(e) => (e, offer),
+                };
+            }
+            let Some((url, title, artist)) = crate::song_search::sample(&title, &artist) else {
+                return ("No sample of this one".into(), offer);
+            };
+            // one at a time: what plays now waits, and goes on afterwards
+            if let Some(o) = &other {
+                let _ = crate::media_native::transport_for(o, "pause");
+            }
+            let ok = crate::local_music::play_sample(&url, &title, &artist, other.clone());
+            crate::system_control::media_forget();
+            match ok {
+                Ok(()) => ("30-second sample".into(), offer),
+                Err(_) => {
+                    if let Some(o) = &other {
+                        let _ = crate::media_native::transport_for(o, "play");
+                    }
+                    ("The sample didn't start".into(), offer)
+                }
+            }
         });
     }
 
@@ -455,15 +614,34 @@ impl Music {
         self.read(ctx.app);
         let a = ctx.area;
         let (w, h) = (a.right - a.left, a.bottom - a.top);
-        let full = crate::native_hub::music_app::is_full();
+        let full = crate::native_hub::own_window::MUSIC.is_full();
         let media = self.now.media.clone();
         let demo = self.probe.contains("demo");
         let playing = demo || media.as_ref().is_some_and(|m| m.playing);
+        // LUCENT_PROBE_MUSIC=play:title|artist (testing): as if that song was clicked
+        if self.now_known && self.probe.contains("play:") {
+            let what = self.probe.split("play:").nth(1).and_then(|p| p.split(',').next()).unwrap_or("").to_string();
+            self.probe = String::new();
+            if let Some((t, by)) = what.split_once('|') {
+                self.start(ctx.app, t, by, false, None, "");
+            }
+        }
         if self.probe.contains("full") {
             self.probe = self.probe.replace("full", "");
-            crate::native_hub::music_app::set_full(true);
+            crate::native_hub::own_window::MUSIC.set_full(true);
         }
         let art = media.as_ref().and_then(|m| m.artwork.clone()).filter(|s| !s.is_empty()).or_else(|| self.art.clone());
+
+        let shape = shape(w, h);
+        if matches!(shape, Shape::Strip | Shape::Card) {
+            (self.panel, ui.cover) = (Panel::None, None);
+            ui.st.focus = None;
+            self.backdrop(ui, a, art.as_deref());
+            self.waves(ui, a, playing, if shape == Shape::Strip { 14.0 } else { 26.0 }, false);
+            self.small(ui, ctx.app, a, shape, media.as_ref(), art.as_deref());
+            ui.wake_in(if playing { smooth() } else { 500 });
+            return;
+        }
 
         // the open panel's place, so what is under it doesn't take its clicks
         let pw = (w - 48.0).min(820.0);
@@ -471,22 +649,23 @@ impl Music {
         let panel = match self.panel {
             Panel::None => None,
             Panel::Sources => {
-                let ph = SOURCES.len() as f32 * 38.0 + 25.0;
+                let ph = (SOURCES.len() as f32 * 38.0 + 25.0).min(pill.top - a.top - 20.0);
                 Some(rect(pill.left, pill.top - ph - 10.0, 230.0, ph))
             }
             Panel::Sound => {
                 let ph = (pill.top - a.top - 24.0).min(440.0);
-                Some(rect(pill.right - 380.0, pill.top - ph - 10.0, 380.0, ph))
+                let pw = (pill.right - pill.left).min(380.0);
+                Some(rect(pill.right - pw, pill.top - ph - 10.0, pw, ph))
             }
         };
         ui.cover = panel;
 
         self.backdrop(ui, a, art.as_deref());
-        self.waves(ui, a, playing, full);
+        self.waves(ui, a, playing, if full { 74.0 } else { (h * 0.09).clamp(30.0, 54.0) }, full);
 
         // the list at the left; the rest keeps to the middle of the screen when there is room
         let list_w = 236.0;
-        let shown = self.show_list && !self.list.items.is_empty();
+        let shown = shape == Shape::Wide && self.show_list && !self.list.items.is_empty();
         let left = if shown { a.left + 28.0 + list_w } else { a.left };
         let stage = if w > 1300.0 { rect(a.left + 28.0 + list_w, a.top, w - 2.0 * (28.0 + list_w), h) } else { rect(left, a.top, a.right - left, h) };
         let top = a.top + if full { h * 0.05 } else { 14.0 };
@@ -504,7 +683,12 @@ impl Music {
                         crate::lyric_screen::moment(&m.title, m.artist.as_deref().unwrap_or(""), lyrics, self.position(m))
                     };
                     ui.busy |= show.busy;
-                    crate::lyric_screen::draw(ui.gfx, ui.dc, stage, &show, 1.0);
+                    // a low window keeps its room for the words
+                    if h < 420.0 {
+                        crate::lyric_screen::draw_words(ui.gfx, ui.dc, stage, &show, 1.0);
+                    } else {
+                        crate::lyric_screen::draw(ui.gfx, ui.dc, stage, &show, 1.0);
+                    }
                 }
                 None => {
                     let y = crate::lyric_screen::draw_clock(ui.gfx, ui.dc, stage, 1.0);
@@ -523,12 +707,12 @@ impl Music {
                 }
             },
             View::Covers => {
-                let y = crate::lyric_screen::draw_clock(ui.gfx, ui.dc, stage, 0.9);
+                let y = if h < 480.0 { stage.top } else { crate::lyric_screen::draw_clock(ui.gfx, ui.dc, stage, 0.9) };
                 self.carousel(ui, ctx.app, rect(stage.left, y, stage.right - stage.left, stage.bottom - y), media.as_ref());
             }
         }
 
-        self.tools(ui, pill, full);
+        self.tools(ui, ctx.app, pill, full, shape);
         self.player(ui, ctx.app, pill, media.as_ref(), art.as_deref());
 
         // the panel, over everything
@@ -536,7 +720,11 @@ impl Music {
         if let Some(r) = panel {
             glass(ui, r, 18.0);
             match self.panel {
-                Panel::Sources => self.sources(ui, ctx.app, r),
+                Panel::Sources => {
+                    ui.begin_scroll("music-sources", rect(r.left, r.top + 4.0, r.right - r.left, r.bottom - r.top - 8.0));
+                    self.sources(ui, ctx.app, r);
+                    ui.end_scroll("music-sources", SOURCES.len() as f32 * 38.0 + 17.0);
+                }
                 _ => {
                     ui.begin_scroll("music-sound", rect(r.left + 14.0, r.top + 12.0, r.right - r.left - 20.0, r.bottom - r.top - 24.0));
                     let end = self.sound_column(ui, r.left + 16.0, r.top + 14.0, r.right - r.left - 36.0);
@@ -548,10 +736,10 @@ impl Music {
                 self.panel = Panel::None;
             }
         } else if full && ui.input.keys.contains(&0x1B) && ui.st.focus.is_none() {
-            crate::native_hub::music_app::set_full(false);
+            crate::native_hub::own_window::MUSIC.set_full(false);
         }
         // smooth while it plays, idle otherwise
-        ui.wake_in(if playing { 40 } else { 500 });
+        ui.wake_in(if playing { smooth() } else { 500 });
     }
 
     /// The cover, blurred and dark, behind everything.
@@ -580,32 +768,52 @@ impl Music {
         }
     }
 
-    /// Light along the edges, moving with what is heard.
-    fn waves(&mut self, ui: &mut Ui, a: D2D_RECT_F, playing: bool, full: bool) {
-        self.level += (if playing { 1.0 } else { 0.0 } - self.level) * 0.12;
-        if self.level < 0.02 {
+    /// Light along the edges: a liquid that swells with the music, and a ripple running out
+    /// from the middle on every beat.
+    fn waves(&mut self, ui: &mut Ui, a: D2D_RECT_F, playing: bool, tall: f32, both: bool) {
+        let mut heard = if playing { crate::spectrum::now() } else { None };
+        if heard.is_none() && self.probe.contains("demo") {
+            // a made-up drum, twice a second
+            let k = (-(self.born.elapsed().as_secs_f32() * 2.0).fract() * 4.0).exp();
+            heard = Some([0.25 + 0.7 * k, 0.3 + 0.4 * k, 0.4, 0.35, 0.3]);
+        }
+        self.pulse.hear(heard, playing);
+        let p = &self.pulse;
+        if p.a < 0.01 && p.beats.is_empty() {
             return;
         }
         ui.busy |= !playing;
-        const N: usize = 48;
-        let t = self.born.elapsed().as_secs_f32();
-        let heard = crate::spectrum::spread(N / 2 + 1);
-        let (w, tall) = (a.right - a.left, if full { 64.0 } else { 44.0 });
-        for (edge, dir) in [(a.bottom, -1.0f32), (a.top, 1.0)].into_iter().take(if full { 2 } else { 1 }) {
-            let mut line = vec![(a.left, edge)];
-            for i in 0..=N {
-                let x = i as f32 / N as f32;
-                // bass in the corners, so the middle stays calm
-                let from_side = (x.min(1.0 - x) * N as f32) as usize;
-                let loud = heard.as_ref().map_or(0.25, |b| b[from_side.min(N / 2)]);
-                let calm = 0.35 + 0.65 * (2.0 * x - 1.0).abs();
-                let wave = 0.5 + 0.28 * (x * 11.0 + t * 1.3).sin() + 0.22 * (x * 19.0 - t * 0.9).sin();
-                line.push((a.left + x * w, edge + dir * self.level * tall * calm * (0.18 * wave + loud * (0.45 + 0.55 * wave))));
+        let (w, cx) = (a.right - a.left, (a.left + a.right) / 2.0);
+        let n = (w / 5.0).ceil().max(8.0) as usize;
+        let blue = |k: f32| rgba(30, 120, 255, k.min(1.0));
+        let teal = |k: f32| rgba(60, 235, 220, k.min(1.0));
+        for (edge, dir) in [(a.bottom, -1.0f32), (a.top, 1.0)].into_iter().take(if both { 2 } else { 1 }) {
+            let crest = |ago: f32, k: f32| -> Vec<(f32, f32)> {
+                (0..=n)
+                    .map(|i| {
+                        let x = a.left + w * i as f32 / n as f32;
+                        (x, edge + dir * tall * k * p.lift(x - cx, w / 2.0, ago))
+                    })
+                    .collect()
+            };
+            let filled = |line: &[(f32, f32)]| {
+                let mut f = line.to_vec();
+                f.extend([(a.right, edge - dir * 2.0), (a.left, edge - dir * 2.0)]);
+                f
+            };
+            // behind: slower and higher, just a mist
+            let far = crest(0.35, 1.3);
+            if let Some(b) = ui.gfx.gradient((0.0, edge), (0.0, edge + dir * tall * 1.3), &[(0.0, blue(0.42)), (1.0, blue(0.03))]) {
+                ui.gfx.fill_polygon(ui.dc, &filled(&far), &b.into());
             }
-            line.push((a.right, edge));
-            let to = edge + dir * tall;
-            if let Some(b) = ui.gfx.gradient((0.0, edge), (0.0, to), &[(0.0, rgba(40, 235, 215, 0.95)), (0.3, rgba(20, 130, 255, 0.85)), (1.0, rgba(40, 60, 255, 0.35))]) {
-                ui.gfx.fill_polygon(ui.dc, &line, &b.into());
+            let line = crest(0.0, 1.0);
+            if let Some(b) = ui.gfx.gradient((0.0, edge), (0.0, edge + dir * tall), &[(0.0, teal(0.8)), (0.35, blue(0.6)), (1.0, blue(0.16))]) {
+                ui.gfx.fill_polygon(ui.dc, &filled(&line), &b.into());
+            }
+            // a halo that opens on the beat, then the bright edge
+            let k = p.a.max(0.4 * p.flash).sqrt();
+            for (color, width) in [(blue((0.12 + 0.2 * p.flash) * k), 12.0 + 8.0 * p.flash), (teal((0.2 + 0.25 * p.flash) * k), 5.0 + 3.0 * p.flash), (rgba(200, 255, 250, (0.75 + 0.25 * p.flash) * k), 1.5)] {
+                ui.gfx.stroke_path(ui.dc, &line, color, width, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN);
             }
         }
     }
@@ -712,7 +920,8 @@ impl Music {
         if n == 0 {
             let t = match (self.searching, words.is_empty()) {
                 (true, _) => "Looking…",
-                (_, true) => "Look for a song below",
+                (_, true) if self.covers_for.is_empty() => "Look for a song below",
+                (_, true) => "No albums found. Look for a song below",
                 _ => "Nothing found",
             };
             ui.text_center(t, rect(r.left, mid - 14.0, r.right - r.left, 28.0), 16.0, 600, th::SOFT);
@@ -743,7 +952,7 @@ impl Music {
             ui.busy = true;
         }
 
-        let ch = (r.bottom - r.top - 58.0).clamp(120.0, 440.0);
+        let ch = (r.bottom - r.top - 58.0).clamp(70.0, 440.0);
         let cw = ch * 0.8;
         // the furthest first, the middle one last
         let mut order: Vec<usize> = (0..n).filter(|i| from(*i, self.at).abs() < 3.6).collect();
@@ -838,20 +1047,103 @@ impl Music {
     }
 
     /// Above the player: the list's switch, the search field, covers and full screen.
-    fn tools(&mut self, ui: &mut Ui, pill: D2D_RECT_F, full: bool) {
+    /// The song and its buttons, when the window is small.
+    fn small(&mut self, ui: &mut Ui, app: &AppHandle, a: D2D_RECT_F, shape: Shape, media: Option<&MediaSessionInfo>, art: Option<&str>) {
+        let (w, h) = (a.right - a.left, a.bottom - a.top);
+        let (title, by) = media.map_or(("Not playing".to_string(), String::new()), |m| (m.title.clone(), m.artist.clone().unwrap_or_default()));
+        let by = match self.note.as_ref().filter(|(n, at)| !n.is_empty() && at.elapsed() < Duration::from_secs(4)) {
+            Some((n, _)) => n.clone(),
+            None => match media.and_then(|m| m.duration_ms.filter(|d| *d > 0).map(|d| format!("{} / {}", clock(self.position(m)), clock(d)))) {
+                Some(t) if by.is_empty() => t,
+                Some(t) => format!("{t}  ·  {by}"),
+                None => by,
+            },
+        };
+        let playing = media.is_some_and(|m| m.playing);
+        let k = media.and_then(|m| m.duration_ms.filter(|d| *d > 0).map(|d| (self.position(m) as f32 / d as f32).clamp(0.0, 1.0)));
+        let picture = |ui: &mut Ui, r: D2D_RECT_F, radius: f32| match art {
+            Some(u) => drop(ui.image(u, r, radius)),
+            None => {
+                let s = (r.bottom - r.top) * 0.4;
+                ui.fill(r, radius, (255, 255, 255, 0.08));
+                ui.icon("music", (r.left + r.right - s) / 2.0, (r.top + r.bottom - s) / 2.0, s, th::MUTED);
+            }
+        };
+        let (bar, buttons) = if shape == Shape::Strip {
+            let s = (h - 24.0).min(w * 0.3);
+            picture(ui, rect(a.left + 12.0, a.top + (h - s) / 2.0, s, s), 10.0);
+            // the window's own buttons stand at the right end
+            let (x, end) = (a.left + 24.0 + s, a.right - 72.0);
+            let cy = a.top + h / 2.0 - 4.0;
+            let tw = (end - 118.0 - x).max(30.0);
+            ui.text(&title, rect(x, cy - 20.0, tw, 20.0), 13.5, 700, th::TEXT);
+            ui.text(&by, rect(x, cy, tw, 17.0), 11.5, 500, th::SOFT);
+            (rect(x, a.bottom - 16.0, end - x, 3.0), (end - 54.0, cy, 38.0))
+        } else {
+            let s = (w - 48.0).min(h - 132.0).max(60.0);
+            picture(ui, rect(a.left + (w - s) / 2.0, a.top + 20.0, s, s), 14.0);
+            let y = a.top + 20.0 + s + (h - 132.0 - s).max(0.0) / 2.0;
+            ui.text_center(&title, rect(a.left + 18.0, y + 8.0, w - 36.0, 22.0), 15.0, 750, th::TEXT);
+            ui.text_center(&by, rect(a.left + 18.0, y + 30.0, w - 36.0, 18.0), 12.0, 500, th::SOFT);
+            let bw = (w - 48.0).min(360.0);
+            (rect(a.left + (w - bw) / 2.0, y + 58.0, bw, 3.0), (a.left + w / 2.0, y + 84.0, 52.0))
+        };
+        if let Some(k) = k {
+            ui.fill(bar, 1.5, (255, 255, 255, 0.18));
+            ui.fill(rect(bar.left, bar.top, (bar.right - bar.left) * k, 3.0), 1.5, (255, 255, 255, 0.92));
+        }
+        let (cx, cy, gap) = buttons;
+        if glyph(ui, cx - gap, cy, Glyph::Prev) {
+            self.act(app, "previous");
+        }
+        if glyph(ui, cx, cy, if playing { Glyph::Pause } else { Glyph::Play }) {
+            self.act(app, if playing { "pause" } else { "play" });
+        }
+        if glyph(ui, cx + gap, cy, Glyph::Next) {
+            self.act(app, "next");
+        }
+    }
+
+    fn tools(&mut self, ui: &mut Ui, app: &AppHandle, pill: D2D_RECT_F, full: bool, shape: Shape) {
         let y = pill.top - 42.0;
-        if ui.icon_button(rect(pill.left + 6.0, y, 32.0, 32.0), if self.show_list { "eye-off" } else { "sidebar" }, th::SOFT) {
+        if shape == Shape::Wide && ui.icon_button(rect(pill.left + 6.0, y, 32.0, 32.0), if self.show_list { "eye-off" } else { "sidebar" }, th::SOFT) {
             self.show_list = !self.show_list;
         }
-        if let Some((n, _)) = self.note.as_ref().filter(|(n, at)| !n.is_empty() && at.elapsed() < Duration::from_secs(4)) {
-            ui.text(n, rect(pill.left + 48.0, y, 220.0, 32.0), 12.0, 600, th::SOFT);
+        let covers = self.view == View::Covers;
+        let field_w = if covers { (pill.right - pill.left - 196.0).clamp(120.0, 260.0) } else { 0.0 };
+        // what just happened, and where the whole song is
+        let mut nx = pill.left + if shape == Shape::Wide { 48.0 } else { 10.0 };
+        let ny = if covers && pill.right - 158.0 - field_w - nx < 250.0 { y - 26.0 } else { y };
+        let offer = self.offer.clone().filter(|(_, at)| at.elapsed() < Duration::from_secs(32));
+        let last = Duration::from_secs(if offer.is_some() { 32 } else { 4 });
+        if let Some((n, _)) = self.note.clone().filter(|(n, at)| !n.is_empty() && at.elapsed() < last) {
+            let nw = ui.width(&n, 12.0, 600) + 4.0;
+            ui.text(&n, rect(nx, ny, nw, 32.0), 12.0, 600, th::SOFT);
+            nx += nw + 8.0;
+        }
+        if let Some(((to, url), _)) = offer {
+            let label = format!("Open in {}", SOURCES[to].name);
+            let r = rect(nx, ny, ui.width(&label, 12.0, 700) + 6.0, 32.0);
+            let (hover, _, clicked) = ui.hit(r);
+            ui.text(&label, r, 12.0, 700, if hover { th::TEXT } else { th::ACCENT });
+            if clicked {
+                open_url(app, &url);
+                (self.offer, self.note) = (None, None);
+            }
         }
         let mut x = pill.right - 38.0;
         if ui.icon_button(rect(x, y, 32.0, 32.0), if full { "restore" } else { "max" }, th::TEXT) {
-            crate::native_hub::music_app::set_full(!full);
+            crate::native_hub::own_window::MUSIC.set_full(!full);
         }
         x -= 36.0;
-        let covers = self.view == View::Covers;
+        if ui.icon_button(rect(x, y, 32.0, 32.0), "detach", th::TEXT) {
+            crate::native_hub::own_window::MUSIC.toggle_small();
+        }
+        x -= 36.0;
+        if ui.icon_button(rect(x, y, 32.0, 32.0), "pin", if crate::native_hub::own_window::MUSIC.is_pinned() { th::ACCENT } else { th::TEXT }) {
+            crate::native_hub::own_window::MUSIC.toggle_pin();
+        }
+        x -= 36.0;
         if ui.icon_button(rect(x, y, 32.0, 32.0), if covers { "note" } else { "search" }, th::TEXT) {
             self.view = if covers { View::Words } else { View::Covers };
             ui.st.focus = (!covers).then(|| crate::native_hub::ui::id("music-search"));
@@ -860,7 +1152,7 @@ impl Music {
             }
         }
         if covers {
-            let r = rect(x - 268.0, y, 260.0, 32.0);
+            let r = rect(x - field_w - 8.0, y, field_w, 32.0);
             let (changed, enter) = ui.field("music-search", r, &mut self.query, "Songs, artists…");
             if changed {
                 self.typed = Some(Instant::now());
@@ -897,22 +1189,23 @@ impl Music {
         }
 
         // from the right: volume, sound, sleep screen
-        let vol = rect(r.right - 112.0, cy - 12.0, 90.0, 24.0);
-        if let Some(v) = slider(ui, vol, if self.now.muted { 0.0 } else { self.now.volume }, true).filter(|v| (v - self.now.volume).abs() > 0.004) {
+        let (has_slider, has_tools) = fits(r.right - r.left);
+        let vol = rect(r.right - if has_slider { 112.0 } else { 6.0 }, cy - 12.0, 90.0, 24.0);
+        if let Some(v) = if has_slider { slider(ui, vol, if self.now.muted { 0.0 } else { self.now.volume }, true) } else { None }.filter(|v| (v - self.now.volume).abs() > 0.004) {
             self.now.volume = v;
             self.touched = Some(Instant::now());
             std::thread::spawn(move || crate::system_control::set_master_volume(v));
         }
-        if ui.icon_button(rect(vol.left - 44.0, cy - 16.0, 32.0, 32.0), if self.now.muted { "mute" } else { "volume" }, if self.panel == Panel::Sound { th::ACCENT } else { th::TEXT }) {
+        if has_tools && ui.icon_button(rect(vol.left - 44.0, cy - 16.0, 32.0, 32.0), if self.now.muted { "mute" } else { "volume" }, if self.panel == Panel::Sound { th::ACCENT } else { th::TEXT }) {
             self.panel = if self.panel == Panel::Sound { Panel::None } else { Panel::Sound };
         }
-        if ui.icon_button(rect(vol.left - 78.0, cy - 16.0, 32.0, 32.0), "moon", th::TEXT) && playing {
+        if has_tools && ui.icon_button(rect(vol.left - 78.0, cy - 16.0, 32.0, 32.0), "moon", th::TEXT) && playing {
             crate::lyric_screen::open();
         }
 
         // the song, with its place under it
         let x = r.left + 184.0;
-        let w = vol.left - 90.0 - x;
+        let w = vol.left - if has_tools { 90.0 } else { 16.0 } - x;
         let pic = rect(x, cy - 18.0, 36.0, 36.0);
         match art {
             Some(u) => drop(ui.image(u, pic, 7.0)),
@@ -930,7 +1223,7 @@ impl Music {
         let by = [m.artist.clone().unwrap_or_default(), m.app.as_deref().filter(|a| !a.is_empty()).map(player_name).unwrap_or_default()];
         let len = m.duration_ms.unwrap_or(0);
         let pos = self.position(m);
-        let time = if len > 0 { format!("{} / {}", clock(pos), clock(len)) } else { String::new() };
+        let time = if len > 0 && tw > 170.0 { format!("{} / {}", clock(pos), clock(len)) } else { String::new() };
         let time_w = ui.width(&time, 10.5, 600) + 8.0;
         ui.text(&m.title, rect(tx, cy - 21.0, tw, 18.0), 13.0, 700, th::TEXT);
         ui.text(&by.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" — "), rect(tx, cy - 4.0, (tw - time_w).max(20.0), 16.0), 11.0, 500, th::SOFT);
@@ -1084,7 +1377,8 @@ impl Music {
 /// What plays, from the chosen source (off the UI thread).
 fn read_now(app: &AppHandle, source: usize, max_age: Duration) -> Now {
     let (volume, muted) = crate::island_extras::volume().unwrap_or((0.0, false));
-    let needle = SOURCES[source].app;
+    // a sample plays here, whatever the source
+    let needle = if crate::local_music::sampling() { "" } else { SOURCES[source].app };
     let mut media = crate::system_control::media_cached(max_age);
     if !needle.is_empty() && !media.as_ref().and_then(|m| m.app.as_deref()).is_some_and(|a| source_of(a) == Some(source)) {
         media = crate::media_native::fetch_for(needle);
@@ -1156,6 +1450,39 @@ mod tests {
         assert_eq!(source_of("Brave"), None);
         assert_eq!((SOURCES[SPOTIFY].name, SOURCES[FILES].name), ("Spotify", "My files"));
         assert_eq!((clock(65_000), clock(3_725_000)), ("1:05".into(), "1:02:05".into()));
+    }
+
+    #[test]
+    fn the_wave_follows_the_music() {
+        let mut p = Pulse::default();
+        for _ in 0..60 {
+            p.step(0.2, 0.016);
+        }
+        let calm = p.a;
+        // a beat: it jumps, lights up and starts a ripple
+        for _ in 0..6 {
+            p.step(0.9, 0.016);
+        }
+        assert!(p.a > calm * 1.3 && p.flash > 0.2 && !p.beats.is_empty());
+        for x in -400..400 {
+            let (y, next) = (p.lift(x as f32, 400.0, 0.0), p.lift(x as f32 + 1.0, 400.0, 0.0));
+            assert!((0.0..1.0).contains(&y) && (y - next).abs() < 0.04);
+        }
+        // and it settles in the quiet
+        for _ in 0..300 {
+            p.step(0.0, 0.016);
+        }
+        assert!(p.a < 0.01 && p.beats.is_empty());
+    }
+
+    #[test]
+    fn the_page_follows_the_window() {
+        assert_eq!(shape(400.0, 100.0), Shape::Strip);
+        assert_eq!(shape(1400.0, 150.0), Shape::Strip);
+        assert_eq!(shape(320.0, 420.0), Shape::Card);
+        assert_eq!(shape(600.0, 420.0), Shape::Page);
+        assert_eq!(shape(1120.0, 700.0), Shape::Wide);
+        assert_eq!((fits(412.0), fits(520.0), fits(820.0)), ((false, false), (false, true), (true, true)));
     }
 
     #[test]

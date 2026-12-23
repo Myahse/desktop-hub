@@ -14,9 +14,13 @@ struct Local {
     player: Option<MediaPlayer>,
     tracks: Vec<MusicTrack>,
     current: Option<String>,
+    /// A short sample of a song plays (or just did), not a file.
+    sample: bool,
+    /// The player that was stopped for the sample: it goes on after it.
+    waiting: Option<String>,
 }
 
-static LOCAL: Mutex<Local> = Mutex::new(Local { player: None, tracks: Vec::new(), current: None });
+static LOCAL: Mutex<Local> = Mutex::new(Local { player: None, tracks: Vec::new(), current: None, sample: false, waiting: None });
 
 fn file_uri(path: &str) -> String {
     let enc: String = path
@@ -55,8 +59,33 @@ pub fn current() -> Option<String> {
     LOCAL.lock().ok()?.current.clone()
 }
 
+/// A sample is on (playing or paused).
+pub fn sampling() -> bool {
+    LOCAL.lock().is_ok_and(|l| l.sample)
+}
+
+/// The sample is over: whoever played before it goes on.
+fn sample_over() -> bool {
+    let Ok(mut l) = LOCAL.lock() else { return false };
+    if !std::mem::take(&mut l.sample) {
+        return false;
+    }
+    let back = l.waiting.take();
+    if let Some(p) = &l.player {
+        let _ = p.SetSource(None::<&windows::Media::Playback::IMediaPlaybackSource>);
+    }
+    drop(l);
+    if let Some(app) = back {
+        let _ = crate::media_native::transport_for(&app, "play");
+    }
+    true
+}
+
 /// The next track (or the previous one), round the list.
 fn step(by: i64) {
+    if sample_over() {
+        return;
+    }
     let path = {
         let Ok(l) = LOCAL.lock() else { return };
         let n = l.tracks.len() as i64;
@@ -92,10 +121,21 @@ fn new_player() -> windows::core::Result<MediaPlayer> {
 
 /// Plays a file (off the UI thread).
 pub fn play(path: &str) -> Result<(), String> {
+    let (title, artist) = names(path.rsplit(['\\', '/']).next().unwrap_or(path));
+    start(&file_uri(path), &title, &artist, Some(path), None)
+}
+
+/// Plays the short sample of a song at `url`; `waiting` (a player's id) goes on after it.
+pub fn play_sample(url: &str, title: &str, artist: &str, waiting: Option<String>) -> Result<(), String> {
+    // a second sample: the one who waits still waits
+    let waiting = waiting.or_else(|| LOCAL.lock().ok().and_then(|l| l.waiting.clone()));
+    start(url, title, artist, None, waiting)
+}
+
+fn start(uri: &str, title: &str, artist: &str, path: Option<&str>, waiting: Option<String>) -> Result<(), String> {
     let run = || -> windows::core::Result<()> {
-        let source = MediaSource::CreateFromUri(&Uri::CreateUri(&HSTRING::from(file_uri(path)))?)?;
+        let source = MediaSource::CreateFromUri(&Uri::CreateUri(&HSTRING::from(uri))?)?;
         let item = MediaPlaybackItem::Create(&source)?;
-        let (title, artist) = names(path.rsplit(['\\', '/']).next().unwrap_or(path));
         let show = item.GetDisplayProperties()?;
         show.SetType(MediaPlaybackType::Music)?;
         show.MusicProperties()?.SetTitle(&HSTRING::from(title))?;
@@ -105,7 +145,7 @@ pub fn play(path: &str) -> Result<(), String> {
         if l.player.is_none() {
             l.player = Some(new_player()?);
         }
-        l.current = Some(path.to_string());
+        (l.current, l.sample, l.waiting) = (path.map(str::to_string), path.is_none(), waiting);
         if let Some(p) = &l.player {
             p.SetSource(&item)?;
             p.Play()?;
@@ -113,6 +153,26 @@ pub fn play(path: &str) -> Result<(), String> {
         Ok(())
     };
     run().map_err(|e| e.message())
+}
+
+/// For the tests: plays it muted and waits until it really moves.
+#[cfg(test)]
+pub fn play_sample_silently(url: &str, title: &str, artist: &str) -> Result<(), String> {
+    let p = new_player().map_err(|e| e.message())?;
+    p.SetIsMuted(true).map_err(|e| e.message())?;
+    if let Ok(mut l) = LOCAL.lock() {
+        l.player = Some(p.clone());
+    }
+    play_sample(url, title, artist, None)?;
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let at = p.PlaybackSession().and_then(|s| s.Position()).map(|t| t.Duration).unwrap_or(0);
+        if at > 5_000_000 && sampling() {
+            sample_over();
+            return if sampling() { Err("still on".into()) } else { Ok(()) };
+        }
+    }
+    Err("it never moved".into())
 }
 
 #[cfg(test)]

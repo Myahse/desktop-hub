@@ -192,6 +192,12 @@ pub fn native_bar_refresh() {
     wake();
 }
 
+/// The mouse swept snow off the bar: draw it at once.
+pub fn snow_swept() {
+    #[cfg(windows)]
+    imp::post(imp::WM_APP_SNOW);
+}
+
 #[cfg(windows)]
 pub use imp::{momo_toast, notch_toast, notch_toast_action};
 
@@ -258,6 +264,8 @@ mod imp {
     pub const WM_APP_DATA: u32 = WM_APP + 41;
     pub const WM_APP_WAKE: u32 = WM_APP + 42;
     pub const WM_APP_QUIT: u32 = WM_APP + 43;
+    /// Snow was swept off the bar.
+    pub const WM_APP_SNOW: u32 = WM_APP + 58;
     /// A button went down somewhere on screen while a popover is open.
     const WM_APP_OUTSIDE: u32 = WM_APP + 44;
     /// A hot corner asks for Start (wparam 1) or Spotlight (2).
@@ -1744,7 +1752,7 @@ mod imp {
             format!("{:?}", self.battery).hash(&mut h);
             (self.events.len(), self.tray.len(), self.shelf.len(), self.fullscreen).hash(&mut h);
             self.clock.hash(&mut h);
-            crate::native_desk::snow::lying().to_bits().hash(&mut h);
+            crate::native_desk::snow::changed(crate::native_desk::snow::On::Bar).hash(&mut h);
             format!("{:?}", self.live_vals).hash(&mut h);
             h.finish()
         }
@@ -2577,6 +2585,13 @@ mod imp {
 
         /// The glass: its outline (bent by the music's wave), fills, rims and tint.
         fn paint_glass(&mut self, dc: &ID2D1DeviceContext) {
+            use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+            // `a` laid over `b`, as one colour
+            fn over(a: D2D1_COLOR_F, b: D2D1_COLOR_F) -> D2D1_COLOR_F {
+                let out = a.a + b.a * (1.0 - a.a);
+                let mix = |x: f32, y: f32| if out > 0.0 { (x * a.a + y * b.a * (1.0 - a.a)) / out } else { 0.0 };
+                D2D1_COLOR_F { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: out }
+            }
             let th = self.th;
             // The glass as one outline, so it can rise in the bulge under the pointer.
             let shape = self.tube_path(0.5);
@@ -2605,14 +2620,12 @@ mod imp {
                     fill(&bb.into());
                 }
             }
-            if let Some(b) = g.solid(col(th.surface)) {
-                fill(&b.into());
-            }
             let (gloss, shade) = if th.glass { (0.28, 0.08) } else if th.light { (0.45, 0.06) } else { (0.08, 0.18) };
             if let Some(b) = g.gradient((0.0, -6.0), (0.0, self.m.h), &[
-                (0.0, rgba(255, 255, 255, gloss)),
-                (0.46, rgba(255, 255, 255, gloss * 0.2)),
-                (1.0, rgba(0, 0, 0, shade)),
+                // the theme's colour with the light on it, in one go
+                (0.0, over(rgba(255, 255, 255, gloss), col(th.surface))),
+                (0.46, over(rgba(255, 255, 255, gloss * 0.2), col(th.surface))),
+                (1.0, over(rgba(0, 0, 0, shade), col(th.surface))),
             ]) {
                 fill(&b.into());
             }
@@ -3560,6 +3573,7 @@ mod imp {
         fn handle(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
             match msg {
                 WM_MOUSEMOVE => {
+                    crate::native_desk::snow::sweep();
                     let (x, y) = self.local(lparam);
                     if self.drag_move(x, y) {
                         return Some(LRESULT(0));
@@ -3752,6 +3766,13 @@ mod imp {
                         3 => self.open_notifications(),
                         _ => {}
                     }
+                    Some(LRESULT(0))
+                }
+                WM_APP_SNOW => {
+                    // only the glass (and the snow on it), not the icons
+                    let before = std::mem::replace(&mut self.wave_only, true);
+                    self.render();
+                    self.wave_only = before;
                     Some(LRESULT(0))
                 }
                 WM_APP_WAKE => {

@@ -11,7 +11,7 @@
 #[cfg(windows)]
 mod imp;
 #[cfg(windows)]
-mod music_app;
+mod own_window;
 #[cfg(windows)]
 mod pages;
 #[cfg(windows)]
@@ -31,8 +31,8 @@ pub fn open(app: &AppHandle) {
 pub fn open_page(app: &AppHandle, page: &str) {
     #[cfg(windows)]
     {
-        if page.eq_ignore_ascii_case("music") {
-            return music_app::open(app);
+        if let Some(own) = pages::Page::from_id(page).and_then(|p| p.window()) {
+            return own.open(app);
         }
         let i = pages::Page::from_id(page).map(|p| pages::PAGES.iter().position(|(q, _, _)| *q == p).unwrap_or(0)).unwrap_or(0);
         imp::open(app, imp::Start::Page(i));
@@ -63,23 +63,42 @@ pub fn imp_wake() {
 /// Opens Music: a window of its own, beside the Hub.
 pub fn open_music(app: &AppHandle) {
     #[cfg(windows)]
-    music_app::open(app);
+    own_window::MUSIC.open(app);
     #[cfg(not(windows))]
     let _ = app;
 }
 
-/// Music's window, while it is open.
-pub fn music_hwnd() -> Option<isize> {
+/// Opens Games: a window of its own too.
+pub fn open_games(app: &AppHandle) {
     #[cfg(windows)]
-    return music_app::hwnd();
+    own_window::GAMES.open(app);
     #[cfg(not(windows))]
-    None
+    let _ = app;
 }
 
-/// Music fills the screen (and is in front).
+/// Brings Music and Games back when they are pinned to the desktop.
+pub fn restore_windows(app: &AppHandle) {
+    #[cfg(windows)]
+    own_window::restore_all(app);
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
+/// Whether that window is Music or Games, open as an app.
+pub fn is_app_window(hwnd: isize) -> bool {
+    #[cfg(windows)]
+    return own_window::is_app(hwnd);
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        false
+    }
+}
+
+/// Music or Games fills the screen (and is in front).
 pub fn covers_screen() -> bool {
     #[cfg(windows)]
-    return music_app::covers_screen();
+    return own_window::covers_screen();
     #[cfg(not(windows))]
     false
 }

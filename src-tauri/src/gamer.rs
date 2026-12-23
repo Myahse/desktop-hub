@@ -20,6 +20,80 @@ pub struct Game {
     pub cover: Option<String>,
     /// play time Steam counted (minutes)
     pub minutes: Option<u64>,
+    /// a tall cover, and a wide picture for behind the page (files or links)
+    pub tall: Option<String>,
+    pub wide: Option<String>,
+    /// where it is installed: how a running game is recognised
+    pub folder: Option<PathBuf>,
+    pub ready: Ready,
+}
+
+/// Whether it can start right away.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ready {
+    Yes,
+    /// The launcher has to update it first.
+    Update,
+    /// Its files aren't there any more.
+    Missing,
+}
+
+/// A picture from Steam's own cache on this PC (some are one folder further down).
+fn steam_picture(cache: &std::path::Path, names: &[&str]) -> Option<String> {
+    let dirs: Vec<PathBuf> = std::iter::once(cache.to_path_buf()).chain(std::fs::read_dir(cache).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir())).collect();
+    names.iter().find_map(|n| dirs.iter().map(|d| d.join(n)).find(|p| p.is_file())).map(|p| p.to_string_lossy().to_string())
+}
+
+/// What Epic's launcher knows of your account's games (its own cache on this PC).
+fn epic_known() -> Value {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let read = || -> Option<Value> {
+        let raw = std::fs::read(r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Catalog\catcache.bin").ok()?;
+        serde_json::from_slice(&STANDARD.decode(raw.trim_ascii()).ok()?).ok()
+    };
+    read().unwrap_or_default()
+}
+
+fn epic_picture(item: &Value, kind: &str) -> Option<String> {
+    let list = item["keyImages"].as_array()?;
+    list.iter().find(|i| i["type"].as_str() == Some(kind)).and_then(|i| i["url"].as_str()).filter(|u| u.starts_with("https://")).map(str::to_string)
+}
+
+/// The games in that list which aren't among `here` (their catalogue ids): not installed yet.
+fn epic_owned(known: &Value, here: &[String]) -> Vec<Game> {
+    known
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| {
+            let (id, ns, name) = (i["id"].as_str()?, i["namespace"].as_str()?, i["title"].as_str()?);
+            let is = |what: &str| i["categories"].as_array().into_iter().flatten().any(|c| c["path"].as_str() == Some(what));
+            // (add-ons name the game they belong to)
+            if here.iter().any(|h| h == id) || !is("games") || is("addons") || i["mainGameItem"].is_object() {
+                return None;
+            }
+            let app = i["releaseInfo"].as_array()?.first()?["appId"].as_str()?;
+            let wide = epic_picture(i, "DieselGameBox");
+            Some(Game {
+                name: name.to_string(),
+                store: "Epic",
+                launch: format!("com.epicgames.launcher://apps/{ns}%3A{id}%3A{app}?action=install"),
+                cover: wide.clone(),
+                minutes: None,
+                tall: epic_picture(i, "DieselGameBoxTall"),
+                wide,
+                folder: None,
+                ready: Ready::Missing,
+            })
+        })
+        .collect()
+}
+
+/// Steam's program.
+#[cfg(windows)]
+pub fn steam_exe() -> Option<PathBuf> {
+    use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+    reg_str(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamExe").map(PathBuf::from).filter(|p| p.is_file())
 }
 
 // ——— registry ———
@@ -155,8 +229,16 @@ fn steam() -> Vec<Game> {
             if ["redistributable", "steamworks", "proton", "steam linux runtime", "soundtrack", "dedicated server", "sdk"].iter().any(|w| lower.contains(w)) {
                 continue;
             }
+            let cache = root.join(r"appcache\librarycache").join(&id);
+            let folder = get("installdir").map(|d| lib.join(r"steamapps\common").join(d));
+            let there = folder.as_ref().is_some_and(|f| f.is_dir());
             out.push(Game {
-                cover: Some(format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/header.jpg")),
+                tall: steam_picture(&cache, &["library_600x900.jpg", "library_capsule.jpg"]).or_else(|| Some(format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/library_600x900.jpg"))),
+                wide: steam_picture(&cache, &["library_hero.jpg", "library_header.jpg", "header.jpg"]).or_else(|| Some(format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/library_hero.jpg"))),
+                // 4: installed, nothing left to download
+                ready: if !there { Ready::Missing } else if get("StateFlags").is_none_or(|f| f == "4") { Ready::Yes } else { Ready::Update },
+                folder,
+                cover: steam_picture(&cache, &["header.jpg", "library_header.jpg"]).or_else(|| Some(format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/header.jpg"))),
                 minutes: played.get(&id).copied(),
                 launch: format!("steam://rungameid/{id}"),
                 store: "Steam",
@@ -170,7 +252,9 @@ fn steam() -> Vec<Game> {
 fn epic() -> Vec<Game> {
     let dir = PathBuf::from(r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests");
     let Ok(files) = std::fs::read_dir(dir) else { return Vec::new() };
-    files
+    let known = epic_known();
+    let mut here = Vec::new();
+    let mut out: Vec<Game> = files
         .flatten()
         .filter(|f| f.path().extension().is_some_and(|e| e == "item"))
         .filter_map(|f| {
@@ -180,9 +264,16 @@ fn epic() -> Vec<Game> {
             if name.to_lowercase().contains("unreal engine") {
                 return None;
             }
-            Some(Game { name, store: "Epic", launch: format!("com.epicgames.launcher://apps/{ns}%3A{item}%3A{app}?action=launch&silent=true"), cover: None, minutes: None })
+            here.push(item.to_string());
+            let about = known.as_array().into_iter().flatten().find(|k| k["id"].as_str() == Some(item)).cloned().unwrap_or_default();
+            let (tall, wide) = (epic_picture(&about, "DieselGameBoxTall"), epic_picture(&about, "DieselGameBox"));
+            let folder = v["InstallLocation"].as_str().map(PathBuf::from);
+            let ready = if v["bIsIncompleteInstall"].as_bool() == Some(true) { Ready::Update } else { Ready::Yes };
+            Some(Game { name, store: "Epic", tall, folder, ready, cover: wide.clone(), wide, launch: format!("com.epicgames.launcher://apps/{ns}%3A{item}%3A{app}?action=launch&silent=true"), minutes: None })
         })
-        .collect()
+        .collect();
+    out.extend(epic_owned(&known, &here));
+    out
 }
 
 #[cfg(windows)]
@@ -195,7 +286,7 @@ fn gog() -> Vec<Game> {
             let p = format!(r"{base}\{id}");
             let name = reg_str(HKEY_LOCAL_MACHINE, &p, "gameName")?;
             let exe = reg_str(HKEY_LOCAL_MACHINE, &p, "exe")?;
-            Some(Game { name, store: "GOG", launch: exe, cover: None, minutes: None })
+            Some(Game { name, store: "GOG", folder: crate::game_start::folder_of(&exe), launch: exe, cover: None, minutes: None, tall: None, wide: None, ready: Ready::Yes })
         })
         .collect()
 }
@@ -253,7 +344,7 @@ fn registered() -> Vec<Game> {
                 }
             };
             let cover = crate::desktop_icons::app_icon_uri(&launch);
-            out.push(Game { name, store, launch, cover, minutes: None });
+            out.push(Game { name, store, folder: crate::game_start::folder_of(&launch), launch, cover, minutes: None, tall: None, wide: None, ready: Ready::Yes });
         }
     }
     out
@@ -277,6 +368,14 @@ pub fn library() -> Vec<Game> {
             all.push(g);
         }
     }
+    // what your Steam account has besides
+    #[cfg(windows)]
+    for g in OWNED.lock().map(|o| o.clone()).unwrap_or_default() {
+        match all.iter_mut().find(|a| a.launch == g.launch) {
+            Some(a) => a.minutes = a.minutes.max(g.minutes),
+            None => all.push(g),
+        }
+    }
     // games installed on their own (HoYoPlay, Roblox, Riot, Xbox…): the Start menu's games
     #[cfg(windows)]
     {
@@ -285,13 +384,13 @@ pub fn library() -> Vec<Game> {
             let l = a.name.to_lowercase();
             if a.category == "games" && !known.contains(&l) && !["steam", "epic games launcher", "playnite", "xbox", "uninstall"].iter().any(|w| l.starts_with(w)) {
                 let cover = crate::desktop_icons::app_icon_uri(&a.path);
-                all.push(Game { name: a.name, store: "PC", launch: a.path, cover, minutes: None });
+                all.push(Game { name: a.name, store: "PC", folder: crate::game_start::folder_of(&a.path), launch: a.path, cover, minutes: None, tall: None, wide: None, ready: Ready::Yes });
             }
         }
     }
     #[cfg(not(windows))]
     let mut all: Vec<Game> = Vec::new();
-    all.sort_by(|a, b| b.minutes.unwrap_or(0).cmp(&a.minutes.unwrap_or(0)).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    all.sort_by(|a, b| (a.ready == Ready::Missing).cmp(&(b.ready == Ready::Missing)).then(b.minutes.unwrap_or(0).cmp(&a.minutes.unwrap_or(0)).then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))));
     // a Steam library on two drives (or listed twice) names its games again
     let mut seen = std::collections::HashSet::new();
     all.retain(|g| seen.insert((g.store, g.name.to_lowercase())));
@@ -302,11 +401,18 @@ pub fn library() -> Vec<Game> {
 }
 
 pub fn launch(app: &AppHandle, g: &Game) {
-    use tauri_plugin_opener::OpenerExt;
-    if g.launch.contains("://") {
-        let _ = app.opener().open_url(&g.launch, None::<&str>);
-    } else {
-        let _ = app.opener().open_path(&g.launch, None::<&str>);
+    crate::game_start::start(app, g);
+}
+
+/// The game started by that link or program, if the library was read already.
+pub fn known(launch: &str) -> Option<Game> {
+    LIBRARY.lock().ok()?.as_ref()?.1.iter().find(|g| g.launch == launch).cloned()
+}
+
+/// Reads the library again the next time it is asked for.
+pub fn forget_library() {
+    if let Ok(mut l) = LIBRARY.lock() {
+        *l = None;
     }
 }
 
@@ -554,6 +660,126 @@ pub fn controllers() -> Vec<(String, Option<u8>, bool)> {
 #[cfg(not(windows))]
 pub fn controllers() -> Vec<(String, Option<u8>, bool)> {
     Vec::new()
+}
+
+// ——— the Steam account ———
+
+/// Every game of your Steam account, installed or not (needs the key).
+static OWNED: Mutex<Vec<Game>> = Mutex::new(Vec::new());
+
+/// The Steam account used on this PC (its 17 digits), from Steam's own list.
+#[cfg(windows)]
+pub fn steam_id_here() -> Option<String> {
+    let t = std::fs::read_to_string(steam_exe()?.parent()?.join(r"config\loginusers.vdf")).ok()?;
+    last_account(&vdf_tokens(&t))
+}
+
+/// The account marked as the last one used, else the first.
+fn last_account(tok: &[String]) -> Option<String> {
+    let mut ids: Vec<(String, bool)> = Vec::new();
+    for w in tok.windows(2) {
+        if w[1] == "{" && w[0].len() == 17 && w[0].bytes().all(|b| b.is_ascii_digit()) {
+            ids.push((w[0].clone(), false));
+        } else if w[0].eq_ignore_ascii_case("mostrecent") && w[1] == "1" {
+            if let Some(l) = ids.last_mut() {
+                l.1 = true;
+            }
+        }
+    }
+    ids.iter().find(|i| i.1).or(ids.first()).map(|i| i.0.clone())
+}
+
+fn owned_games(v: &Value) -> Vec<Game> {
+    let art = |id: u64, what: &str| Some(format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/{what}.jpg"));
+    v["response"]["games"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|g| {
+            let id = g["appid"].as_u64()?;
+            Some(Game {
+                name: g["name"].as_str()?.to_string(),
+                store: "Steam",
+                launch: format!("steam://rungameid/{id}"),
+                cover: art(id, "header"),
+                minutes: g["playtime_forever"].as_u64(),
+                tall: art(id, "library_600x900"),
+                wide: art(id, "library_hero"),
+                folder: None,
+                ready: Ready::Missing,
+            })
+        })
+        .collect()
+}
+
+/// Asks Steam who that is and which games they have. The name, or what is wrong.
+pub fn steam_connect(id: &str, key: &str) -> Result<String, String> {
+    if id.len() != 17 || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("The Steam ID is a number of 17 digits".into());
+    }
+    if key.len() != 32 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("The key has 32 letters and digits".into());
+    }
+    let r = client().ok_or("No internet")?.get(format!("https://api.steampowered.com/ISteamUser/GetPlayerSummaries/v2/?key={key}&steamids={id}")).send().map_err(|_| "Steam can't be reached")?;
+    if r.status().as_u16() == 401 || r.status().as_u16() == 403 {
+        return Err("Steam doesn't accept this key".into());
+    }
+    let v: Value = r.text().ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or("Steam didn't answer")?;
+    let name = v["response"]["players"][0]["personaname"].as_str().ok_or("Steam doesn't know this ID")?.to_string();
+    read_owned(id, key);
+    Ok(name)
+}
+
+fn read_owned(id: &str, key: &str) {
+    let Some(v) = get_json(&format!("https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/?key={key}&steamid={id}&include_appinfo=1&include_played_free_games=1")) else { return };
+    let list = owned_games(&v);
+    if !list.is_empty() {
+        if let Ok(mut o) = OWNED.lock() {
+            *o = list;
+        }
+        forget_library();
+        crate::native_hub::imp_wake();
+    }
+}
+
+/// Reads the account's games once, when Steam is connected (off the caller's thread).
+pub fn read_account(app: &AppHandle) {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if let Some((id, key)) = steam_keys(app) {
+        if !DONE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            std::thread::spawn(move || read_owned(&id, &key));
+        }
+    }
+}
+
+/// Lets go of the account: its games that aren't installed, and its friends.
+pub fn steam_forget() {
+    if let Ok(mut o) = OWNED.lock() {
+        o.clear();
+    }
+    if let Ok(mut f) = FRIENDS.lock() {
+        *f = None;
+    }
+    forget_library();
+}
+
+/// A store's app on this PC, and the link that opens it.
+#[cfg(windows)]
+pub fn store_link(store: &str) -> Option<&'static str> {
+    use windows::Win32::System::Registry::HKEY_CLASSES_ROOT;
+    let (scheme, link) = match store {
+        "Steam" => ("steam", "steam://open/main"),
+        "Epic" => ("com.epicgames.launcher", "com.epicgames.launcher://store"),
+        "GOG" => ("goggalaxy", "goggalaxy://"),
+        "EA" => ("origin2", "origin2://library/open"),
+        "Ubisoft" => ("uplay", "uplay://"),
+        "Battle.net" => ("battlenet", "battlenet://"),
+        "Rockstar" => ("rockstar", "rockstar://"),
+        "Xbox" => ("xbox", "xbox://"),
+        _ => return None,
+    };
+    // (an empty value still means the link is taken)
+    reg_str(HKEY_CLASSES_ROOT, scheme, "URL Protocol").map(|_| link)
 }
 
 // ——— Steam friends ———
@@ -822,5 +1048,37 @@ unsafe fn overlay_run(app: AppHandle) {
         }
         let _ = TranslateMessage(&msg);
         DispatchMessageW(&msg);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_epics_games() {
+        let item = |id: &str, cat: &str| json!({ "id": id, "namespace": "n", "title": id, "categories": [{ "path": cat }], "releaseInfo": [{ "appId": "App" }],
+            "keyImages": [{ "type": "DieselGameBoxTall", "url": "https://x/t.jpg" }, { "type": "DieselGameBox", "url": "file://no" }] });
+        let mut dlc = item("dlc", "games");
+        dlc["mainGameItem"] = json!({ "id": "a" });
+        let g = epic_owned(&json!([item("a", "games"), item("b", "games"), item("c", "digitalextras"), dlc]), &["a".into()]);
+        assert_eq!(g.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["b"]);
+        assert_eq!((g[0].tall.as_deref(), g[0].wide.as_deref(), g[0].ready), (Some("https://x/t.jpg"), None, Ready::Missing));
+        assert!(g[0].launch.ends_with("n%3Ab%3AApp?action=install") && epic_owned(&Value::Null, &[]).is_empty());
+    }
+
+    #[test]
+    fn finds_the_steam_account() {
+        let t = |a: &str, b: &str| format!("\"users\" {{ \"{}\" {{ \"MostRecent\" \"{a}\" }} \"{}\" {{ \"mostrecent\" \"{b}\" }} }}", "1".repeat(17), "2".repeat(17));
+        assert_eq!(last_account(&vdf_tokens(&t("0", "1"))), Some("2".repeat(17)));
+        assert_eq!(last_account(&vdf_tokens(&t("0", "0"))), Some("1".repeat(17)));
+        assert_eq!(last_account(&[]), None);
+        assert!(steam_connect("12", "x").is_err() && steam_connect(&"1".repeat(17), "short").is_err());
+    }
+
+    #[test]
+    fn reads_owned_games() {
+        let g = owned_games(&json!({ "response": { "games": [{ "appid": 7, "name": "Seven", "playtime_forever": 90 }, { "appid": 8 }] } }));
+        assert_eq!((g.len(), g[0].launch.as_str(), g[0].minutes), (1, "steam://rungameid/7", Some(90)));
     }
 }

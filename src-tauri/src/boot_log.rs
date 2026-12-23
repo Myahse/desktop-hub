@@ -16,6 +16,22 @@ pub fn init(data_dir: &Path) {
     }
 }
 
+/// Writes down where a crash happens (crash.log: the place in the code, nothing of yours).
+pub fn watch_crashes(data_dir: &Path) {
+    let path = data_dir.join("crash.log");
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > 64_000) {
+            let _ = std::fs::remove_file(&path);
+        }
+        if let (Ok(mut f), Some(at)) = (OpenOptions::new().create(true).append(true).open(&path), info.location()) {
+            let thread = std::thread::current();
+            let _ = writeln!(f, "{} {} {}:{}:{} [{}]", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), env!("CARGO_PKG_VERSION"), at.file(), at.line(), at.column(), thread.name().unwrap_or("-"));
+        }
+        before(info);
+    }));
+}
+
 pub fn step(msg: &str) {
     if let Ok(guard) = LOG_PATH.lock() {
         if let Some(path) = guard.as_ref() {
