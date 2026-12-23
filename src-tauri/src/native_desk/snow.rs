@@ -426,13 +426,9 @@ fn switched_on(app: &AppHandle) -> bool {
         .unwrap_or_else(by_default)
 }
 
-/// Nobody would see it, or it's better left out: a game, a window over the whole (only)
-/// screen, battery saver, or Windows' animations switched off.
-fn pointless() -> bool {
+/// Battery saver, or Windows' animations switched off: nothing should move by itself.
+pub fn still() -> bool {
     use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-    if crate::game_mode::active() || crate::lyric_screen::is_open() {
-        return true;
-    }
     unsafe {
         let mut p = SYSTEM_POWER_STATUS::default();
         if GetSystemPowerStatus(&mut p).is_ok() && p.SystemStatusFlag == 1 {
@@ -440,9 +436,17 @@ fn pointless() -> bool {
         }
         let mut animations = windows::core::BOOL(1);
         let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut animations as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
-        if !animations.as_bool() {
-            return true;
-        }
+        !animations.as_bool()
+    }
+}
+
+/// Nobody would see it, or it's better left out: a game, a window over the whole (only)
+/// screen, battery saver, or Windows' animations switched off.
+fn pointless() -> bool {
+    if crate::game_mode::active() || crate::lyric_screen::is_open() || still() {
+        return true;
+    }
+    unsafe {
         if GetSystemMetrics(SM_CMONITORS) > 1 {
             return false;
         }

@@ -110,6 +110,19 @@ fn is_night() -> bool {
     !(7..22).contains(&h)
 }
 
+/// The holidays: 1 December to 6 January (as Desktop Hub's snow).
+fn is_christmas(month: u16, day: u16) -> bool {
+    month == 12 || (month == 1 && day <= 6)
+}
+
+/// Whether he wears his Christmas clothes now: as you chose, else for the holidays.
+fn dressed(s: &pet::Soul) -> bool {
+    s.clothes.unwrap_or_else(|| {
+        let t = unsafe { GetLocalTime() };
+        is_christmas(t.wMonth, t.wDay)
+    })
+}
+
 fn class_of(h: HWND) -> String {
     let mut b = [0u16; 80];
     let n = unsafe { GetClassNameW(h, &mut b) };
@@ -122,7 +135,7 @@ fn title_of(h: HWND) -> String {
     String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
 
-fn menu(hwnd: HWND, opens_folders: bool, watching: bool, talking: bool) -> u32 {
+fn menu(hwnd: HWND, opens_folders: bool, watching: bool, talking: bool, dressed: bool) -> u32 {
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return 0 };
         let _ = AppendMenuW(m, MF_STRING, 20, w!("Talk to Momo..."));
@@ -143,6 +156,7 @@ fn menu(hwnd: HWND, opens_folders: bool, watching: bool, talking: bool) -> u32 {
         let _ = AppendMenuW(m, MF_STRING, 4, w!("Nap time"));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(m, MF_STRING | if opens_folders { MF_CHECKED } else { MF_UNCHECKED }, 7, w!("Momo may open folders"));
+        let _ = AppendMenuW(m, MF_STRING | if dressed { MF_CHECKED } else { MF_UNCHECKED }, 15, w!("Christmas clothes"));
         let _ = AppendMenuW(m, MF_STRING, 6, w!("About Momo..."));
         let _ = AppendMenuW(m, MF_STRING, 9, w!("Bye Momo (quit)"));
         let (x, y) = cursor();
@@ -338,7 +352,9 @@ fn main() {
         timeBeginPeriod(1);
     }
     let dpi = unsafe { GetDpiForSystem() } as f32 / 96.0;
-    let (anims, zoom) = match anim::load_all(HEIGHT_AT_96DPI * dpi) {
+    let soul = load_soul();
+    let mut wearing = dressed(&soul);
+    let (mut anims, zoom) = match anim::load_all(HEIGHT_AT_96DPI * dpi, wearing) {
         Ok(a) if !a.0.is_empty() => a,
         Ok(_) => fail("No animations found. Run art/make_frames.py first."),
         Err(e) => fail(&e),
@@ -410,7 +426,8 @@ fn main() {
         // start: drop in from the top of the screen, somewhere above the middle
         let wa = work_area_at(cursor().0, cursor().1);
         let start_x = (wa.left + wa.right) as f32 / 2.0 + (wa.right - wa.left) as f32 * 0.15;
-        let mut momo = pet::Pet::new(&anims, height, zoom, start_x, wa.top as f32 - 20.0, load_soul());
+        let mut momo = pet::Pet::new(&anims, height, zoom, start_x, wa.top as f32 - 20.0, soul);
+        let mut clothes_at = Instant::now();
         let mut senses = senses::Senses::new();
         let mut last_save = Instant::now();
         let mut tucked_under: Option<isize> = None;
@@ -524,7 +541,7 @@ fn main() {
                         }
                         down_at = None;
                     }
-                    Input::Menu => match menu(hwnd, momo.soul.opens_folders, brain::watching(), brain::store().talk) {
+                    Input::Menu => match menu(hwnd, momo.soul.opens_folders, brain::watching(), brain::store().talk, wearing) {
                         24 => {
                             let on = {
                                 let mut st = brain::store();
@@ -576,6 +593,10 @@ fn main() {
                             momo.soul.opens_folders = !momo.soul.opens_folders;
                             save_soul(&momo.soul);
                         }
+                        15 => {
+                            momo.soul.clothes = Some(!wearing);
+                            save_soul(&momo.soul);
+                        }
                         9 => break 'run,
                         _ => {}
                     },
@@ -593,6 +614,10 @@ fn main() {
             while let Ok(ev) = events.try_recv() {
                 match ev.event.as_str() {
                     "quit" => break 'run,
+                    "clothes" => {
+                        momo.soul.clothes = ev.on;
+                        save_soul(&momo.soul);
+                    }
                     // a game in full screen: get out of the way completely until it ends
                     "game_start" => {
                         gaming = true;
@@ -635,6 +660,18 @@ fn main() {
                         }
                     }
                     _ => momo.command(&ev.event, ev.x),
+                }
+            }
+            // he changes clothes: when you choose, and on the day the holidays start or end
+            if momo.soul.clothes.is_some_and(|c| c != wearing) || clothes_at.elapsed() > Duration::from_secs(60) {
+                clothes_at = Instant::now();
+                let want = dressed(&momo.soul);
+                if want != wearing {
+                    wearing = want;
+                    if let Ok((a, _)) = anim::load_all(HEIGHT_AT_96DPI * dpi, want) {
+                        anims = a;
+                        momo.command("happy", None);
+                    }
                 }
             }
             brain::IDLE_SECS.store(user_idle() as u32, std::sync::atomic::Ordering::Relaxed);

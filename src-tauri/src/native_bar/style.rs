@@ -182,6 +182,8 @@ pub struct Prefs {
     pub lyrics: bool,
     /// "Music colours": the bar glows in the cover's colours and moves with the sound.
     pub ambient: bool,
+    /// The Christmas lights along the bar; not chosen: for the holidays.
+    pub lights: Option<bool>,
     /// Live chips, in order (ids from native_bar::live), and the city for weather chips.
     pub live: Vec<String>,
     pub live_city: String,
@@ -210,6 +212,7 @@ impl Default for Prefs {
             chips: Chips::default(),
             lyrics: true,
             ambient: true,
+            lights: None,
             live: Vec::new(),
             live_city: String::new(),
             island: "black".into(),
@@ -260,6 +263,7 @@ pub fn parse_prefs(always: Option<String>, json: Option<String>) -> Prefs {
         if let Some(a) = v.get("ambient").and_then(|x| x.as_bool()) {
             p.ambient = a;
         }
+        p.lights = v.get("lights").and_then(|x| x.as_bool());
         if let Some(list) = v.get("live").and_then(|x| x.as_array()) {
             p.live = list.iter().filter_map(|x| x.as_str().map(str::to_string)).take(24).collect();
         }

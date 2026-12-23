@@ -76,7 +76,15 @@ pub fn open_games(app: &AppHandle) {
     let _ = app;
 }
 
-/// Brings Music and Games back when they are pinned to the desktop.
+/// Opens Tasks: a window of its own as well.
+pub fn open_tasks(app: &AppHandle) {
+    #[cfg(windows)]
+    own_window::TASKS.open(app);
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
+/// Brings Music, Games and Tasks back when they are pinned to the desktop.
 pub fn restore_windows(app: &AppHandle) {
     #[cfg(windows)]
     own_window::restore_all(app);
@@ -84,7 +92,7 @@ pub fn restore_windows(app: &AppHandle) {
     let _ = app;
 }
 
-/// Whether that window is Music or Games, open as an app.
+/// Whether that window is Music, Games or Tasks, open as an app.
 pub fn is_app_window(hwnd: isize) -> bool {
     #[cfg(windows)]
     return own_window::is_app(hwnd);
@@ -95,7 +103,7 @@ pub fn is_app_window(hwnd: isize) -> bool {
     }
 }
 
-/// Music or Games fills the screen (and is in front).
+/// One of them fills the screen (and is in front).
 pub fn covers_screen() -> bool {
     #[cfg(windows)]
     return own_window::covers_screen();

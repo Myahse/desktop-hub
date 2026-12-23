@@ -1,10 +1,11 @@
-//! Music's and Games' own windows, beside the Hub: no title bar, only the page
-//! (`pages/music.rs`, `pages/games.rs`), from edge to edge. Drag one by any empty spot,
+//! Music's, Games' and Tasks' own windows, beside the Hub: no title bar, only the page
+//! (`pages/music.rs`, `pages/games.rs`, `pages/tasks.rs`), from edge to edge. Drag one by any empty spot,
 //! resize it by its edges, pin it to the desktop, or let it fill the screen. Each has its own
 //! thread and drawing engine, and closing it frees everything.
 
 use super::pages::games::Games;
 use super::pages::music::{shape, Music, Shape};
+use super::pages::tasks::Tasks;
 use super::pages::Ctx;
 use super::ui::{inside, th, Images, Input, Ui, UiState};
 use crate::db::{get_setting, set_setting, DbState};
@@ -57,12 +58,19 @@ pub struct Win {
 
 pub static MUSIC: Win = Win::new("DesktopHubMusic", "Music", "music_pinned", "music_window", (1120.0, 700.0), (330.0, 96.0));
 pub static GAMES: Win = Win::new("DesktopHubGames", "Games", "games_pinned", "games_window", (1120.0, 720.0), (460.0, 380.0));
-const ALL: [&Win; 2] = [&MUSIC, &GAMES];
+pub static TASKS: Win = Win::new("DesktopHubTasks", "Tasks", "tasks_pinned", "tasks_window", (1120.0, 680.0), (300.0, 300.0));
+const ALL: [&Win; 3] = [&MUSIC, &GAMES, &TASKS];
+
+/// LUCENT_PROBE_PAGE (testing) names this window.
+pub fn probed(page: &str) -> bool {
+    std::env::var("LUCENT_PROBE_PAGE").is_ok_and(|p| p == page)
+}
 
 /// What a window shows.
 enum View {
     Music(Box<Music>),
     Games(Box<Games>),
+    Tasks(Box<Tasks>),
 }
 
 thread_local! {
@@ -309,7 +317,13 @@ fn run(win: &'static Win, app: AppHandle, front: bool) -> Result<(), String> {
             input: Input::default(),
             ui: UiState::default(),
             images: Images::new(|| win.wake()),
-            page: if std::ptr::eq(win, &GAMES) { View::Games(Box::new(Games::new())) } else { View::Music(Box::new(Music::new())) },
+            page: if std::ptr::eq(win, &GAMES) {
+                View::Games(Box::new(Games::new()))
+            } else if std::ptr::eq(win, &TASKS) {
+                View::Tasks(Box::new(Tasks::new()))
+            } else {
+                View::Music(Box::new(Music::new()))
+            },
             interactive: Vec::new(),
             hand: false,
             tracking: false,
@@ -410,6 +424,7 @@ impl View {
         match self {
             View::Music(p) => p.paint(ui, ctx),
             View::Games(p) => p.paint(ui, ctx),
+            View::Tasks(p) => p.paint(ui, ctx),
         }
     }
 
@@ -418,6 +433,7 @@ impl View {
         match self {
             View::Music(p) => p.wants_clicks(),
             View::Games(p) => p.wants_clicks(),
+            View::Tasks(_) => false,
         }
     }
 }

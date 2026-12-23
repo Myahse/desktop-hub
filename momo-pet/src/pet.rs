@@ -137,6 +137,8 @@ pub struct Soul {
     pub climbs: u32,
     /// may he open a folder by himself now and then (to hide in it)?
     pub opens_folders: bool,
+    /// his Christmas clothes: on, off, or by themselves in the holidays (not chosen)
+    pub clothes: Option<bool>,
 }
 
 impl Default for Soul {
@@ -167,6 +169,7 @@ impl Soul {
             messages: 0,
             climbs: 0,
             opens_folders: true,
+            clothes: None,
         }
     }
 }

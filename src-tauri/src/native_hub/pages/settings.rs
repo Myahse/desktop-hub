@@ -24,6 +24,8 @@ pub struct Settings {
     prefs: serde_json::Map<String, serde_json::Value>,
     startup: bool,
     momo: bool,
+    /// his Christmas clothes
+    dressed: bool,
     loaded: bool,
     note: Option<String>,
     anilist: String,
@@ -42,23 +44,25 @@ const ISLAND: [(&str, &str, &str, bool); 4] = [
     ("islandWeather", "Weather and rain alerts", "Uses the weather city, or this PC's location (rounded)", true),
 ];
 
-const LOOK: [(&str, &str, &str, bool); 5] = [
+const LOOK: [(&str, &str, &str, bool); 6] = [
     ("ambient", "Music colours", "The bar glows in the album's colours", true),
     ("lyrics", "Live lyrics", "In the island and the player", true),
     ("reserve", "Keep windows above the bar", "Maximized windows stop above it", true),
     ("sleepScreen", "Music sleep screen", "The lyrics, big on black, after 5 minutes away", true),
     ("snow", "Snow on the desktop", "Piles up on icons and the taskbar. By itself 1 Dec – 6 Jan", true),
+    ("lights", "Christmas lights", "Along the taskbar, blinking with the music. By itself 1 Dec – 6 Jan", true),
 ];
 
 impl Settings {
     pub fn new() -> Self {
-        Self { prefs: serde_json::Map::new(), startup: false, momo: false, loaded: false, note: None, anilist: String::new(), steam_id: String::new(), steam_key: String::new(), boost: true, overlay: true, project: String::new() }
+        Self { prefs: serde_json::Map::new(), startup: false, momo: false, dressed: false, loaded: false, note: None, anilist: String::new(), steam_id: String::new(), steam_key: String::new(), boost: true, overlay: true, project: String::new() }
     }
 
     fn load(&mut self, app: &tauri::AppHandle) {
         let get = |k: &str| app.try_state::<crate::db::DbState>().and_then(|db| crate::db::get_setting(&db.lock(), k).ok());
         self.prefs = get("dock_bar_prefs").and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default();
         self.momo = get("shimeji_enabled").as_deref() == Some("1");
+        self.dressed = crate::pet::dressed();
         self.startup = crate::autostart::is_on();
         self.anilist = get("anilist_user").unwrap_or_default();
         self.steam_id = get("steam_id").unwrap_or_default();
@@ -109,7 +113,7 @@ impl Settings {
         const ROW: f32 = 50.0;
 
         // —— left: the desktop ——
-        let left = rect(a.left, y, half, 30.0 + (2 + LOOK.len()) as f32 * ROW + 12.0);
+        let left = rect(a.left, y, half, 30.0 + (3 + LOOK.len()) as f32 * ROW + 12.0);
         ui.card(left, 18.0, false);
         let (lx, lw) = (left.left + 18.0, half - 36.0);
         let mut ly = left.top + 14.0;
@@ -132,9 +136,15 @@ impl Settings {
             });
         }
         ly += ROW;
+        if Self::row(ui, lx, ly, lw, "Momo's Christmas clothes", "A Santa hat and a scarf. By themselves 1 Dec – 6 Jan", self.dressed, "set-dressed") {
+            self.dressed = !self.dressed;
+            let on = self.dressed;
+            std::thread::spawn(move || crate::pet::dress(on));
+        }
+        ly += ROW;
         for (key, label, hint, default) in LOOK {
-            // snow follows the season until you choose
-            let on = self.flag(key, if key == "snow" { crate::native_desk::snow::by_default() } else { default });
+            // snow and lights follow the season until you choose
+            let on = self.flag(key, if matches!(key, "snow" | "lights") { crate::native_desk::snow::by_default() } else { default });
             if Self::row(ui, lx, ly, lw, label, hint, on, &format!("set-{key}")) {
                 self.save(ctx.app, key, serde_json::Value::Bool(!on));
             }

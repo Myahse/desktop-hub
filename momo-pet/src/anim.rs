@@ -91,8 +91,9 @@ fn frame_files(dir: &Path) -> Vec<PathBuf> {
 
 /// Loads every animation. `height` is how tall Momo should stand on screen (pixels), measured
 /// on "idle"; pixel-art animations round that to a whole-number zoom so pixels stay square.
-/// Returns the animations and the zoom used.
-pub fn load_all(height: f32) -> Result<(Vec<Anim>, f32), String> {
+/// Returns the animations and the zoom used. `dressed`: with his Christmas clothes on (the
+/// pictures in each animation's "xmas" folder, made by art/pixel/xmas.py).
+pub fn load_all(height: f32, dressed: bool) -> Result<(Vec<Anim>, f32), String> {
     let root = anims_dir();
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(&root)
         .map_err(|e| format!("no animations in {}: {e}", root.display()))?
@@ -115,7 +116,13 @@ pub fn load_all(height: f32) -> Result<(Vec<Anim>, f32), String> {
             .map_err(|e| format!("{}: {e}", d.display()))?;
         let mut frames = Vec::new();
         for f in frame_files(&d) {
-            let img = image::open(&f).map_err(|e| format!("{}: {e}", f.display()))?.to_rgba8();
+            let mut img = image::open(&f).map_err(|e| format!("{}: {e}", f.display()))?.to_rgba8();
+            if dressed {
+                // (without them he just goes as he is)
+                if let Some(c) = f.file_name().and_then(|n| image::open(d.join("xmas").join(n)).ok()) {
+                    image::imageops::overlay(&mut img, &c.to_rgba8(), 0, 0);
+                }
+            }
             frames.push(prepare(img, scale, meta.pixel));
         }
         if frames.is_empty() {

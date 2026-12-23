@@ -1015,6 +1015,27 @@ impl Gfx {
         }
     }
 
+    /// Fills a rounded shape with the part `src` of a bitmap, in one go: no layer to cut the
+    /// corners and no heavy scaler, which cost tens of MB with many pictures in a frame.
+    /// False when it is shrunk too much to look good that way.
+    pub fn fill_bitmap(dc: &ID2D1DeviceContext, bitmap: &ID2D1Bitmap1, area: &D2D1_ROUNDED_RECT, src: D2D_RECT_F) -> bool {
+        use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_BRUSH_PROPERTIES1, D2D1_EXTEND_MODE_CLAMP, D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR};
+        let r = area.rect;
+        let k = (r.right - r.left) / (src.right - src.left).max(0.01);
+        unsafe {
+            let (mut dx, mut dy) = (96.0f32, 96.0f32);
+            dc.GetDpi(&mut dx, &mut dy);
+            if k * dx / 96.0 < 0.45 {
+                return false;
+            }
+            let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR };
+            let Ok(brush) = dc.CreateBitmapBrush(bitmap, Some(&props), None) else { return false };
+            brush.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: r.left - src.left * k, M32: r.top - src.top * k });
+            dc.FillRoundedRectangle(area, &brush);
+        }
+        true
+    }
+
     /// Draws a bitmap turned in space: `m` takes a point of `dest` to the screen, with depth.
     pub fn draw_bitmap_3d(dc: &ID2D1DeviceContext, bitmap: &ID2D1Bitmap1, dest: D2D_RECT_F, opacity: f32, m: &windows_numerics::Matrix4x4) {
         unsafe {

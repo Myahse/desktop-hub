@@ -14,7 +14,7 @@ pub mod music;
 mod news;
 mod notes;
 mod settings;
-mod tasks;
+pub mod tasks;
 mod welcome;
 mod topics;
 mod youtube;
@@ -71,6 +71,7 @@ impl Page {
         match self {
             Page::Music => Some(&super::own_window::MUSIC),
             Page::Games => Some(&super::own_window::GAMES),
+            Page::Tasks => Some(&super::own_window::TASKS),
             _ => None,
         }
     }
@@ -123,7 +124,6 @@ pub struct Pages {
     youtube: youtube::YouTube,
     mail: mail::Mail,
     notes: notes::Notes,
-    tasks: tasks::Tasks,
     learn: learn::Learn,
     events: events::Events,
     ambient: ambient::Ambient,
@@ -141,7 +141,6 @@ impl Pages {
             youtube: youtube::YouTube::new(),
             mail: mail::Mail::new(),
             notes: notes::Notes::new(),
-            tasks: tasks::Tasks::new(),
             learn: learn::Learn::new(),
             events: events::Events::new(),
             ambient: ambient::Ambient::new(),
@@ -160,8 +159,7 @@ impl Pages {
             Page::Mail => self.mail.paint(ui, ctx),
             Page::Notes => self.notes.paint(ui, ctx),
             // their own windows (`own_window`)
-            Page::Music | Page::Games => {}
-            Page::Tasks => self.tasks.paint(ui, ctx),
+            Page::Music | Page::Games | Page::Tasks => {}
             Page::Learn => self.learn.paint(ui, ctx),
             Page::Events => self.events.paint(ui, ctx),
             Page::Ambient => self.ambient.paint(ui, ctx),

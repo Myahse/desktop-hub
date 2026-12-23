@@ -138,6 +138,7 @@ Send one JSON object per text message; he answers `{"ok":true}` (or `{"ok":false
 | `{"event":"guitar"}` / `"glasses"` / `"music"` / `"eat"` / `"coffee"` | guitar / glasses / headphones / bamboo snack / coffee |
 | `{"event":"walk_to","x":1200}` | walks to that screen x (physical pixels) |
 | `{"event":"drop"}` | falls from above (fun for "look here") |
+| `{"event":"clothes","on":true}` | puts his Christmas clothes on (`false`: off; without `on`: by themselves from 1 December to 6 January) |
 | `{"event":"quit"}` | closes the pet |
 | `{"event":"say","text":"remind me to call Sam at 6"}` | opens his chat bubble (without taking the keyboard) and answers that line as if you typed it |
 | `{"event":"ask","text":"what do I have tomorrow?"}` | answers like a chat line, without opening the bubble; the answer (first two sentences) goes to the island as `{"island":{"title":"Momo","body":"...","icon":"momo"}}` and into the saved chat |

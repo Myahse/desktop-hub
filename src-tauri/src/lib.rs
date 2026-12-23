@@ -124,6 +124,7 @@ pub fn run() {
             let show_i = MenuItem::with_id(app, "show", "Show Hub", true, None::<&str>)?;
             let music_i = MenuItem::with_id(app, "music", "Music", true, None::<&str>)?;
             let games_i = MenuItem::with_id(app, "games", "Games", true, None::<&str>)?;
+            let tasks_i = MenuItem::with_id(app, "tasks", "Tasks", true, None::<&str>)?;
             let pin_i = MenuItem::with_id(app, "pin", "Show desktop", true, None::<&str>)?;
             let hide_i = MenuItem::with_id(app, "hide", "Hide Hub", true, None::<&str>)?;
             let pause_i = MenuItem::with_id(app, "pause", "Pause polling", true, None::<&str>)?;
@@ -140,6 +141,7 @@ pub fn run() {
                 &show_i,
                 &music_i,
                 &games_i,
+                &tasks_i,
                 &pin_i,
                 &hide_i,
                 &restore_i,
@@ -158,6 +160,7 @@ pub fn run() {
                     "show" => native_hub::open(app),
                     "music" => native_hub::open_music(app),
                     "games" => native_hub::open_games(app),
+                    "tasks" => native_hub::open_tasks(app),
                     // Desktop-layer work can create windows and wait on them; inside a
                     // menu handler that would block (or deadlock) the main thread.
                     "pin" => {
@@ -280,6 +283,20 @@ pub fn run() {
                     if let Some(db) = probe.try_state::<db::DbState>() {
                         let _ = pin::open_pin(&probe, &db, None, true);
                     }
+                });
+            }
+            if std::env::args().any(|a| a == shell_recovery::AGAIN) {
+                thread::spawn(|| {
+                    thread::sleep(std::time::Duration::from_secs(9));
+                    #[cfg(windows)]
+                    native_bar::notch_toast("Desktop Hub is back", "It stopped by accident and started again", "refresh");
+                });
+            }
+            // LUCENT_PROBE_CRASH=<seconds> (testing): stops as a crash does
+            if let Some(s) = std::env::var("LUCENT_PROBE_CRASH").ok().and_then(|s| s.parse().ok()) {
+                thread::spawn(move || {
+                    thread::sleep(std::time::Duration::from_secs(s));
+                    std::process::abort();
                 });
             }
             boot_log::step("setup:main_window");

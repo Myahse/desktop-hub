@@ -1036,6 +1036,9 @@ mod imp {
         /// Running average of the level (to hear beats against) and the last beat time.
         wave_avg: f32,
         wave_last_beat: f32,
+        /// Which of the Christmas lights are out now: the next ones at every step.
+        lights_step: u32,
+        lights_at: Instant,
         /// The crest's flash on a beat (0..1, fades).
         wave_flash: f32,
         /// When the click-through outline was last handed to Windows (see bulge.rs).
@@ -2645,6 +2648,7 @@ mod imp {
                 self.paint_tint(dc, s, fill_r.as_ref(), edge_r.as_ref());
             }
             self.paint_wave_colour(dc);
+            self.paint_lights(dc);
             self.paint_snow(dc);
         }
 
@@ -3665,6 +3669,7 @@ mod imp {
                 }
                 WM_TIMER => {
                     self.refresh_trash(false);
+                    self.lights_tick();
                     self.follow_pointer();
                     self.idle_trim();
                     self.momo_perch();
@@ -4068,6 +4073,8 @@ mod imp {
                 wave_beats: Vec::new(),
                 wave_avg: 0.0,
                 wave_last_beat: -1.0,
+                lights_step: 0,
+                lights_at: Instant::now(),
                 wave_flash: 0.0,
                 region_at: None,
                 drawn_sig: 0,

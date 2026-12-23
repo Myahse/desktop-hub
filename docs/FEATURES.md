@@ -176,6 +176,14 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 
 - **Low-memory warning** in the island: when free RAM stays under 3 GB (a tenth of the RAM on smaller PCs), it says how much is left and which app uses the most; click it to free some. At most every 15 minutes, never over a full-screen app.
 
+## New in 0.3.21
+
+- **Tasks has its own window**, like Music and Games: your to-dos, the apps that are open with the RAM each one uses, and the apps you used lately. Three lists side by side in a wide window, two or one at a time in a narrow one. Pin it to the desktop or fill the screen (F11). Open it from the Hub, the tray menu, or by typing "tasks" in the search.
+- **It comes back after a crash**: if Desktop Hub ever stops by accident, it starts again by itself within seconds, with the desktop as it was. Quit it, end it in the Task Manager or update it, and it stays away. After three crashes in ten minutes it stops trying, and Windows' own desktop is there.
+- **A much lighter Games window**: the Grid and Xbox layouts needed up to 500 MB while the pictures appeared; now about 150 MB.
+- **Christmas lights** along the taskbar, blinking with the music. By themselves from 1 December to 6 January; Hub → Settings → Christmas lights switches them on or off.
+- **Momo dresses for Christmas**: a Santa hat and a green scarf in everything he does, by themselves on the same days. Hub → Settings, or a right click on Momo, puts them on or off.
+
 ## New in 0.3.20
 
 - **A click plays the whole song**: with the Spotify app on this PC, a click on any song starts it there while Spotify stays out of sight; no account to link. The same artist's songs come next, in Spotify's order, not shuffled. Your own files play right away. Without Spotify, a 30-second sample plays inside Music, with an "Open in…" button.

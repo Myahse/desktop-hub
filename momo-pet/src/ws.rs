@@ -37,9 +37,12 @@ pub struct Event {
     /// for "widgets" / "perch": screen rectangles [left, top, right, bottom]
     #[serde(default)]
     pub rects: Option<Vec<[f32; 4]>>,
+    /// for "clothes": his Christmas clothes on or off
+    #[serde(default)]
+    pub on: Option<bool>,
 }
 
-pub const KNOWN: &[&str] = &["ping", "wave", "hello", "notify", "happy", "jump", "dance", "sleep", "hide", "open_folder", "guitar", "glasses", "music", "eat", "coffee", "walk_to", "game_start", "game_over", "usb", "download_done", "new_song", "drop", "quit", "subscribe", "say", "ask", "note", "memory", "brain_setup", "widgets", "perch", "perch_end"];
+pub const KNOWN: &[&str] = &["ping", "wave", "hello", "notify", "happy", "jump", "dance", "sleep", "hide", "open_folder", "guitar", "glasses", "music", "eat", "coffee", "walk_to", "game_start", "game_over", "usb", "download_done", "new_song", "drop", "quit", "subscribe", "say", "ask", "note", "memory", "brain_setup", "widgets", "perch", "perch_end", "clothes"];
 
 pub fn start(tx: Sender<Event>) {
     std::thread::spawn(move || {

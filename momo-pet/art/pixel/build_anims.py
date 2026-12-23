@@ -246,3 +246,6 @@ def write(name, frames, fps, looping, view):
 
 if __name__ == "__main__":
     main()
+    # his Christmas clothes go over the new frames
+    import xmas
+    xmas.main()

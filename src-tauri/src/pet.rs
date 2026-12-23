@@ -115,6 +115,34 @@ pub fn shijima_set_enabled(app: AppHandle, enabled: bool) -> Result<ShijimaStatu
     Ok(ShijimaStatus { enabled, running: enabled && crate::native::desktop_active(), mascots: vec!["Momo".into()] })
 }
 
+/// What Momo keeps between runs, his choice of clothes with it.
+fn soul_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("MomoPet").join("soul.json"))
+}
+
+fn soul() -> Option<serde_json::Map<String, serde_json::Value>> {
+    serde_json::from_str(&std::fs::read_to_string(soul_path()?).ok()?).ok()
+}
+
+/// Whether he wears his Christmas clothes: as chosen (here or in his own menu), else for the holidays.
+pub fn dressed() -> bool {
+    soul().and_then(|s| s.get("clothes")?.as_bool()).unwrap_or_else(crate::native_desk::snow::by_default)
+}
+
+pub fn dress(on: bool) {
+    if running_now() {
+        crate::momo_link::send_json(serde_json::json!({ "event": "clothes", "on": on }));
+        return;
+    }
+    // he isn't there: he finds it when he comes out
+    if let (Some(p), Some(mut s)) = (soul_path(), soul()) {
+        s.insert("clothes".into(), on.into());
+        if let Ok(t) = serde_json::to_string_pretty(&s) {
+            let _ = std::fs::write(p, t);
+        }
+    }
+}
+
 /// Lets Momo out (with desktop mode, when he's switched on).
 pub fn start(app: &AppHandle) {
     if !enabled(app) || running_now() {

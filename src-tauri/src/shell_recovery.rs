@@ -71,13 +71,77 @@ pub fn try_cli_recovery_from_args(args: &[String]) -> bool {
 }
 
 pub fn run_watchdog(pid: u32, state_dir: &Path) {
-    while process_alive(pid) {
-        thread::sleep(Duration::from_secs(1));
-    }
+    let code = wait_for_end(pid);
     if was_clean_shutdown(state_dir) {
         return;
     }
+    // Windows' own desktop first: whatever happens next, you are not left without one
     force_recover(state_dir);
+    if code.is_some_and(crashed_with) && may_start_again(state_dir, now_secs()) {
+        start_again();
+    }
+}
+
+/// The argument of a copy started after a crash.
+pub const AGAIN: &str = "--after-crash";
+/// It starts again at most this often in `WHILE` seconds: a crash at every start must not go
+/// round and round.
+const TIMES: usize = 3;
+const WHILE: u64 = 600;
+
+/// Waits until that program is gone; the code it ended with, when it can be known.
+#[cfg(windows)]
+fn wait_for_end(pid: u32) -> Option<u32> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, WaitForSingleObject, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE};
+    unsafe {
+        // (held open from the start: its code can still be read once it is gone)
+        if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false, pid) {
+            WaitForSingleObject(h, INFINITE);
+            let mut code = 0u32;
+            let known = GetExitCodeProcess(h, &mut code).is_ok();
+            let _ = CloseHandle(h);
+            return known.then_some(code);
+        }
+    }
+    while process_alive(pid) {
+        thread::sleep(Duration::from_secs(1));
+    }
+    None
+}
+
+#[cfg(not(windows))]
+fn wait_for_end(_pid: u32) -> Option<u32> {
+    None
+}
+
+/// Whether a program that ended with this code crashed (an error of Windows' own: 0xC…).
+/// Ended by you, the Task Manager, an update or Windows shutting down, it stays away.
+fn crashed_with(code: u32) -> bool {
+    // Ctrl+C, and a start refused while Windows shuts down
+    code >> 28 == 0xC && !matches!(code, 0xC000_013A | 0xC000_0142 | 0xC000_026B)
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Counts the restarts (in "restarts.txt"); false when there were too many lately.
+fn may_start_again(dir: &Path, now: u64) -> bool {
+    let path = dir.join("restarts.txt");
+    let mut before: Vec<u64> = fs::read_to_string(&path).unwrap_or_default().lines().filter_map(|l| l.parse().ok()).filter(|t| *t <= now && now - *t < WHILE).collect();
+    if before.len() >= TIMES {
+        return false;
+    }
+    before.push(now);
+    // (not written down: better not to start than to go round for ever)
+    fs::write(&path, before.iter().map(|t| t.to_string()).collect::<Vec<_>>().join("\n")).is_ok()
+}
+
+fn start_again() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = Command::new(exe).args(["--desktop", AGAIN]).env_remove("LUCENT_PROBE_CRASH").spawn();
+    }
 }
 
 /// Remember app data dir for optional recovery helpers (watchdog uses marker files).
@@ -86,6 +150,11 @@ pub fn install_exit_guard(data_dir: PathBuf) {
 }
 
 fn spawn_watchdog(data_dir: &Path) {
+    // one is enough, however often desktop mode starts: it stays until this program ends
+    static WATCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if WATCHED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     let pid = std::process::id();
 
     #[cfg(windows)]
@@ -251,3 +320,28 @@ Remove-Item $hidden -ErrorAction SilentlyContinue
 
 #[cfg(not(windows))]
 fn spawn_powershell_watchdog(_pid: u32, _data_dir: &Path) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_crash_starts_it_again() {
+        // a panic that can't unwind, an access violation
+        assert!(crashed_with(0xC000_0409) && crashed_with(0xC000_0005));
+        // quit, ended by the Task Manager or a script, by a debugger, Ctrl+C
+        for code in [0, 1, u32::MAX, 0x4001_0004, 0xC000_013A] {
+            assert!(!crashed_with(code), "{code:x}");
+        }
+    }
+
+    #[test]
+    fn it_does_not_go_round_for_ever() {
+        let dir = std::env::temp_dir().join(format!("hub-restarts-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!([1000, 1010, 1020, 1030].map(|t| may_start_again(&dir, t)), [true, true, true, false]);
+        // later it may again
+        assert!(may_start_again(&dir, 1000 + WHILE));
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

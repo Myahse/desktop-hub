@@ -109,11 +109,15 @@ pub struct Images {
     used: HashMap<String, u64>,
     frame: u64,
     tx: mpsc::Sender<String>,
+    /// Asks for another frame.
+    again: Arc<dyn Fn() + Send + Sync>,
     inbox: Arc<Mutex<Vec<(String, Option<Vec<u8>>)>>>,
 }
 
 impl Images {
-    pub fn new(wake: impl Fn() + Send + 'static) -> Self {
+    pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+        let again = wake.clone();
         let (tx, rx) = mpsc::channel::<String>();
         let inbox: Arc<Mutex<Vec<(String, Option<Vec<u8>>)>>> = Arc::new(Mutex::new(Vec::new()));
         let out = inbox.clone();
@@ -131,12 +135,23 @@ impl Images {
                 wake();
             }
         });
-        Self { map: HashMap::new(), used: HashMap::new(), frame: 0, tx, inbox }
+        Self { map: HashMap::new(), used: HashMap::new(), frame: 0, tx, again, inbox }
     }
 
     /// Takes finished downloads; true when something new is ready.
     pub fn take(&mut self, gfx: &Gfx) -> bool {
-        let done: Vec<_> = self.inbox.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default();
+        let done: Vec<_> = match self.inbox.lock() {
+            // a few at a time: the graphics driver opens a big buffer for each one that is
+            // sent up in the same frame, and keeps them
+            Ok(mut v) => {
+                let n = v.len().min(AT_ONCE);
+                v.drain(..n).collect()
+            }
+            Err(_) => Vec::new(),
+        };
+        if self.inbox.lock().is_ok_and(|v| !v.is_empty()) {
+            (self.again)();
+        }
         let any = !done.is_empty();
         for (url, bytes) in done {
             let most = sized(&url).0;
@@ -191,6 +206,8 @@ impl Images {
     }
 }
 
+/// The most pictures taken in one frame.
+const AT_ONCE: usize = 2;
 /// The most pictures kept once they are out of sight.
 const KEEP: usize = 70;
 
@@ -390,6 +407,17 @@ impl<'a> Ui<'a> {
     /// placeholder while it loads.
     pub fn image(&mut self, url: &str, r: D2D_RECT_F, radius: f32) -> bool {
         let bmp = self.images.get(url);
+        if let Some(b) = &bmp {
+            let size = unsafe { b.GetSize() };
+            let (aw, ah) = (r.right - r.left, r.bottom - r.top);
+            if size.width > 0.0 && size.height > 0.0 && aw > 0.0 && ah > 0.0 {
+                let k = (size.width / aw).min(size.height / ah);
+                let (sw, sh) = (aw * k, ah * k);
+                if Gfx::fill_bitmap(self.dc, b, &rounded(r, radius), rect((size.width - sw) / 2.0, (size.height - sh) / 2.0, sw, sh)) {
+                    return true;
+                }
+            }
+        }
         if !self.gfx.push_rounded_clip(self.dc, rounded(r, radius)) {
             return false;
         }

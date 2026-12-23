@@ -17,6 +17,20 @@ use windows_numerics::Vector2;
 pub(super) const HEAD: f32 = 68.0;
 /// How high the bump rises at rest under the pointer, in DIPs.
 const BULGE_H: f32 = 9.0;
+/// The Christmas lights: their colours, and how far apart they hang (DIPs).
+const LIGHTS: [(u8, u8, u8); 5] = [(255, 69, 58), (255, 200, 60), (52, 211, 100), (74, 158, 255), (255, 110, 199)];
+const LIGHTS_APART: f32 = 26.0;
+
+/// Every third light is out, another one at each step.
+fn light_lit(i: usize, step: u32) -> bool {
+    (i + step as usize) % 3 != 0
+}
+
+/// How far the string hangs down, `x` along it: held up between every two lights.
+fn light_sag(x: f32) -> f32 {
+    let u = (x / (2.0 * LIGHTS_APART)).fract();
+    0.8 + 3.4 * (1.0 - (2.0 * u - 1.0).powi(2))
+}
 /// How high the music wave swells on a loud beat, in DIPs.
 const WAVE_H: f32 = 34.0;
 
@@ -125,6 +139,11 @@ impl Bar {
                 self.wave_beats.remove(0);
             }
             self.wave_last_beat = t;
+            // the lights change with the beat, but not so fast that they flicker
+            if self.lights_at.elapsed().as_millis() > 330 {
+                self.lights_step = self.lights_step.wrapping_add(1);
+                self.lights_at = std::time::Instant::now();
+            }
             self.wave_flash = self.wave_flash.max(strength);
         }
         self.wave_flash *= (-dt * 5.0).exp();
@@ -278,6 +297,73 @@ impl Bar {
         let u = (x - self.bulge_cx()) / self.bulge_half();
         let k = if u.abs() < 1.0 { 0.5 + 0.5 * (std::f32::consts::PI * u).cos() } else { 0.0 };
         (self.bulge_a.max(0.0) * BULGE_H * k + self.wave_lift(x)).min(HEAD - 1.0)
+    }
+
+    fn lights_on(&self) -> bool {
+        self.prefs.lights.unwrap_or_else(crate::native_desk::snow::by_default)
+    }
+
+    /// Twice a second: without music the lights change slowly by themselves.
+    pub(super) fn lights_tick(&mut self) {
+        if !self.visible || self.fullscreen || !self.lights_on() || self.lights_at.elapsed().as_millis() < 1400 || crate::native_desk::snow::still() {
+            return;
+        }
+        self.lights_step = self.lights_step.wrapping_add(1);
+        self.lights_at = std::time::Instant::now();
+        // (what moves already draws them)
+        if !self.moving {
+            let before = std::mem::replace(&mut self.wave_only, true);
+            self.render();
+            self.wave_only = before;
+        }
+    }
+
+    /// A string of little coloured lights along the top edge, behind the icons.
+    pub(super) fn paint_lights(&self, dc: &ID2D1DeviceContext) {
+        use windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE;
+        use windows_numerics::Vector2;
+        if !self.lights_on() {
+            return;
+        }
+        let (w, rad) = (self.rects.width, self.m.h / 2.0);
+        let (left, right) = (rad * 0.7, w - rad * 0.7);
+        let Some(string) = self.gfx.solid(rgba(22, 60, 40, 0.95)) else { return };
+        let y = |x: f32| crate::native_desk::snow::corner_drop(x, 0.0, w, rad) - self.lift_at(x) + light_sag(x - left);
+        let dot = |x: f32, y: f32, rx: f32, ry: f32| D2D1_ELLIPSE { point: Vector2 { X: x, Y: y }, radiusX: rx, radiusY: ry };
+        unsafe {
+            let n = ((right - left) / 6.0).ceil().max(1.0) as usize;
+            let at = |i: usize| left + (right - left) * i as f32 / n as f32;
+            for i in 0..n {
+                let (a, b) = (at(i), at(i + 1));
+                dc.DrawLine(Vector2 { X: a, Y: y(a) }, Vector2 { X: b, Y: y(b) }, &string, 1.1, None);
+            }
+            let mut x = left + LIGHTS_APART / 2.0;
+            let mut i = 0usize;
+            while x < right {
+                let (r, g, b) = LIGHTS[i % LIGHTS.len()];
+                let top = y(x);
+                let lit = light_lit(i, self.lights_step);
+                if lit {
+                    // its glow
+                    for (size, a) in [(8.5, 0.10), (6.0, 0.20)] {
+                        if let Some(c) = self.gfx.solid(rgba(r, g, b, a)) {
+                            dc.FillEllipse(&dot(x, top + 4.6, size, size), &c);
+                        }
+                    }
+                }
+                dc.FillEllipse(&dot(x, top + 1.0, 1.7, 1.5), &string);
+                if let Some(c) = self.gfx.solid(rgba(r, g, b, if lit { 1.0 } else { 0.38 })) {
+                    dc.FillEllipse(&dot(x, top + 5.0, 2.6, 3.7), &c);
+                }
+                if lit {
+                    if let Some(c) = self.gfx.solid(rgba(255, 255, 255, 0.75)) {
+                        dc.FillEllipse(&dot(x - 0.7, top + 4.2, 0.8, 1.3), &c);
+                    }
+                }
+                x += LIGHTS_APART;
+                i += 1;
+            }
+        }
     }
 
     /// The snow lying along the top of the bar; it rides the wave and the bump.
