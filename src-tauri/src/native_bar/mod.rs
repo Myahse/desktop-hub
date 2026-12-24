@@ -3780,10 +3780,6 @@ mod imp {
                     self.glass_message(msg, wparam.0);
                     Some(LRESULT(0))
                 }
-                WM_TIMER if wparam.0 == clear::TIMER_GLASS => {
-                    self.glass_message(msg, 0);
-                    Some(LRESULT(0))
-                }
                 WM_TIMER => {
                     if self.glass_look() {
                         self.glass_again(true);
@@ -4249,7 +4245,10 @@ mod imp {
                     (b.moving || b.tween.is_some(), light)
                 })
                 .unwrap_or((false, false));
-                if bar_moves || island_moves {
+                // (a window is moved about behind the glass: that is followed at every picture
+                // the screen shows, whatever else moves)
+                let follows = with_bar(|b| b.glass_follows()).unwrap_or(false);
+                if bar_moves || island_moves || follows {
                     while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                         if msg.message == WM_QUIT {
                             break 'run;
@@ -4261,7 +4260,7 @@ mod imp {
                     with_bar(|b| {
                         if bar_moves {
                             b.frame();
-                        } else {
+                        } else if island_moves {
                             let t0 = Instant::now();
                             b.island_frame();
                             let t1 = Instant::now();
@@ -4282,7 +4281,8 @@ mod imp {
                     let budget = Duration::from_micros(if music_only { 40_000 } else { 16_600 });
                     loop {
                         let _ = DwmFlush();
-                        if frame_at.elapsed() + Duration::from_millis(2) >= budget {
+                        with_bar(|b| b.glass_follow());
+                        if !(bar_moves || island_moves) || frame_at.elapsed() + Duration::from_millis(2) >= budget {
                             break;
                         }
                     }

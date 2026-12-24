@@ -147,6 +147,10 @@ impl Back {
             self.shown = None;
             Wall::load(gfx)
         });
+        if to.is_some() {
+            // (it may come over another window at any moment, and has to bend it at once)
+            BEHIND.set(covered(hwnd).1);
+        }
         let m = info.rcMonitor;
         let at = (win.left, win.top);
         let (Some(lens), Some(place)) = (&wall.lens, wall.place(&m, at)) else { return };

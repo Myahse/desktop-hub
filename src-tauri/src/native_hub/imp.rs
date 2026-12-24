@@ -33,6 +33,8 @@ pub enum Start {
     Page(usize),
 }
 const TIMER_FRAME: usize = 1;
+/// (Windows counts in steps of 15.6 ms: 16 would be every other one)
+const FRAME_MS: u32 = 15;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 /// Height of the title bar and width of the channels column, in DIPs.
@@ -572,7 +574,7 @@ impl Hub {
         let animating = busy || self.shell.busy || self.page != page_before;
         // Animations get frames; slow changes (a progress line) a few a second;
         // otherwise nothing is drawn until something happens.
-        let interval = if animating { Some(16) } else { wake };
+        let interval = if animating { Some(FRAME_MS) } else { wake };
         unsafe {
             match interval {
                 Some(ms) if self.timer_ms != Some(ms) => {

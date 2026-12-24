@@ -176,6 +176,13 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 
 - **Low-memory warning** in the island: when free RAM stays under 3 GB (a tenth of the RAM on smaller PCs), it says how much is left and which app uses the most; click it to free some. At most every 15 minutes, never over a full-screen app.
 
+## New in 0.3.23
+
+- **The glass keeps up**: when a window moves behind the taskbar, its panels or the island, their edges follow it at the screen's own speed (about 230 times a second on a 240 Hz screen), also while music plays; before, 25 to 60 times.
+- **Livelier behind the glass**: a video or a page that scrolls there is bent up to 120 times a second instead of 30. A still window costs nothing.
+- **Smoother dragging**: the Hub, Music, Games and Tasks no longer stop for a moment again and again while you drag them over another window.
+- **Smoother animations** in those windows: about twice as many pictures a second.
+
 ## New in 0.3.22
 
 - **Music opens by itself** when a song starts in a music app (Spotify, Apple Music, Deezer…): beside what you are doing, your keyboard stays where it is. Close it and it stays closed until the music has stopped for two minutes; never touched, it leaves by itself five minutes after the music ends. Over a game or a full-screen app it waits until you leave it. Hub → Settings → Open Music when a song plays.

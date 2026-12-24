@@ -6,6 +6,7 @@ use super::lens::{Lens, Place, Rim};
 use crate::native_bar::gfx::Gfx;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use windows::core::{Interface, Result};
 use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Graphics::Capture::{Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
@@ -22,8 +23,9 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 /// Sent to the glass window when what is behind it has changed.
 pub const WM_CHANGED: u32 = WM_APP + 94;
 
-/// The least time between two pictures of the same window (in 100 ns): 30 a second.
-const EVERY: i64 = 333_333;
+/// The least time between two pictures of the same window (in 100 ns): 120 a second (only
+/// when it changes: a still window sends none, a film as many as it has).
+const EVERY: i64 = 83_333;
 
 /// The live picture of one window.
 pub struct Live {
@@ -149,13 +151,20 @@ pub struct Watch {
     refused: Vec<isize>,
     /// Asked for with another reach: they take over once their picture is there.
     next: Vec<Live>,
+    /// How far into each window the glass saw last, and when that last changed.
+    saw: Vec<(isize, (i32, i32))>,
+    moved: Option<Instant>,
 }
+
+/// The glass, or what is behind it, moved less than this ago: it is still moving.
+const STILL: Duration = Duration::from_millis(1000);
 
 impl Watch {
     pub fn clear(&mut self) {
         self.live.clear();
         self.next.clear();
         self.refused.clear();
+        self.saw.clear();
     }
 
     /// Follows these windows and no others, for the window `glass`; with each, the part of
@@ -167,35 +176,59 @@ impl Watch {
         self.live.retain(|l| wanted(l.hwnd));
         self.next.retain(|l| wanted(l.hwnd));
         self.refused.retain(|h| wanted(*h));
+        self.saw.retain(|s| wanted(s.0));
         let mut changed = self.live.len() != before;
         for (h, part) in want {
             if self.refused.contains(h) {
                 continue;
             }
-            let Some(need) = frame(*h).map(|win| reach(&win, part)) else { continue };
-            let has = |all: &[Live]| all.iter().find(|l| l.hwnd == *h).map(|l| does(l.reach, need));
+            let Some(win) = frame(*h) else { continue };
+            let need = reach(&win, part);
+            match self.saw.iter_mut().find(|s| s.0 == *h) {
+                Some(s) if s.1 != need => (s.1, self.moved) = (need, Some(Instant::now())),
+                Some(_) => {}
+                None => self.saw.push((*h, need)),
+            }
+            // (asking takes a moment: while something moves, once, for the whole window,
+            // rather than again and again for a bit more of it)
+            let moving = self.moved.is_some_and(|t| t.elapsed() < STILL);
+            let whole = (win.right - win.left, win.bottom - win.top);
+            let has = |all: &[Live]| all.iter().find(|l| l.hwnd == *h).map(|l| if moving { l.reach.0 >= need.0 && l.reach.1 >= need.1 } else { does(l.reach, need) });
             let (now, soon) = (has(&self.live), has(&self.next));
             if now == Some(true) {
                 self.next.retain(|l| l.hwnd != *h);
             } else if soon != Some(true) {
                 self.next.retain(|l| l.hwnd != *h);
-                match Live::new(gfx, *h, glass, roomy(need)) {
+                match Live::new(gfx, *h, glass, if moving { whole } else { roomy(need) }) {
                     Ok(l) if now.is_some() => self.next.push(l),
                     Ok(l) => self.live.push(l),
                     Err(_) => self.refused.push(*h),
                 }
             }
         }
-        for mut l in std::mem::take(&mut self.next) {
-            if l.look(gfx) {
-                self.live.retain(|o| o.hwnd != l.hwnd);
-                self.live.push(l);
-                changed = true;
-            } else {
-                self.next.push(l);
-            }
-        }
         self.live.sort_by_key(|l| want.iter().position(|w| w.0 == l.hwnd));
+        changed | self.look(gfx)
+    }
+
+    /// Is there a new picture to be taken?
+    pub fn waiting(&self) -> bool {
+        self.live.iter().chain(&self.next).any(|l| l.told.load(Ordering::SeqCst))
+    }
+
+    /// Takes the newest pictures. True if there were any.
+    pub fn look(&mut self, gfx: &Gfx) -> bool {
+        let mut changed = false;
+        for mut l in std::mem::take(&mut self.next) {
+            if !l.look(gfx) {
+                self.next.push(l);
+                continue;
+            }
+            match self.live.iter_mut().find(|o| o.hwnd == l.hwnd) {
+                Some(o) => *o = l,
+                None => self.live.push(l),
+            }
+            changed = true;
+        }
         for l in &mut self.live {
             changed |= l.look(gfx);
         }

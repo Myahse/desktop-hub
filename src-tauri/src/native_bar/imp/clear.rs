@@ -8,12 +8,10 @@ use crate::native_hub::behind::{known, Wall, Watch};
 use crate::native_hub::lens::{Place, Rim, Waves};
 use crate::native_hub::ui;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
-use windows::Win32::UI::WindowsAndMessaging::{EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, WINEVENT_OUTOFCONTEXT};
+use windows::Win32::UI::WindowsAndMessaging::{EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, WINEVENT_OUTOFCONTEXT};
 
 /// A window came to the front, or is being moved (wParam: 1 begins, 2 ends).
 pub(super) const WM_APP_WINDOWS: u32 = WM_APP + 59;
-/// Follows windows while they move.
-pub(super) const TIMER_GLASS: usize = 9;
 
 pub(super) const BAR: usize = 0;
 pub(super) const ISLAND: usize = 1;
@@ -118,7 +116,9 @@ unsafe extern "system" fn on_window(_: HWINEVENTHOOK, event: u32, _: HWND, objec
         let what = match event {
             EVENT_SYSTEM_MOVESIZESTART => 1,
             EVENT_SYSTEM_MOVESIZEEND => 2,
-            _ => 0,
+            EVENT_SYSTEM_FOREGROUND | EVENT_SYSTEM_MINIMIZESTART | EVENT_SYSTEM_MINIMIZEEND => 0,
+            // (menus, every click…)
+            _ => return,
         };
         let h = BAR_HWND.load(Ordering::SeqCst);
         let _ = PostMessageW(Some(HWND(h as *mut _)), WM_APP_WINDOWS, WPARAM(what), LPARAM(0));
@@ -236,7 +236,7 @@ impl Bar {
         self.clear.draw(&self.gfx, PANEL, &mut p.layer, p.hwnd, &self.mon, win, rim, None, fresh)
     }
 
-    /// WM_APP_WINDOWS, the timer it sets, and new live pictures.
+    /// WM_APP_WINDOWS, and new live pictures.
     pub(super) fn glass_message(&mut self, msg: u32, what: usize) {
         if msg == WM_APP_WINDOWS {
             match what {
@@ -246,18 +246,47 @@ impl Bar {
             }
             // (Windows' own animations, too)
             self.clear.until = Some(Instant::now() + Duration::from_millis(450));
-            unsafe { SetTimer(Some(self.hwnd), TIMER_GLASS, 15, None) };
-        } else if msg == WM_TIMER {
-            // (a window that went while it was being moved never says it ended)
-            let held = |k| unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(k) } < 0;
-            if self.clear.dragged && !held(1) && !held(2) && self.clear.until.is_none_or(|t| t.elapsed() > Duration::from_secs(20)) {
-                self.clear.dragged = false;
-            }
+            let fresh = self.glass_look();
+            self.glass_again(fresh);
+        } else if self.clear.watch.waiting() && self.clear.watch.look(&self.gfx) {
+            self.glass_again(true);
         }
-        if msg == WM_TIMER && !self.clear.dragged && self.clear.until.is_none_or(|t| Instant::now() > t) {
-            let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_GLASS) };
+    }
+
+    /// Is a window being moved, so that the glass has to keep up with it?
+    pub(super) fn glass_follows(&self) -> bool {
+        self.clear.hook.is_some() && (self.clear.dragged || self.clear.until.is_some_and(|t| Instant::now() < t))
+    }
+
+    /// Called at every picture the screen shows, while anything moves.
+    pub(super) fn glass_follow(&mut self) {
+        if !self.glass_follows() {
+            return self.glass_message(0, 0);
         }
+        // (a window that went while it was being moved never says it ended)
+        let held = |k| unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(k) } < 0;
+        if self.clear.dragged && !held(1) && !held(2) && self.clear.until.is_none_or(|t| t.elapsed() > Duration::from_secs(20)) {
+            self.clear.dragged = false;
+        }
+        let t0 = Instant::now();
         let fresh = self.glass_look();
         self.glass_again(fresh);
+        probe_glass(t0.elapsed());
+    }
+}
+
+/// LUCENT_PROBE_GLASS=1 (testing): how often the glass follows, and how long that takes.
+fn probe_glass(took: Duration) {
+    static ACC: Mutex<(Option<Instant>, u32, Duration, Duration)> = Mutex::new((None, 0, Duration::ZERO, Duration::ZERO));
+    if std::env::var_os("LUCENT_PROBE_GLASS").is_none() {
+        return;
+    }
+    let Ok(mut a) = ACC.lock() else { return };
+    let since = *a.0.get_or_insert_with(Instant::now);
+    (a.1, a.2, a.3) = (a.1 + 1, a.2 + took, a.3.max(took));
+    let s = since.elapsed().as_secs_f32();
+    if s >= 1.0 {
+        crate::boot_log::step(&format!("glass follows {:.0}/s, {:.2} ms each, worst {:.2}", a.1 as f32 / s, a.2.as_secs_f32() * 1000.0 / a.1 as f32, a.3.as_secs_f32() * 1000.0));
+        *a = (None, 0, Duration::ZERO, Duration::ZERO);
     }
 }

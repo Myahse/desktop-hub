@@ -33,6 +33,8 @@ const WM_PIN: u32 = WM_APP + 85;
 /// To the small player, or back.
 const WM_SMALL: u32 = WM_APP + 84;
 const TIMER_FRAME: usize = 1;
+/// (Windows counts in steps of 15.6 ms: 16 would be every other one)
+const FRAME_MS: u32 = 15;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 /// Puts it away: to the taskbar, or back onto the desktop when pinned.
@@ -830,7 +832,7 @@ impl App {
                 }
             }
         }
-        let interval = if ui.busy { Some(16) } else { ui.wake };
+        let interval = if ui.busy { Some(FRAME_MS) } else { ui.wake };
         self.interactive = std::mem::take(&mut ui.interactive);
         self.hand = ui.hand;
         let _ = self.layer.end(&self.gfx);
