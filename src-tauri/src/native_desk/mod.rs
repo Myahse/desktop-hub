@@ -1,11 +1,13 @@
 //! Native desktop widgets: one Direct2D window lying just above the wallpaper (your apps
-//! always cover it), drawing every widget of the saved layout on frosted wallpaper glass,
+//! always cover it), drawing every widget of the saved layout on clear glass whose edges bend the wallpaper,
 //! with macOS-style editing (right-click or "Edit widgets": move, resize, remove, add from
 //! a native gallery). Widgets themselves live in `widgets/` and use the toolkit in `kit`.
 
 pub mod kit;
 #[cfg(windows)]
 pub mod snow;
+#[cfg(windows)]
+pub mod snowball;
 pub mod weather;
 pub mod widgets;
 
@@ -16,6 +18,20 @@ use tauri::AppHandle;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static HWND_RAW: AtomicIsize = AtomicIsize::new(0);
+/// The window with the icons and widgets, if it is there (0: not).
+pub fn window() -> isize {
+    HWND_RAW.load(Ordering::SeqCst)
+}
+
+/// Where its icons and widgets are (left, top, right, bottom on the screen).
+static SHOWS: Mutex<Vec<[i32; 4]>> = Mutex::new(Vec::new());
+
+/// Does one of its icons or widgets show in this part of the screen?
+#[cfg(windows)]
+pub fn shows_at(r: &windows::Win32::Foundation::RECT) -> bool {
+    window() != 0 && SHOWS.lock().is_ok_and(|s| s.iter().any(|p| p[0] < r.right && p[2] > r.left && p[1] < r.bottom && p[3] > r.top))
+}
+
 static EDIT_ASK: AtomicBool = AtomicBool::new(false);
 static GALLERY_ASK: AtomicBool = AtomicBool::new(false);
 static RELOAD_ASK: AtomicBool = AtomicBool::new(false);
@@ -149,6 +165,8 @@ mod imp {
     use super::*;
     use crate::desktop_layout::{DesktopLayout, DesktopTile};
     use crate::native_bar::gfx::{rect, rgba, rounded, Gfx, PartsLayer as Layer};
+    use crate::native_hub::behind::Wall;
+    use crate::native_hub::lens::{Place, Rim};
     use serde_json::Value;
     use std::cell::RefCell;
     use std::time::{Duration, Instant};
@@ -156,7 +174,7 @@ mod imp {
     use windows::core::w;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
-    use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap1, ID2D1BitmapBrush1, ID2D1DeviceContext};
+    use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap1, ID2D1DeviceContext};
     use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, HGDIOBJ, RGN_OR};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -299,7 +317,13 @@ mod imp {
         pressed: Option<Target>,
         focus: Option<(String, u32)>,
         drag: Option<Drag>,
-        wall: Option<(String, Option<ID2D1Bitmap1>)>,
+        /// The wallpaper, for the glass to bend (while there is some), and what was drawn of
+        /// each piece last.
+        wall: Option<crate::native_hub::behind::Wall>,
+        wall_checked: Option<Instant>,
+        bent: Vec<(Rim, Place)>,
+        /// The pieces of glass of the frame being painted: where, how round.
+        glass: Vec<(D2D_RECT_F, f32)>,
         images: HashMap<String, Option<ID2D1Bitmap1>>,
         last_paint: HashMap<String, Instant>,
         caret_at: Instant,
@@ -358,6 +382,7 @@ mod imp {
             .map_err(|e| e.to_string())?;
             HWND_RAW.store(hwnd.0 as isize, Ordering::SeqCst);
             let gfx = Gfx::new().map_err(|e| e.to_string())?;
+            crate::native_hub::ui::read_wallpaper(&gfx);
             let layer = Layer::new(&gfx, hwnd).map_err(|e| e.to_string())?;
             let dpi = GetDpiForWindow(hwnd);
             let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
@@ -384,6 +409,9 @@ mod imp {
                 focus: None,
                 drag: None,
                 wall: None,
+                wall_checked: None,
+                bent: Vec::new(),
+                glass: Vec::new(),
                 images: HashMap::new(),
                 last_paint: HashMap::new(),
                 caret_at: Instant::now(),
@@ -681,30 +709,53 @@ mod imp {
 
         // —— drawing ——
 
-        fn ensure_wall(&mut self) {
-            let Some(path) = crate::desktop_icons::wallpaper_path() else { return };
-            if self.wall.as_ref().is_some_and(|(p, _)| *p == path) {
+        /// The curved edges of the pieces of glass, under everything: each is a small picture
+        /// of its own, drawn again only when it moves.
+        fn bend_edges(&mut self) {
+            if self.glass.is_empty() {
+                (self.wall, self.wall_checked) = (None, None);
+                self.bent.clear();
+                self.layer.sheets(&self.gfx, 0);
                 return;
             }
-            let (mw, mh) = ((self.mon.right - self.mon.left) as f32, (self.mon.bottom - self.mon.top) as f32);
-            let bmp = std::fs::read(&path).ok().and_then(|b| self.gfx.decode_max(&b, 960)).and_then(|full| self.gfx.blurred(&full, 640.0, 640.0 * mh / mw.max(1.0), 10.0));
-            self.wall = Some((path, bmp));
-        }
-
-        fn wall_brush(&self, dc: &ID2D1DeviceContext) -> Option<ID2D1BitmapBrush1> {
-            use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_BRUSH_PROPERTIES1, D2D1_EXTEND_MODE_CLAMP, D2D1_INTERPOLATION_MODE_LINEAR};
-            let bmp = self.wall.as_ref()?.1.as_ref()?;
-            unsafe {
-                let size = bmp.GetPixelSize();
-                if size.width == 0 {
-                    return None;
+            if self.wall.is_none() || self.wall_checked.is_none_or(|t| t.elapsed().as_secs() >= 5) {
+                self.wall_checked = Some(Instant::now());
+                let which = crate::native_hub::behind::which_wall();
+                if self.wall.as_ref().is_none_or(|w| w.which != which) {
+                    crate::native_hub::ui::read_wallpaper(&self.gfx);
+                    self.wall = Some(Wall::load(&self.gfx));
+                    self.bent.clear();
                 }
-                let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR };
-                let brush = dc.CreateBitmapBrush(bmp, Some(&props), None).ok()?;
-                let kx = self.dip_w() / size.width as f32;
-                let ky = ((self.mon.bottom - self.mon.top) as f32 / self.scale) / size.height as f32;
-                brush.SetTransform(&Matrix3x2 { M11: kx, M12: 0.0, M21: 0.0, M22: ky, M31: 0.0, M32: 0.0 });
-                Some(brush)
+            }
+            let Some(wall) = &self.wall else { return };
+            let k = self.scale;
+            let sheets = self.layer.sheets(&self.gfx, self.glass.len());
+            self.bent.truncate(sheets.len());
+            for (i, ((r, radius), sheet)) in self.glass.iter().zip(sheets).enumerate() {
+                let (x, y) = ((r.left * k).round(), (r.top * k).round());
+                let (w, h) = (((r.right - r.left) * k).round(), ((r.bottom - r.top) * k).round());
+                let at = (self.mon.left + x as i32, self.mon.top + y as i32);
+                let Some((lens, place)) = wall.lens.as_ref().and_then(|l| Some((l, wall.place(&self.mon, at)?))) else {
+                    // (a colour, tiles…: nothing to bend, and nothing of the last one stays)
+                    self.bent.clear();
+                    self.layer.sheets(&self.gfx, 0);
+                    return;
+                };
+                let rim = Rim { r: [0.0, 0.0, w, h], radius: radius * k, deep: (w.min(h) * 0.24).min(28.0 * k), clip: None };
+                if self.bent.get(i) == Some(&(rim, place)) {
+                    continue;
+                }
+                unsafe {
+                    let _ = sheet.on.SetOffsetX2(x);
+                    let _ = sheet.on.SetOffsetY2(y);
+                }
+                let win = RECT { left: at.0, top: at.1, right: at.0 + w as i32, bottom: at.1 + h as i32 };
+                if lens.draw(&self.gfx, sheet, (w.max(1.0) as u32, h.max(1.0) as u32), &[rim], None, place, &[], crate::native_hub::ui::light_at(&win, &self.mon)).is_ok() {
+                    match self.bent.get_mut(i) {
+                        Some(b) => *b = (rim, place),
+                        None => self.bent.push((rim, place)),
+                    }
+                }
             }
         }
 
@@ -726,7 +777,6 @@ mod imp {
             if let Some(d) = DATA.lock().ok().and_then(|g| g.clone()) {
                 self.data = d;
             }
-            self.ensure_wall();
             // pictures chosen in File Explorer (a widget's folder button)
             let picks = super::kit::take_picks();
             if !picks.is_empty() {
@@ -748,6 +798,14 @@ mod imp {
                 if let Some(bytes) = take_download(&url) {
                     let bmp = self.gfx.decode(&bytes);
                     self.images.insert(url, bmp);
+                }
+            }
+            if std::env::var_os("LUCENT_PROBE_MEM").is_some() {
+                use std::sync::atomic::{AtomicU64, Ordering};
+                static LAST: AtomicU64 = AtomicU64::new(0);
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 5);
+                if LAST.swap(now, Ordering::SeqCst) != now {
+                    crate::native_bar::gfx::mem_note(&format!("    desktop pictures {}", crate::native_bar::gfx::weigh(self.images.values().flatten())));
                 }
             }
             let (pw, ph) = ((self.mon.right - self.mon.left) as u32, (self.mon.bottom - self.mon.top) as u32);
@@ -807,6 +865,11 @@ mod imp {
             if self.layer.set_parts(&self.gfx, pw, ph, &px).is_err() {
                 return;
             }
+            if let Ok(mut s) = SHOWS.lock() {
+                let (l, t) = (self.mon.left, self.mon.top);
+                *s = px.iter().map(|r| [l + r.left, t + r.top, l + r.right, t + r.bottom]).collect();
+            }
+            self.glass.clear();
             self.hits.clear();
             let now = chrono::Local::now();
             let caret_on = (self.caret_at.elapsed().as_millis() / 530) % 2 == 0;
@@ -825,14 +888,13 @@ mod imp {
                 let Ok(dc) = self.layer.begin_part(*r, scale) else { continue };
                 let mut base = Matrix3x2::identity();
                 unsafe { dc.GetTransform(&mut base) };
-                let wall = self.wall_brush(&dc);
                 // each thing is drawn in the one part that holds it
                 if full || apps_box.is_some_and(|b| overlaps(b, *part)) {
-                    self.paint_apps(&dc, wall.as_ref());
+                    self.paint_apps(&dc);
                 }
                 for i in 0..n {
                     if full || view_boxes.get(i).is_some_and(|b| overlaps(*b, *part)) {
-                        self.paint_view(&dc, base, i, wall.as_ref(), now, caret_on);
+                        self.paint_view(&dc, base, i, now, caret_on);
                     }
                 }
                 if full || menu_box.is_some_and(|b| overlaps(b, *part)) {
@@ -842,16 +904,17 @@ mod imp {
                     self.paint_edit_bar(&dc);
                 }
                 if self.gallery.is_some() {
-                    self.paint_gallery(&dc, base, wall.as_ref(), now);
+                    self.paint_gallery(&dc, base, now);
                 }
                 self.layer.end_part(&dc);
             }
+            self.bend_edges();
             self.layer.commit(&self.gfx);
             self.update_region();
             self.dirty = false;
         }
 
-        fn paint_view(&mut self, dc: &ID2D1DeviceContext, base: Matrix3x2, i: usize, wall: Option<&ID2D1BitmapBrush1>, now: chrono::DateTime<chrono::Local>, caret_on: bool) {
+        fn paint_view(&mut self, dc: &ID2D1DeviceContext, base: Matrix3x2, i: usize, now: chrono::DateTime<chrono::Local>, caret_on: bool) {
             // `padded`: the widget is laid out for a card (keeps its inner margins);
             // `glass`: the card actually shows (off unless chosen for this widget).
             let (id, x, y, w, h, padded, glass) = {
@@ -863,14 +926,13 @@ mod imp {
             let dragging = self.drag.as_ref().is_some_and(|d| d.id == id && d.moved);
             unsafe {
                 if glass {
-                    // a soft shadow, the wallpaper frosted behind, a clear pane and a bright rim
-                    for (grow, dy, a) in [(10.0, 8.0, 0.05), (5.0, 5.0, 0.08), (1.5, 2.0, 0.12)] {
-                        if let Some(b) = self.gfx.solid(rgba(0, 0, 0, if dragging { a * 1.8 } else { a })) {
-                            dc.FillRoundedRectangle(&rounded(rect(x - grow, y - grow + dy, w + 2.0 * grow, h + 2.0 * grow), RADIUS + grow), &b);
+                    // a clear pane and a bright rim
+                    self.glass.push((card, RADIUS));
+                    if crate::native_hub::ui::bright() {
+                        // (its writing is white: a bright wallpaper needs more under it)
+                        if let Some(b) = self.gfx.solid(rgba(8, 28, 76, 0.46)) {
+                            dc.FillRoundedRectangle(&rounded(card, RADIUS), &b);
                         }
-                    }
-                    if let Some(bb) = wall {
-                        dc.FillRoundedRectangle(&rounded(card, RADIUS), bb);
                     }
                     if let Some(b) = self.gfx.gradient((x, y), (x + w * 0.4, y + h), &[(0.0, rgba(255, 255, 255, 0.2)), (0.55, rgba(255, 255, 255, 0.05)), (1.0, rgba(255, 255, 255, 0.1))]) {
                         dc.FillRoundedRectangle(&rounded(card, RADIUS), &b);
@@ -1141,7 +1203,7 @@ mod imp {
             self.region_key.clear();
         }
 
-        fn paint_apps(&mut self, dc: &ID2D1DeviceContext, wall: Option<&ID2D1BitmapBrush1>) {
+        fn paint_apps(&mut self, dc: &ID2D1DeviceContext) {
             let list = self.dapps.clone();
             use super::snow::{self, On};
             self.snow_drawn = snow::changed(On::Apps);
@@ -1184,12 +1246,7 @@ mod imp {
                             dc.FillRoundedRectangle(&rounded(rect(cx + 4.0, cy, APP_CELL_W - 8.0, APP_CELL_H - 4.0), 12.0), &b);
                         }
                     }
-                    if let Some(b) = self.gfx.solid(rgba(0, 0, 0, 0.18)) {
-                        dc.FillRoundedRectangle(&rounded(rect(tile.left, tile.top + 3.0, APP_TILE, APP_TILE), 16.0), &b);
-                    }
-                    if let Some(bb) = wall {
-                        dc.FillRoundedRectangle(&rounded(tile, 16.0), bb);
-                    }
+                    self.glass.push((tile, 16.0));
                     if let Some(b) = self.gfx.gradient((0.0, tile.top), (0.0, tile.bottom), &[(0.0, rgba(255, 255, 255, 0.28)), (1.0, rgba(255, 255, 255, 0.08))]) {
                         dc.FillRoundedRectangle(&rounded(tile, 16.0), &b);
                     }
@@ -1302,19 +1359,12 @@ mod imp {
             rect((self.dip_w() - w) / 2.0, sh - h - 100.0, w, h)
         }
 
-        fn paint_gallery(&mut self, dc: &ID2D1DeviceContext, base: Matrix3x2, wall: Option<&ID2D1BitmapBrush1>, now: chrono::DateTime<chrono::Local>) {
+        fn paint_gallery(&mut self, dc: &ID2D1DeviceContext, base: Matrix3x2, now: chrono::DateTime<chrono::Local>) {
             let sheet = self.gallery_rect();
             self.hits.insert(0, (sheet, Target::GalSheet));
             unsafe {
-                for (grow, dy, a) in [(18.0, 14.0, 0.06), (8.0, 8.0, 0.12)] {
-                    if let Some(b) = self.gfx.solid(rgba(0, 0, 0, a)) {
-                        dc.FillRoundedRectangle(&rounded(rect(sheet.left - grow, sheet.top - grow + dy, sheet.right - sheet.left + 2.0 * grow, sheet.bottom - sheet.top + 2.0 * grow), 26.0 + grow), &b);
-                    }
-                }
-                if let Some(bb) = wall {
-                    dc.FillRoundedRectangle(&rounded(sheet, 26.0), bb);
-                }
-                if let Some(b) = self.gfx.solid(rgba(24, 24, 30, 0.82)) {
+                self.glass.push((sheet, 26.0));
+                if let Some(b) = self.gfx.solid(rgba(8, 20, 52, 0.72)) {
                     dc.FillRoundedRectangle(&rounded(sheet, 26.0), &b);
                 }
                 if let Some(b) = self.gfx.solid(rgba(255, 255, 255, 0.16)) {

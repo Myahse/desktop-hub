@@ -70,7 +70,7 @@ pub struct Theme {
     pub accent: Rgba,
     #[allow(dead_code)]
     pub on_accent: Rgba,
-    /// Clear frosted glass: the wallpaper, blurred, shows through the bar.
+    /// Clear glass: what is behind it shows as it is, bent along its edges (imp/clear.rs).
     pub glass: bool,
 }
 
@@ -110,7 +110,7 @@ pub fn theme(id: &str) -> Theme {
     let on_accent = if accent == BLUE || light { (255, 255, 255) } else { s };
     let surface_a = match id {
         "smoke" => 0.84,
-        // clear glass: only a whisper of tint over the frosted wallpaper
+        // clear glass: only a whisper of tint
         "glass" => 0.12,
         _ => 0.97,
     };
@@ -128,6 +128,26 @@ pub fn theme(id: &str) -> Theme {
         on_accent: (on_accent.0, on_accent.1, on_accent.2, 1.0),
         glass: id == "glass",
     }
+}
+
+/// The Glass theme over this wallpaper: clear, dark writing over a bright one, white over a
+/// dark one, and its chips only a sheen of light.
+pub fn clear_glass(bright: bool) -> Theme {
+    let mut th = theme("glass");
+    let (sheet, hover) = if bright { (0.34, 0.6) } else { (0.1, 0.2) };
+    th.card = (255, 255, 255, sheet);
+    th.card_hover = (255, 255, 255, hover);
+    if bright {
+        let ink = (14, 20, 34);
+        th.light = true;
+        th.surface = (255, 255, 255, 0.12);
+        th.menu = (255, 255, 255, 0.985);
+        th.text = (ink.0, ink.1, ink.2, 1.0);
+        th.muted = (ink.0, ink.1, ink.2, 0.74);
+        th.track = (ink.0, ink.1, ink.2, 0.14);
+        th.edge = (255, 255, 255, 0.6);
+    }
+    th
 }
 
 /// The Start button's square: (fill, ink), or None to follow the theme.
@@ -182,6 +202,8 @@ pub struct Prefs {
     pub lyrics: bool,
     /// "Music colours": the bar glows in the cover's colours and moves with the sound.
     pub ambient: bool,
+    /// The Music window opens by itself when a song starts.
+    pub music_opens: bool,
     /// The Christmas lights along the bar; not chosen: for the holidays.
     pub lights: Option<bool>,
     /// Live chips, in order (ids from native_bar::live), and the city for weather chips.
@@ -212,6 +234,7 @@ impl Default for Prefs {
             chips: Chips::default(),
             lyrics: true,
             ambient: true,
+            music_opens: true,
             lights: None,
             live: Vec::new(),
             live_city: String::new(),
@@ -262,6 +285,9 @@ pub fn parse_prefs(always: Option<String>, json: Option<String>) -> Prefs {
         }
         if let Some(a) = v.get("ambient").and_then(|x| x.as_bool()) {
             p.ambient = a;
+        }
+        if let Some(o) = v.get("musicOpens").and_then(|x| x.as_bool()) {
+            p.music_opens = o;
         }
         p.lights = v.get("lights").and_then(|x| x.as_bool());
         if let Some(list) = v.get("live").and_then(|x| x.as_array()) {

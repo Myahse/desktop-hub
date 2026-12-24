@@ -76,6 +76,8 @@ pub struct Games {
     pad: Pad,
     account: Account,
     behind: Option<(String, Instant)>,
+    /// The same for a game without one: its icon, enlarged and softened.
+    soft: Option<(String, windows::Win32::Graphics::Direct2D::ID2D1Bitmap1)>,
     /// LUCENT_PROBE_MUSIC (testing): "tab:1", "pick:name", "start:name".
     probe: String,
 }
@@ -174,6 +176,7 @@ impl Games {
             pad: Pad::default(),
             account: Account::default(),
             behind: None,
+            soft: None,
             probe: std::env::var("LUCENT_PROBE_MUSIC").unwrap_or_default(),
         }
     }
@@ -265,7 +268,7 @@ impl Games {
         let look = if h < 520.0 || w < 640.0 { Look::Grid } else { look };
         let behind = if self.tab == 0 { look.picture(h, hero + 60.0) } else { hero + 60.0 };
         self.backdrop(ui, a, chosen.as_ref().filter(|_| behind > 0.0), behind.max(1.0), if self.tab > 0 { 0.6 } else { look.dim() });
-        if self.tab == 0 && look == Look::Switch {
+        if self.tab == 0 && look == Look::Switch && !crate::native_hub::ui::glass() {
             ui.fill(a, 0.0, (45, 45, 45, 1.0));
         }
         if self.looks_open {
@@ -361,7 +364,8 @@ impl Games {
     /// The chosen game's own picture, melting into black.
     fn backdrop(&mut self, ui: &mut Ui, a: D2D_RECT_F, g: Option<&Game>, tall: f32, strong: f32) {
         let (r, gr, b) = BLACK;
-        ui.fill(a, 0.0, (r, gr, b, 1.0));
+        let clear = crate::native_hub::ui::glass();
+        ui.ground_dark(a, (r, gr, b, 1.0));
         let want = g.and_then(|g| g.wide.clone()).map(|u| format!("1600|{u}"));
         if self.behind.as_ref().map(|b| &b.0) != want.as_ref() {
             // only one is kept: they are big
@@ -373,8 +377,13 @@ impl Games {
         let top = rect(a.left, a.top, a.right - a.left, tall);
         let shown = match &mut self.behind {
             Some((url, since)) if ui.images.get(url).is_some() => {
-                ui.image(url, top, 0.0);
-                (since.elapsed().as_secs_f32() / 0.35).min(1.0)
+                let k = (since.elapsed().as_secs_f32() / 0.35).min(1.0);
+                if clear {
+                    ui.image_melting(url, top, k * (1.0 - strong * 0.6));
+                } else {
+                    ui.image(url, top, 0.0);
+                }
+                k
             }
             Some((_, since)) => {
                 // it appears once it is there
@@ -382,15 +391,40 @@ impl Games {
                 0.0
             }
             None => {
-                // no picture of its own: its colour
+                // no picture of its own: its icon, enlarged and soft, over its colour
                 let (cr, cg, cb) = g.map(|g| super::common::tone(&g.name)).unwrap_or(BLACK);
-                ui.fill(top, 0.0, (cr, cg, cb, 0.7));
+                let icon = g.and_then(|g| g.cover.clone());
+                if self.soft.as_ref().map(|s| &s.0) != icon.as_ref() {
+                    self.soft = None;
+                    if let Some((u, b)) = icon.and_then(|u| ui.images.get(&u).map(|b| (u, b))) {
+                        self.soft = ui.gfx.blurred(&b, 320.0, 180.0, 26.0).map(|b| (u, b));
+                    }
+                }
+                let ends = if clear { 0.0 } else { 0.7 };
+                if let Some(b) = ui.gfx.gradient((0.0, top.top), (0.0, top.bottom), &[(0.0, rgba(cr, cg, cb, 1.0)), (0.8, rgba(cr, cg, cb, 1.0)), (1.0, rgba(cr, cg, cb, ends))]) {
+                    unsafe { ui.dc.FillRectangle(&top, &b) };
+                }
+                if let Some((_, soft)) = &self.soft {
+                    let fade = [(0.0, rgba(255, 255, 255, 0.75)), (0.7, rgba(255, 255, 255, 0.6)), (1.0, rgba(255, 255, 255, 0.0))];
+                    if let Some(mask) = ui.gfx.gradient((0.0, top.top), (0.0, top.bottom), &fade) {
+                        ui.gfx.fill_masked(ui.dc, soft, top, &mask.into());
+                    }
+                }
                 1.0
             }
         };
         if shown < 1.0 {
             ui.busy |= self.behind.as_ref().is_some_and(|(u, _)| ui.images.get(u).is_some());
-            ui.fill(top, 0.0, (r, gr, b, 1.0 - shown));
+            if !clear {
+                ui.fill(top, 0.0, (r, gr, b, 1.0 - shown));
+            }
+        }
+        if clear {
+            // the picture melts into the glass; the writing on it needs some shade
+            if let Some(b) = ui.gfx.gradient((0.0, top.top), (0.0, top.bottom), &[(0.0, rgba(0, 0, 0, 0.4)), (0.3, rgba(0, 0, 0, 0.12)), (0.65, rgba(0, 0, 0, 0.34)), (1.0, rgba(0, 0, 0, 0.0))]) {
+                unsafe { ui.dc.FillRectangle(&top, &b) };
+            }
+            return;
         }
         if strong > 0.0 {
             ui.fill(top, 0.0, (r, gr, b, strong));

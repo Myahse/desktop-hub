@@ -121,7 +121,7 @@ impl YouTube {
         if let Some(t) = cur.thumbnail.as_deref() {
             ui.image(t, thumb, 18.0);
         }
-        ui.fill(thumb, 18.0, (0, 0, 0, if hover { 0.12 } else { 0.28 }));
+        ui.sheet(thumb, 18.0, (0, 0, 0, if hover { 0.12 } else { 0.28 }));
         // A play button in the middle.
         let (cx, cy) = (thumb.left + main_w / 2.0, thumb.top + thumb_h / 2.0);
         let pr = rect(cx - 36.0, cy - 26.0, 72.0, 52.0);

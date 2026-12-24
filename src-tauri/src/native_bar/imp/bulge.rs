@@ -183,6 +183,11 @@ impl Bar {
 
     /// The music wave in the cover's colour: the swell filled with it, a bright crest
     /// and a soft halo that grows with the beat.
+    /// How far the bottom edge is raised at `x`: with the wave, a little less than the top.
+    pub(super) fn low_lift(&self, x: f32) -> f32 {
+        (self.wave_lift(x) * 0.62).min(self.m.h * 0.5)
+    }
+
     pub(super) fn paint_wave_colour(&mut self, dc: &ID2D1DeviceContext) {
         if self.wave_a < 0.02 {
             return;
@@ -293,7 +298,7 @@ impl Bar {
     }
 
     /// How far the glass's top edge is lifted at `x`, by the bump and the wave.
-    fn lift_at(&self, x: f32) -> f32 {
+    pub(super) fn lift_at(&self, x: f32) -> f32 {
         let u = (x - self.bulge_cx()) / self.bulge_half();
         let k = if u.abs() < 1.0 { 0.5 + 0.5 * (std::f32::consts::PI * u).cos() } else { 0.0 };
         (self.bulge_a.max(0.0) * BULGE_H * k + self.wave_lift(x)).min(HEAD - 1.0)
@@ -406,7 +411,7 @@ impl Bar {
         if self.wave_a > 0.0 || !self.wave_beats.is_empty() {
             for i in (0..=steps).rev() {
                 let x = x0 + (x1 - x0) * i as f32 / steps as f32;
-                let lift = (self.wave_lift(x) * 0.62).min(h * 0.5);
+                let lift = self.low_lift(x);
                 pts.push((x, b - lift));
             }
         } else {

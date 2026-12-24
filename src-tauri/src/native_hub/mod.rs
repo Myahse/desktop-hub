@@ -11,11 +11,15 @@
 #[cfg(windows)]
 mod imp;
 #[cfg(windows)]
-mod own_window;
+pub(crate) mod own_window;
 #[cfg(windows)]
 mod pages;
 #[cfg(windows)]
-mod ui;
+pub(crate) mod behind;
+#[cfg(windows)]
+pub(crate) mod lens;
+#[cfg(windows)]
+pub(crate) mod ui;
 
 use tauri::AppHandle;
 
@@ -54,6 +58,12 @@ pub fn hide() {
     imp::hide();
 }
 
+/// "Glass windows" was switched.
+#[cfg(windows)]
+pub fn glass_changed() {
+    imp::glass_changed();
+}
+
 /// Asks the Hub to draw again (for its pages' background work).
 pub fn imp_wake() {
     #[cfg(windows)]
@@ -66,6 +76,28 @@ pub fn open_music(app: &AppHandle) {
     own_window::MUSIC.open(app);
     #[cfg(not(windows))]
     let _ = app;
+}
+
+/// Shows Music, or puts it away when it is in front (the taskbar's music card).
+pub fn toggle_music(app: &AppHandle) {
+    #[cfg(windows)]
+    own_window::MUSIC.toggle(app);
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
+/// A song starts: Music opens beside what you are doing, your keyboard left alone.
+pub fn music_started(app: &AppHandle) {
+    #[cfg(windows)]
+    own_window::MUSIC.open_beside(app);
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
+/// The music ended a while ago: Music goes if it came by itself and nobody used it.
+pub fn music_ended() {
+    #[cfg(windows)]
+    own_window::MUSIC.leave();
 }
 
 /// Opens Games: a window of its own too.

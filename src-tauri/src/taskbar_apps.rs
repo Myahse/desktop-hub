@@ -885,7 +885,7 @@ mod windows_impl {
         if let Some(cached) = ICON_CACHE.lock().ok()?.get(&cache_key).cloned() {
             return Some(cached);
         }
-        let icon = extract_file_icon(path, size)?;
+        let icon = crate::helper::ask("file", path, size).unwrap_or_else(|| extract_file_icon(path, size))?;
         if let Ok(mut cache) = ICON_CACHE.lock() {
             cache.insert(cache_key, icon.clone());
         }
@@ -900,7 +900,7 @@ mod windows_impl {
             return Some(cached);
         }
         let fake = format!("placeholder.{ext}");
-        let icon = extract_type_icon(&fake, size)?;
+        let icon = crate::helper::ask("type", ext, size).unwrap_or_else(|| extract_type_icon(&fake, size))?;
         if let Ok(mut cache) = ICON_CACHE.lock() {
             cache.insert(cache_key, icon.clone());
         }

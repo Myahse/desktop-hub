@@ -129,6 +129,11 @@ pub fn gb(bytes: u64) -> String {
     format!("{:.1} GB", bytes as f64 / GB as f64)
 }
 
+/// "850 MB", "1.2 GB".
+pub fn size(bytes: u64) -> String {
+    if bytes >= GB { gb(bytes) } else { format!("{} MB", bytes >> 20) }
+}
+
 /// The app using the most RAM (exe name, bytes).
 #[cfg(windows)]
 fn biggest_app() -> Option<(String, u64)> {

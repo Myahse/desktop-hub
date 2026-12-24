@@ -206,6 +206,7 @@ mod imp {
     pub use island::{momo_toast, notch_toast, notch_toast_action};
     mod bulge;
     mod chips;
+    mod clear;
     mod dragout;
     mod drop;
     mod glow;
@@ -219,7 +220,7 @@ mod imp {
     use popover::{Action, Ctx, Kind, Popover, PreviewData, ShelfRow, StartGroup, StartTile, PREVIEW_MAX};
     use tauri_plugin_opener::OpenerExt;
     use windows::Win32::System::Ole::{OleInitialize, OleUninitialize, RegisterDragDrop, RevokeDragDrop};
-    use super::style::{metrics, parse_prefs, start_color, theme, Metrics, Prefs, Rgba, Theme};
+    use super::style::{clear_glass, metrics, parse_prefs, start_color, theme, Metrics, Prefs, Rgba, Theme};
     use std::sync::atomic::{AtomicBool, AtomicU32};
     use tauri_plugin_notification::NotificationExt;
     use super::{BAR_HWND, HOLD, RELOAD, RUNNING, STOP_ASKED, SUSPEND};
@@ -276,6 +277,18 @@ mod imp {
     /// Alt+Space opens Spotlight.
     /// The shortcuts' ids: HOTKEY_BASE + their place in `shortcuts::ACTIONS`.
     const HOTKEY_BASE: i32 = 0xB100;
+
+    /// Whether a song that plays now is a new start: none before, or after some silence (a pause
+    /// or the gap between two songs isn't one).
+    fn starts_anew(silence: Option<Duration>) -> bool {
+        silence.is_none_or(|s| s > Duration::from_secs(120))
+    }
+
+    #[test]
+    fn music_opens_once() {
+        assert!(starts_anew(None) && starts_anew(Some(Duration::from_secs(300))));
+        assert!(!starts_anew(Some(Duration::from_secs(1))) && !starts_anew(Some(Duration::from_secs(60))));
+    }
 
     /// A hot corner fired (on its own thread): Start and Spotlight open on the bar's thread.
     fn corner_act(c: super::overview::Corner) {
@@ -777,7 +790,8 @@ mod imp {
                 }
                 let fullscreen = fullscreen_in_front();
                 if let Some(m) = &media {
-                    crate::lyric_screen::watch(&app, m.as_ref(), fullscreen);
+                    // (our own Music window filling the screen is no reason to stay awake)
+                    crate::lyric_screen::watch(&app, m.as_ref(), fullscreen && !crate::native_hub::covers_screen());
                 }
                 // The shelf changes rarely (and the bar refreshes it after its own edits).
                 let shelf = if tick % 5 == 0 { Some(read_shelf(&app)) } else { None };
@@ -820,6 +834,10 @@ mod imp {
                 // running out of RAM: the island says so (every ~6 s; not over a game or video)
                 if tick % 5 == 0 && !fullscreen {
                     crate::memory::watch_low();
+                }
+                // background apps set to close by themselves (every minute)
+                if tick % 50 == 0 && !fullscreen {
+                    crate::background::tidy(&app);
                 }
                 // see-through apps: their newly opened windows too (every few seconds)
                 if tick % 2 == 0 {
@@ -975,6 +993,7 @@ mod imp {
         /// The wallpaper, blurred, for the cards' frosted glass (loaded once, by path).
         wall: Option<(String, Option<ID2D1Bitmap1>)>,
         wall_checked: Option<Instant>,
+        clear: clear::Clear,
         /// Start menu icons already decoded (by app path), and when the list was last read.
         start_icons: std::collections::HashMap<String, Option<ID2D1Bitmap1>>,
         start_read: Option<Instant>,
@@ -1038,6 +1057,10 @@ mod imp {
         wave_last_beat: f32,
         /// Which of the Christmas lights are out now: the next ones at every step.
         lights_step: u32,
+        /// When a music app was last playing: a song after a silence opens Music.
+        song_at: Option<Instant>,
+        /// The last note of `mem_tick` (testing).
+        mem_at: u64,
         lights_at: Instant,
         /// The crest's flash on a beat (0..1, fades).
         wave_flash: f32,
@@ -1305,7 +1328,7 @@ mod imp {
             }
             self.auto_hide = self.prefs.auto_hide;
             self.m = metrics(&self.prefs.size);
-            self.th = theme(&self.prefs.theme);
+            self.th = if self.prefs.theme == "glass" { clear_glass(crate::native_hub::ui::bright()) } else { theme(&self.prefs.theme) };
             let c = self.prefs.chips;
             let bits = (if c.system { chips::BIT_SYSTEM } else { 0 })
                 | (if c.volume { chips::BIT_VOLUME } else { 0 })
@@ -1464,6 +1487,9 @@ mod imp {
                         let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), left, top - head, w, h + head, flags);
                         if !self.visible {
                             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                        }
+                        if !self.visible {
+                            post(clear::WM_APP_WINDOWS);
                         }
                         self.visible = true;
                         self.placed = Some(pos);
@@ -1733,6 +1759,95 @@ mod imp {
             }
         }
 
+        /// LUCENT_PROBE_MEM (testing): what the pictures weigh, every 3 s; with
+        /// LUCENT_PROBE_PANELS also opens each panel once, and closes it again.
+        fn mem_tick(&mut self) {
+            if std::env::var_os("LUCENT_PROBE_MEM").is_none() {
+                return;
+            }
+            let t = self.started.elapsed().as_secs();
+            let panels = std::env::var_os("LUCENT_PROBE_PANELS").is_some();
+            if panels {
+                (self.auto_hide, self.fullscreen) = (false, false);
+                self.set_shown(true);
+            }
+            if t % 3 != 0 || self.mem_at == t {
+                return;
+            }
+            self.mem_at = t;
+            let mut what = String::new();
+            if std::env::var_os("LUCENT_PROBE_PANELS").is_some() && t >= 15 {
+                let all = [Kind::Start, Kind::Search, Kind::Music, Kind::Calendar, Kind::System, Kind::Volume, Kind::Quick, Kind::Notifications, Kind::Settings];
+                // "Start,System": those, over and over; "1": each once
+                let asked = std::env::var("LUCENT_PROBE_PANELS").unwrap_or_default();
+                let some: Vec<Kind> = all.iter().copied().filter(|k| asked.split(',').any(|a| a == format!("{k:?}"))).collect();
+                let kinds: Vec<Kind> = if some.is_empty() { all.to_vec() } else { (0..12).map(|i| some[i % some.len()]).collect() };
+                let step = (t - 15) / 3;
+                if asked == "tasks" {
+                    use crate::native_hub::own_window::TASKS;
+                    match step {
+                        0 => TASKS.open_beside(&self.app),
+                        5 => TASKS.leave(),
+                        _ => {}
+                    }
+                    what = format!("open/closed step {step}");
+                } else if asked == "big" {
+                    use crate::native_hub::own_window::{MUSIC, TASKS};
+                    let n = self.apps.iter().position(|a| !a.hwnds.is_empty());
+                    let (name, act): (&str, Box<dyn Fn(&mut Self)>) = match step {
+                        0 => ("preview", Box::new(move |b| if let Some(n) = n { b.open_preview(n) })),
+                        2 => ("preview closed", Box::new(|b| b.close_popover())),
+                        3 => ("music", Box::new(|b| MUSIC.open_beside(&b.app))),
+                        6 => ("music closed", Box::new(|_| MUSIC.leave())),
+                        8 => ("tasks", Box::new(|b| TASKS.open_beside(&b.app))),
+                        11 => ("tasks closed", Box::new(|_| TASKS.leave())),
+                        13 => ("hub", Box::new(|b| crate::native_hub::open(&b.app))),
+                        15 => ("hub closed", Box::new(|_| crate::native_hub::hide())),
+                        18 => ("full clean-up", Box::new(|_| crate::native_bar::gfx::trim())),
+                        _ => ("", Box::new(|_| {})),
+                    };
+                    what = format!("open/closed {name}");
+                    act(self);
+                } else if let Some(k) = kinds.get(step as usize / 2) {
+                    let at = self.rects.start;
+                    if step % 2 == 0 {
+                        self.open_popover(*k, at, 0);
+                        what = format!("open {k:?}");
+                    } else {
+                        self.close_popover();
+                        what = format!("closed {k:?}");
+                    }
+                } else if step == 2 * kinds.len() as u64 + 1 {
+                    crate::native_bar::gfx::trim();
+                    what = "after a full clean-up".into();
+                }
+            }
+            let small = crate::native_bar::gfx::weigh(self.icons.values().flatten());
+            let start = crate::native_bar::gfx::weigh(self.start_icons.values().flatten());
+            let cover = crate::native_bar::gfx::weigh(self.cover.iter().filter_map(|c| c.1.as_ref()));
+            crate::native_bar::gfx::mem_note(&format!("{}icons {small}, start {start}, cover {cover} {what}", if self.placed.is_none() || !self.visible { "HIDDEN " } else { "" }));
+        }
+
+        /// Twice a second: music starts, and its window comes by itself (one you closed stays
+        /// closed until the music has stopped for a while); long after it ends, the window goes
+        /// again if you never used it.
+        fn music_tick(&mut self) {
+            if self.media.as_ref().is_some_and(|m| m.playing && m.app.as_deref().is_some_and(crate::media_native::is_music_app)) {
+                let new = starts_anew(self.song_at.map(|t| t.elapsed()));
+                // a game or a full-screen app: it waits until you leave it
+                if new && (self.fullscreen || crate::game_mode::active()) {
+                    return;
+                }
+                self.song_at = Some(Instant::now());
+                if new && self.prefs.music_opens && !crate::notch_native::mini_is_open() && !crate::lyric_screen::is_open() {
+                    crate::native_hub::music_started(&self.app);
+                }
+            } else if self.song_at.is_some_and(|t| t.elapsed() > Duration::from_secs(300)) {
+                self.song_at = None;
+                crate::native_hub::music_ended();
+            }
+        }
+
         /// What the bar shows, as one number (see `apply_snapshot`).
         fn draw_sig(&self) -> u64 {
             let mut h = DefaultHasher::new();
@@ -1874,6 +1989,12 @@ mod imp {
                 }
                 moving = true;
             }
+            if self.clear.step(dt) {
+                moving = true;
+                if let Some(i) = self.island.as_mut() {
+                    i.busy = true;
+                }
+            }
             if self.trash_step(dt) {
                 moving = true;
             }
@@ -1972,7 +2093,10 @@ mod imp {
                     p.set_rows(rows);
                 }
             }
-            self.ensure_wall();
+            if !self.th.glass {
+                self.ensure_wall();
+            }
+            self.panel_edges(false);
             let (cover, progress) = self.popover_ctx();
             let (time_long, date_long) = clock_long();
             let ctx = Ctx {
@@ -2001,7 +2125,8 @@ mod imp {
                 ram_note: self.ram_note.clone(),
                 start: &self.start_groups,
                 settings: if kind_now == Some(Kind::Settings) { Some(self.settings_view()) } else { None },
-                wall: self.wall.as_ref().and_then(|(_, b)| b.as_ref()),
+                wall: if self.th.glass { None } else { self.wall.as_ref().and_then(|(_, b)| b.as_ref()) },
+                thick: self.clear.thick(clear::PANEL),
                 layouts: self.layouts.clone(),
                 events: self.events.clone(),
                 tray: tray_tiles,
@@ -2097,6 +2222,7 @@ mod imp {
                 spawn_level_thread();
             }
             SYSTEM_PANEL.store(kind == Kind::System, Ordering::SeqCst);
+            post(clear::WM_APP_WINDOWS);
             self.moving = true;
             true
         }
@@ -2494,41 +2620,11 @@ mod imp {
             Some((pos / dur).clamp(0.0, 1.0))
         }
 
-        /// The frosted wallpaper lined up with the screen behind the bar (glass theme).
-        fn wall_brush_bar(&self, dc: &ID2D1DeviceContext) -> Option<windows::Win32::Graphics::Direct2D::ID2D1BitmapBrush1> {
-            use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_BRUSH_PROPERTIES1, D2D1_EXTEND_MODE_CLAMP, D2D1_INTERPOLATION_MODE_LINEAR};
-            let bmp = self.wall.as_ref().and_then(|(_, b)| b.as_ref())?;
-            let (left, top, _, _) = self.placed?;
-            unsafe {
-                let size = bmp.GetPixelSize();
-                let (mw, mh) = ((self.mon.right - self.mon.left) as f32, (self.mon.bottom - self.mon.top) as f32);
-                if size.width == 0 || mw <= 0.0 {
-                    return None;
-                }
-                let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
-                    extendModeX: D2D1_EXTEND_MODE_CLAMP,
-                    extendModeY: D2D1_EXTEND_MODE_CLAMP,
-                    interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
-                };
-                let brush = dc.CreateBitmapBrush(bmp, Some(&props), None).ok()?;
-                let s = self.scale;
-                let kx = mw / size.width as f32 / s;
-                let ky = mh / size.height as f32 / s;
-                let ox = (left - self.mon.left) as f32 / s;
-                let oy = (top - self.mon.top) as f32 / s;
-                brush.SetTransform(&(windows_numerics::Matrix3x2 { M11: kx, M12: 0.0, M21: 0.0, M22: ky, M31: 0.0, M32: 0.0 }
-                    * windows_numerics::Matrix3x2::translation(-ox, -oy)));
-                Some(brush)
-            }
-        }
-
         fn render(&mut self) {
             if !self.visible {
                 return;
             }
-            if self.th.glass {
-                self.ensure_wall();
-            }
+            self.bar_edges(false);
             let (w, h) = self.size_px();
             let scale = self.scale;
             let (pw, ph) = (w as u32, (h + self.head_px()) as u32);
@@ -2617,13 +2713,14 @@ mod imp {
                 _ => {}
             };
             // The tube: theme-coloured glass, a bright upper rim, a faint lower one.
-            // Glass: the wallpaper behind the bar, frosted, under a light veil.
-            if th.glass {
-                if let Some(bb) = self.wall_brush_bar(dc) {
-                    fill(&bb.into());
+            // Clear glass: a sheet of tint only where a window lies behind it.
+            let thick = if th.glass { self.clear.thick(clear::BAR) } else { 0.0 };
+            if thick > 0.0 {
+                if let Some(b) = g.solid(if th.light { rgba(255, 255, 255, 0.5 * thick) } else { rgba(8, 20, 52, 0.6 * thick) }) {
+                    fill(&b.into());
                 }
             }
-            let (gloss, shade) = if th.glass { (0.28, 0.08) } else if th.light { (0.45, 0.06) } else { (0.08, 0.18) };
+            let (gloss, shade) = if th.glass { (0.28, 0.0) } else if th.light { (0.45, 0.06) } else { (0.08, 0.18) };
             if let Some(b) = g.gradient((0.0, -6.0), (0.0, self.m.h), &[
                 // the theme's colour with the light on it, in one go
                 (0.0, over(rgba(255, 255, 255, gloss), col(th.surface))),
@@ -2988,7 +3085,13 @@ mod imp {
                     // its type's icon: never opens the file (a cloud file would have to download)
                     let first = std::path::Path::new(&paths[0]);
                     let ext = if first.is_dir() { "folder".to_string() } else { first.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default() };
-                    let icon = crate::taskbar_apps::file_type_icon_data_uri(&ext, 48)
+                    // (not waited for: the bar must not stand still)
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || tx.send(crate::taskbar_apps::file_type_icon_data_uri(&ext, 48)));
+                    let icon = rx
+                        .recv_timeout(Duration::from_millis(250))
+                        .ok()
+                        .flatten()
                         .and_then(|uri| data_uri_bytes(&uri))
                         .and_then(|bytes| self.gfx.decode(&bytes));
                     self.trash_drop_icon = Some((icon, paths.len()));
@@ -3487,9 +3590,8 @@ mod imp {
                 Hit::Search | Hit::Calendar | Hit::System | Hit::Volume | Hit::Tray | Hit::Keyboard | Hit::Status => self.click_chip(hit),
                 Hit::Live(i) => self.click_live(i),
                 Hit::Music => {
-                    if let Some(m) = self.rects.music {
-                        self.toggle_popover(Kind::Music, m);
-                    }
+                    self.close_popover();
+                    crate::native_hub::toggle_music(&self.app);
                 }
                 Hit::Prev | Hit::Play | Hit::Next => {
                     let action = match hit {
@@ -3648,6 +3750,13 @@ mod imp {
                     }
                     Some(LRESULT(0))
                 }
+                WM_RBUTTONUP if self.hover == Hit::Music => {
+                    // the small player: lyrics, volume, detach
+                    if let Some(m) = self.rects.music {
+                        self.toggle_popover(Kind::Music, m);
+                    }
+                    Some(LRESULT(0))
+                }
                 WM_RBUTTONUP => {
                     self.close_popover();
                     let bar = rect(0.0, 0.0, self.rects.width, self.m.h);
@@ -3667,9 +3776,22 @@ mod imp {
                     self.wheel(hit, delta);
                     Some(LRESULT(0))
                 }
+                clear::WM_APP_WINDOWS | crate::native_hub::behind::WM_CHANGED => {
+                    self.glass_message(msg, wparam.0);
+                    Some(LRESULT(0))
+                }
+                WM_TIMER if wparam.0 == clear::TIMER_GLASS => {
+                    self.glass_message(msg, 0);
+                    Some(LRESULT(0))
+                }
                 WM_TIMER => {
+                    if self.glass_look() {
+                        self.glass_again(true);
+                    }
                     self.refresh_trash(false);
                     self.lights_tick();
+                    self.music_tick();
+                    self.mem_tick();
                     self.follow_pointer();
                     self.idle_trim();
                     self.momo_perch();
@@ -3963,7 +4085,7 @@ mod imp {
             let _ = SetLayeredWindowAttributes(edge, COLORREF(0), 1, LWA_ALPHA);
 
             let gfx = Gfx::new().map_err(|e| format!("graphics: {e}"))?;
-            let layer = Layer::new(&gfx, hwnd).map_err(|e| format!("composition: {e}"))?;
+            let layer = Layer::over_glass(&gfx, hwnd).map_err(|e| format!("composition: {e}"))?;
             let island = island::Island::create(&gfx);
             let glow = glow::Glow::create(&gfx);
             let ghost = dragout::Ghost::create(&gfx);
@@ -4025,6 +4147,7 @@ mod imp {
                 settings_adding: false,
                 wall: None,
                 wall_checked: None,
+                clear: Default::default(),
                 start_icons: std::collections::HashMap::new(),
                 start_read: None,
                 focus_return: 0,
@@ -4074,6 +4197,8 @@ mod imp {
                 wave_avg: 0.0,
                 wave_last_beat: -1.0,
                 lights_step: 0,
+                song_at: None,
+                mem_at: 0,
                 lights_at: Instant::now(),
                 wave_flash: 0.0,
                 region_at: None,

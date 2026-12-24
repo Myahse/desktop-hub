@@ -2,6 +2,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    #[cfg(windows)]
+    if desktop_hub_lib::helper::try_cli() {
+        return;
+    }
     if desktop_hub_lib::feed_service::try_cli() {
         return;
     }

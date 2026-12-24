@@ -8,6 +8,10 @@ mod db;
 pub mod feed_service;
 mod game;
 mod game_mode;
+#[cfg(windows)]
+mod background;
+#[cfg(windows)]
+pub mod helper;
 mod memory;
 mod momo_link;
 mod updater;
@@ -290,6 +294,23 @@ pub fn run() {
                     thread::sleep(std::time::Duration::from_secs(9));
                     #[cfg(windows)]
                     native_bar::notch_toast("Desktop Hub is back", "It stopped by accident and started again", "refresh");
+                });
+            }
+            // LUCENT_PROBE_SONG (testing): a song starts, then two clicks on the taskbar's music card
+            if std::env::var_os("LUCENT_PROBE_SONG").is_some() {
+                let app = app.handle().clone();
+                thread::spawn(move || {
+                    let steps: [fn(&tauri::AppHandle); 3] = [native_hub::music_started, native_hub::toggle_music, native_hub::toggle_music];
+                    if std::env::var("LUCENT_PROBE_SONG").is_ok_and(|v| v == "end") {
+                        thread::sleep(std::time::Duration::from_secs(8));
+                        native_hub::music_started(&app);
+                        thread::sleep(std::time::Duration::from_secs(8));
+                        return native_hub::music_ended();
+                    }
+                    for step in steps {
+                        thread::sleep(std::time::Duration::from_secs(8));
+                        step(&app);
+                    }
                 });
             }
             // LUCENT_PROBE_CRASH=<seconds> (testing): stops as a crash does

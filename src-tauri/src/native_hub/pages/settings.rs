@@ -44,7 +44,9 @@ const ISLAND: [(&str, &str, &str, bool); 4] = [
     ("islandWeather", "Weather and rain alerts", "Uses the weather city, or this PC's location (rounded)", true),
 ];
 
-const LOOK: [(&str, &str, &str, bool); 6] = [
+const LOOK: [(&str, &str, &str, bool); 8] = [
+    ("hubGlass", "Glass windows", "The Hub, Music, Games and Tasks let your desktop show through", true),
+    ("musicOpens", "Open Music when a song plays", "Closed, it stays closed until the music stops", true),
     ("ambient", "Music colours", "The bar glows in the album's colours", true),
     ("lyrics", "Live lyrics", "In the island and the player", true),
     ("reserve", "Keep windows above the bar", "Maximized windows stop above it", true),
@@ -82,6 +84,11 @@ impl Settings {
         self.prefs.insert(key.to_string(), value);
         if let Some(db) = app.try_state::<crate::db::DbState>() {
             let _ = crate::db::set_setting(&db.lock(), "dock_bar_prefs", &serde_json::Value::Object(self.prefs.clone()).to_string());
+        }
+        if key == "hubGlass" {
+            crate::native_hub::ui::read_glass(app);
+            crate::native_hub::own_window::glass_changed();
+            crate::native_hub::glass_changed();
         }
         crate::native_bar::native_bar_refresh();
     }

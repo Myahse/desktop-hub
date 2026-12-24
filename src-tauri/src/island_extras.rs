@@ -328,9 +328,56 @@ fn device_key(name: &str) -> String {
 
 // ——— How long you've been at it ———
 
-/// Milliseconds since the last key or mouse input.
+/// When somebody was last really there: where the pointer was then, when that was, and when it
+/// was last looked at.
+#[derive(Clone, Copy)]
+struct Seen {
+    at: (i32, i32),
+    touched: std::time::Instant,
+    looked: std::time::Instant,
+}
+
+impl Seen {
+    /// The pointer is `now`; `key`: something was pressed. How long nobody has been there.
+    fn look(was: Option<Self>, now: (i32, i32), key: bool, time: std::time::Instant) -> Self {
+        // (a hand resting on the mouse isn't somebody coming back)
+        const FAR: i32 = 24;
+        match was {
+            Some(s) if !key
+                && (s.at.0 - now.0).abs() <= FAR
+                && (s.at.1 - now.1).abs() <= FAR
+                && time.duration_since(s.looked).as_secs() < 5 => Self { looked: time, ..s },
+            _ => Self { at: now, touched: time, looked: time },
+        }
+    }
+}
+
+/// Milliseconds since somebody touched the PC. Some devices (a pen tablet, a game controller,
+/// a tired touchpad) tell Windows all the time that they were touched: then the pointer has to
+/// have moved, or something to have been pressed (whether, never which). Call it often.
 #[cfg(windows)]
 pub fn idle_ms() -> u64 {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+    let told = told_idle_ms();
+    let mut p = POINT::default();
+    if unsafe { GetCursorPos(&mut p) }.is_err() {
+        return told;
+    }
+    // (0xC3–0xDA: a controller's sticks and buttons, which may drift)
+    let key = told < 5000 && (1..=254).filter(|v| !(0xC3..=0xDA).contains(v)).fold(false, |k, v| k | (unsafe { GetAsyncKeyState(v) } != 0));
+    let Ok(mut seen) = SEEN.lock() else { return told };
+    let now = std::time::Instant::now();
+    let s = Seen::look(*seen, (p.x, p.y), key, now);
+    *seen = Some(s);
+    told.max(now.duration_since(s.touched).as_millis() as u64)
+}
+
+/// What Windows says about it.
+#[cfg(windows)]
+fn told_idle_ms() -> u64 {
     use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     unsafe {
@@ -345,4 +392,27 @@ pub fn idle_ms() -> u64 {
 #[cfg(not(windows))]
 pub fn idle_ms() -> u64 {
     0
+}
+
+#[cfg(test)]
+mod away {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_noisy_device_is_not_somebody() {
+        let t = Instant::now();
+        let after = |s: Seen, at, key, secs| Seen::look(Some(s), at, key, t + Duration::from_secs(secs));
+        let mut s = Seen::look(None, (500, 500), false, t);
+        // nobody there: the pointer trembles at most
+        for i in 1..=300 {
+            s = after(s, (500 + (i % 3) as i32, 500), false, i);
+        }
+        assert_eq!(s.touched, t);
+        // a key, or the pointer going somewhere
+        assert_eq!(after(s, (500, 500), true, 301).touched, t + Duration::from_secs(301));
+        assert_eq!(after(s, (560, 500), false, 301).touched, t + Duration::from_secs(301));
+        // not looked at for a while: who knows
+        assert_eq!(after(s, (500, 500), false, 320).touched, t + Duration::from_secs(320));
+    }
 }

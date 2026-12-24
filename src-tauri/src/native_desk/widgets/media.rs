@@ -87,14 +87,6 @@ fn ellipse(cx: &Cx, x: f32, y: f32, rx: f32, ry: f32, col: Col) {
     }
 }
 
-/// A soft drop shadow under `area`.
-fn shadow(cx: &Cx, area: D2D_RECT_F, radius: f32, k: f32) {
-    let (w, h) = (area.right - area.left, area.bottom - area.top);
-    for (grow, dy, a) in [(9.0, 7.0, 0.05), (4.5, 4.5, 0.08), (1.2, 1.8, 0.12)] {
-        cx.fill(r(area.left - grow, area.top - grow + dy, w + 2.0 * grow, h + 2.0 * grow), radius + grow, (0, 0, 0, a * k));
-    }
-}
-
 /// Draws `f` turned `deg` degrees (clockwise) around (ox, oy).
 fn rotated(cx: &mut Cx, deg: f32, ox: f32, oy: f32, f: impl FnOnce(&mut Cx)) {
     let dc = cx.dc;
@@ -917,7 +909,6 @@ fn np_card(cx: &mut Cx, pb: &Pb) {
     if w <= 240.0 {
         // art top-left, play in the corner, title and bar under
         let a = (w * 0.44).min(h * 0.46);
-        shadow(cx, r(0.0, 0.0, a, a), 10.0, 0.8);
         art(cx, &pb.art, &seed, r(0.0, 0.0, a, a), 10.0, 0.42);
         btn(cx, T_PLAY, w - 15.0, 19.0, 38.0, if pb.playing { Glyph::Pause } else { Glyph::Play }, (255, 255, 255, 0.16), WHITE, true);
         progress_bar(cx, 0.0, h - 4.0, w, pb, false);
@@ -932,7 +923,6 @@ fn np_card(cx: &mut Cx, pb: &Pb) {
     let short = h <= 120.0;
     let a = h.min(w * 0.46);
     let ay = (h - a) / 2.0;
-    shadow(cx, r(0.0, ay, a, a), 10.0, 1.0);
     art(cx, &pb.art, &seed, r(0.0, ay, a, a), 10.0, 0.42);
     let x = a + 12.0;
     let iw = w - x;
@@ -943,10 +933,7 @@ fn np_card(cx: &mut Cx, pb: &Pb) {
 }
 
 fn vinyl_disc(cx: &mut Cx, ox: f32, oy: f32, rad: f32, pb: &Pb) {
-    // shadow, grooves, a sheen; the label (the cover) turns with the song
-    for (grow, dy, a) in [(5.0, 5.0, 0.06), (2.5, 3.0, 0.1), (0.8, 1.2, 0.16)] {
-        cx.circle(ox, oy + dy, rad + grow, (0, 0, 0, a));
-    }
+    // grooves, a sheen; the label (the cover) turns with the song
     cx.circle(ox, oy, rad, hex(0x1f1f23));
     let label = rad * 0.36;
     let mut g = label + 2.6;
@@ -999,7 +986,6 @@ fn np_vinyl(cx: &mut Cx, pb: &Pb) {
     let d = deck_h * 0.94;
     vinyl_disc(cx, deck_w - d / 2.0, y0 + deck_h / 2.0, d / 2.0, pb);
     let sleeve = r(0.0, y0, deck_h, deck_h);
-    shadow(cx, sleeve, 6.0, 1.0);
     art(cx, &pb.art.clone(), &pb.seed(), sleeve, 6.0, 0.42);
     let x = deck_w + 12.0;
     let iw = w - x;
@@ -1039,7 +1025,6 @@ fn reel(cx: &mut Cx, ox: f32, oy: f32, rr: f32, wound: f32, deg: f32) {
 fn tape(cx: &mut Cx, t: D2D_RECT_F, pb: &Pb) {
     let (tw, th) = (t.right - t.left, t.bottom - t.top);
     let rad = (tw * 0.06).clamp(4.0, 10.0);
-    shadow(cx, t, rad, 1.2);
     if let Some(b) = lin_brush(cx, (t.left, t.top), (t.left + tw * 0.17, t.bottom), &[(0.0, hex(0x34343a)), (1.0, hex(0x1c1c21))]) {
         paint_rr(cx, t, rad, &b);
     }
@@ -1395,7 +1380,6 @@ fn viz_circle(cx: &mut Cx, stage: D2D_RECT_F, levels: &[f32], pb: Option<&Pb>, h
         Some(p) => {
             let deg = p.pos / 14_000.0 * 360.0;
             let (src, seed) = (p.art.clone(), p.seed());
-            shadow(cx, area, ar, 0.8);
             rotated(cx, deg, ox, oy, |cx| {
                 art(cx, &src, &seed, area, ar, 0.42);
             });
@@ -1639,18 +1623,15 @@ impl Widget for Controls {
         let skip_bg = if round { (255, 255, 255, 0.14) } else { (0, 0, 0, 0.0) };
         let mut x = gx + padx;
         if round {
-            shadow(cx, r(x, cy - bd / 2.0, bd, bd), bd / 2.0, 0.5);
         }
         btn(cx, T_PREV, x + bd / 2.0, cy, bd, Glyph::Prev, skip_bg, WHITE, live);
         x += bd + gap;
         let (play_bg, play_fg) = if round { ((255, 255, 255, 0.92), (29, 29, 31, 1.0)) } else { ((0, 0, 0, 0.0), WHITE) };
         if round {
-            shadow(cx, r(x, cy - pd / 2.0, pd, pd), pd / 2.0, 0.5);
         }
         btn(cx, T_PLAY, x + pd / 2.0, cy, pd, if playing { Glyph::Pause } else { Glyph::Play }, play_bg, play_fg, live);
         x += pd + gap;
         if round {
-            shadow(cx, r(x, cy - bd / 2.0, bd, bd), bd / 2.0, 0.5);
         }
         btn(cx, T_NEXT, x + bd / 2.0, cy, bd, Glyph::Next, skip_bg, WHITE, live);
         if extra {
@@ -1823,7 +1804,6 @@ impl Widget for AlbumArt {
         }
         let s = w.min(h) * if pb.playing { 1.0 } else { 0.92 };
         let area = r((w - s) / 2.0, (h - s) / 2.0, s, s);
-        shadow(cx, area, 12.0, 2.0);
         art(cx, &pb.art, &seed, area, 12.0, 0.42);
         cx.outline(area, 12.0, (255, 255, 255, 0.25), 0.5);
     }
@@ -2051,7 +2031,6 @@ impl Widget for Photo {
                 "round" => {
                     let s = w.min(h) - 8.0;
                     let area = r((w - s) / 2.0, (h - s) / 2.0, s, s);
-                    shadow(cx, area, s / 2.0, 1.6);
                     cx.circle(w / 2.0, h / 2.0, s / 2.0 + 4.0, (255, 255, 255, 0.85));
                     draw_pic(cx, &pic, area, s / 2.0);
                 }
@@ -2066,7 +2045,6 @@ impl Widget for Photo {
                     let frame = r((w - pw) / 2.0, (h - ph) / 2.0, pw, ph);
                     let cap = if cx.preview { "Summer, 2026".to_string() } else { caption.clone() };
                     rotated(cx, -2.2, w / 2.0, h / 2.0, |cx| {
-                        shadow(cx, frame, 3.0, 1.6);
                         cx.fill(frame, 3.0, hex(0xfbfaf7));
                         let pad = pw * 0.06;
                         let cap_h = ph * 0.22;

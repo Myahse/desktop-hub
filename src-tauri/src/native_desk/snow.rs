@@ -195,6 +195,18 @@ impl Drift {
         self.fresh += area;
     }
 
+    fn roll_over(&mut self, px: f32, r: f32) -> f32 {
+        let x = (px - self.left) / self.scale;
+        let mut took = 0.0;
+        for (i, h) in self.h.iter_mut().enumerate() {
+            if ((i as f32 + 0.5) * COL - x).abs() < (r * 0.7).max(4.0) && *h > 0.8 {
+                took += (*h - 0.8) * COL;
+                *h = 0.8;
+            }
+        }
+        took
+    }
+
     /// The pointer goes through at `px`, moving to the side of `way`: takes the snow there,
     /// pushes some of it ahead, and says how much came off.
     fn sweep(&mut self, px: f32, way: f32) -> f32 {
@@ -262,8 +274,70 @@ pub fn only_apps(keys: &[&str]) {
     }
 }
 
+/// How high the snow on `key` reaches at `x` (pixels on the screen), and a DIP's pixels.
+/// None: nothing is there, or not any more.
+pub(super) fn surface(on: On, key: &str, x: f32) -> Option<f32> {
+    let all = DRIFTS.lock().ok()?;
+    let d = all.iter().find(|d| d.on == on && d.key == key && x > d.left && x < d.right)?;
+    Some(d.top - d.at(x).min(on.shows()) * d.scale)
+}
+
+/// What something at `x` coming down from `was` to `y` lands on, and how high that is.
+pub(super) fn under(x: f32, was: f32, y: f32) -> Option<(On, String, f32)> {
+    let all = DRIFTS.lock().ok()?;
+    all.iter().filter(|d| x > d.left && x < d.right).find_map(|d| {
+        let surface = d.top - d.at(x).min(d.on.shows()) * d.scale;
+        (was < surface + 6.0 * d.scale && y >= surface).then(|| (d.on, d.key.clone(), surface))
+    })
+}
+
+/// A ball `r` DIPs big rolls over `key` at `x`: takes the snow it touches, a thin layer
+/// stays. Says how much it took.
+pub(super) fn gather(on: On, key: &str, x: f32, r: f32) -> f32 {
+    let mut took = 0.0;
+    if let Ok(mut all) = DRIFTS.lock() {
+        if let Some(d) = all.iter_mut().find(|d| d.on == on && d.key == key) {
+            took = d.roll_over(x, r);
+        }
+    }
+    if took > 0.5 {
+        redraw(on);
+    }
+    took
+}
+
+/// `area` of snow falls in a heap around `x`, `wide` DIPs to each side.
+pub(super) fn heap(on: On, key: &str, x: f32, area: f32, wide: f32) {
+    if let Ok(mut all) = DRIFTS.lock() {
+        if let Some(d) = all.iter_mut().find(|d| d.on == on && d.key == key) {
+            for (k, part) in [(-0.8, 0.12), (-0.4, 0.22), (0.0, 0.32), (0.4, 0.22), (0.8, 0.12)] {
+                let px = x + k * wide * d.scale;
+                if px > d.left && px < d.right {
+                    d.add(px, area * part);
+                }
+            }
+        }
+    }
+    redraw(on);
+}
+
+/// (testing) What snow lies on: the bar, else an icon; a place a little along it, its top,
+/// and a DIP's pixels.
+pub(super) fn some_place() -> Option<(On, String, f32, f32, f32)> {
+    let all = DRIFTS.lock().ok()?;
+    all.iter().find(|d| d.on == On::Bar).or(all.first()).map(|d| (d.on, d.key.clone(), d.left + (d.right - d.left) * 0.12, d.top, d.scale))
+}
+
+fn redraw(on: On) {
+    CHANGED[on as usize].fetch_add(1, Ordering::Relaxed);
+    match on {
+        On::Bar => crate::native_bar::snow_swept(),
+        On::Apps => super::wake(),
+    }
+}
+
 /// Something at `y` pixels, a moment ago at `was`, comes down at `x`: does it land?
-fn land(x: f32, was: f32, y: f32, kind: usize) -> bool {
+pub(super) fn land(x: f32, was: f32, y: f32, kind: usize) -> bool {
     let Ok(mut all) = DRIFTS.lock() else { return false };
     for d in all.iter_mut().filter(|d| x > d.left && x < d.right) {
         let surface = d.top - d.at(x) * d.scale;
@@ -295,6 +369,10 @@ pub fn sweep() {
     if from == to || at.elapsed().as_millis() > 250 {
         return;
     }
+    // sideways through the snow: it rolls up into a ball
+    let aside = (to.0 - from.0).abs() > (to.1 - from.1).abs();
+    let ball = super::snowball::takes(to.0);
+    let mut rolled = None;
     let mut touched = [false; 2];
     let mut fell: Vec<(f32, f32)> = Vec::new();
     if let Ok(mut all) = DRIFTS.lock() {
@@ -313,14 +391,24 @@ pub fn sweep() {
                 if !*free.get_or_insert_with(|| d.on == On::Bar || on_desktop(p)) {
                     break;
                 }
-                let took = d.sweep(x, to.0 - from.0);
+                let took = d.sweep(x, if ball { 0.0 } else { to.0 - from.0 });
                 if took > 0.5 {
                     touched[d.on as usize] = true;
+                    if aside {
+                        let r = rolled.get_or_insert_with(|| (d.on, d.key.clone(), x, d.top, d.scale, 0.0));
+                        (r.2, r.5) = (x, r.5 + took);
+                        if ball {
+                            continue;
+                        }
+                    }
                     let y = if d.on == On::Bar { d.top - 16.0 * d.scale } else { d.top + 6.0 * d.scale };
                     fell.extend((0..((took / 14.0).ceil() as usize).min(3)).map(|i| (x + (i as f32 - 1.0) * 7.0 * d.scale, y - i as f32 * 5.0 * d.scale)));
                 }
             }
         }
+    }
+    if let Some((on, key, x, top, scale, took)) = rolled {
+        super::snowball::roll(on, key, x, top, to.0 - from.0, took, scale);
     }
     if let Ok(mut l) = LOOSE.lock() {
         l.extend(fell);
@@ -442,7 +530,7 @@ pub fn still() -> bool {
 
 /// Nobody would see it, or it's better left out: a game, a window over the whole (only)
 /// screen, battery saver, or Windows' animations switched off.
-fn pointless() -> bool {
+pub(super) fn pointless() -> bool {
     if crate::game_mode::active() || crate::lyric_screen::is_open() || still() {
         return true;
     }
@@ -462,6 +550,7 @@ pub fn tick(app: &AppHandle, gfx: &Gfx, desk: HWND, scale: f32) {
     if on != snowing() {
         if on {
             SNOWING.store(true, Ordering::Relaxed);
+            super::snowball::probe();
             // so the bar and the icons say where they are
             for c in &CHANGED {
                 c.fetch_add(1, Ordering::Relaxed);

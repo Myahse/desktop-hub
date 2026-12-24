@@ -994,8 +994,6 @@ impl Widget for CoinFlip {
         let area_w = if small { d + 8.0 } else { (w * 0.42).max(d + 8.0) };
         let (ccx, ccy) = (area_w / 2.0, h / 2.0);
         let hot = cx.hit(CN_COIN, r(ccx - d / 2.0, ccy - d / 2.0, d, d));
-        // shadow
-        cx.circle(ccx, ccy + d * 0.06, d / 2.0, (0, 0, 0, 0.18));
         let mut angle = if side == 'T' { std::f32::consts::PI } else { 0.0 };
         let mut hop = 0.0;
         if let (true, Some(a)) = (flipping, self.anim.as_ref()) {

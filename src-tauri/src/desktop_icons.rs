@@ -90,6 +90,15 @@ pub fn open_desktop_folder(app: AppHandle) -> Result<(), String> {
 }
 
 fn extract_desktop_icon(path: &str, kind: Option<&str>) -> Option<String> {
+    #[cfg(windows)]
+    if let Some(icon) = crate::helper::ask(&format!("desktop:{}", kind.unwrap_or("")), path, 0) {
+        return icon;
+    }
+    read_icon(path, kind)
+}
+
+/// Reads it in this process (see `helper`).
+pub(crate) fn read_icon(path: &str, kind: Option<&str>) -> Option<String> {
     let p = Path::new(path);
     let ext = p
         .extension()
@@ -431,6 +440,10 @@ pub fn apps_folder() -> Vec<(String, String)> {
 
 /// A Store app's own tile image ("shell:AppsFolder\\…"), as a data URI.
 pub fn store_app_icon(path: &str, size: i32) -> Option<String> {
+    #[cfg(windows)]
+    if let Some(icon) = crate::helper::ask("store", path, size) {
+        return icon;
+    }
     shell_app_image(path, size)
 }
 

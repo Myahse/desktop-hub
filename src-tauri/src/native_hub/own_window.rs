@@ -9,18 +9,17 @@ use super::pages::tasks::Tasks;
 use super::pages::Ctx;
 use super::ui::{inside, th, Images, Input, Ui, UiState};
 use crate::db::{get_setting, set_setting, DbState};
-use crate::native_bar::gfx::{rect, Gfx, Layer};
+use crate::native_bar::gfx::{rect, ChildLayer, Gfx};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use tauri::{AppHandle, Manager};
 use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
-use windows::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -35,6 +34,18 @@ const WM_PIN: u32 = WM_APP + 85;
 const WM_SMALL: u32 = WM_APP + 84;
 const TIMER_FRAME: usize = 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
+
+/// Puts it away: to the taskbar, or back onto the desktop when pinned.
+const WM_AWAY: u32 = WM_APP + 86;
+
+/// How a window comes: in front to be used, beside what you are doing (your keyboard stays
+/// where it is), or low on the desktop (pinned).
+#[derive(Clone, Copy, PartialEq)]
+enum Come {
+    Front,
+    Beside,
+    Low,
+}
 
 /// One of these windows.
 pub struct Win {
@@ -54,6 +65,8 @@ pub struct Win {
     pinned: AtomicBool,
     /// Pinned, but just opened by name: in front until another window is used.
     raised: AtomicBool,
+    /// It came by itself and hasn't been used since.
+    alone: AtomicBool,
 }
 
 pub static MUSIC: Win = Win::new("DesktopHubMusic", "Music", "music_pinned", "music_window", (1120.0, 700.0), (330.0, 96.0));
@@ -113,6 +126,7 @@ impl Win {
             full: AtomicBool::new(false),
             pinned: AtomicBool::new(false),
             raised: AtomicBool::new(false),
+            alone: AtomicBool::new(false),
         }
     }
 
@@ -171,25 +185,53 @@ impl Win {
             // the widgets first: it stands on them
             std::thread::sleep(std::time::Duration::from_secs(3));
             if !self.running.load(Ordering::SeqCst) {
-                self.start(&app, false);
+                self.start(&app, Come::Low);
             }
         });
     }
 
     /// Opens the window, or brings it to the front.
     pub fn open(&'static self, app: &AppHandle) {
-        self.start(app, true);
+        self.alone.store(false, Ordering::SeqCst);
+        self.start(app, Come::Front);
     }
 
-    fn start(&'static self, app: &AppHandle, front: bool) {
+    /// Opens it without taking the keyboard; one that is already there is left as it is.
+    pub fn open_beside(&'static self, app: &AppHandle) {
+        if !self.running.load(Ordering::SeqCst) {
+            self.alone.store(true, Ordering::SeqCst);
+            self.start(app, Come::Beside);
+        }
+    }
+
+    /// Closes it if it came by itself and nobody used it.
+    pub fn leave(&self) {
+        if self.alone.load(Ordering::SeqCst) && !self.is_pinned() && !self.in_front() {
+            self.post(WM_CLOSE, 0);
+        }
+    }
+
+    /// Opens it, or puts it away when it is the one in front.
+    pub fn toggle(&'static self, app: &AppHandle) {
+        // (a pinned one put back on the desktop can still have the keyboard)
+        if self.in_front() && (!self.is_pinned() || self.raised.load(Ordering::SeqCst)) {
+            self.post(WM_AWAY, 0);
+        } else {
+            self.open(app);
+        }
+    }
+
+    fn start(&'static self, app: &AppHandle, come: Come) {
         if self.running.swap(true, Ordering::SeqCst) {
-            self.post(WM_FRONT, 0);
+            if come == Come::Front {
+                self.post(WM_FRONT, 0);
+            }
             return;
         }
         let app = app.clone();
         std::thread::spawn(move || {
             WHO.set(self);
-            if let Err(e) = run(self, app, front) {
+            if let Err(e) = run(self, app, come) {
                 eprintln!("[{}] {e}", self.title);
             }
             self.id.store(0, Ordering::SeqCst);
@@ -214,7 +256,9 @@ struct App {
     app: AppHandle,
     hwnd: HWND,
     gfx: Gfx,
-    layer: Layer,
+    /// The page, and the bent rims of its glass under it.
+    layer: ChildLayer,
+    back: crate::native_hub::ui::Back,
     scale: f32,
     input: Input,
     ui: UiState,
@@ -238,7 +282,8 @@ fn parse_place(s: &str) -> Option<RECT> {
     }
 }
 
-fn run(win: &'static Win, app: AppHandle, front: bool) -> Result<(), String> {
+fn run(win: &'static Win, app: AppHandle, come: Come) -> Result<(), String> {
+    let front = come == Come::Front;
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -256,7 +301,8 @@ fn run(win: &'static Win, app: AppHandle, front: bool) -> Result<(), String> {
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW,
             &class,
             &HSTRING::from(win.title),
-            WS_OVERLAPPEDWINDOW,
+            // (without its system menu: Windows would draw its own buttons under ours)
+            WS_OVERLAPPEDWINDOW & !WS_SYSMENU,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             1120,
@@ -268,19 +314,20 @@ fn run(win: &'static Win, app: AppHandle, front: bool) -> Result<(), String> {
         )
         .map_err(|e| e.to_string())?;
         win.id.store(hwnd.0 as isize, Ordering::SeqCst);
-        let margins = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
-        let (dark, corners) = (1i32, 2i32);
+        let dark = 1i32;
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corners as *const _ as _, 4);
-        let made = Gfx::new().and_then(|g| Layer::new(&g, hwnd).map(|l| (g, l)));
-        let (gfx, layer) = match made {
+        crate::native_hub::ui::read_glass(&app);
+        crate::native_hub::ui::clear_behind(hwnd, false);
+        let made = Gfx::apart().and_then(|g| crate::native_hub::ui::Back::new(&g, hwnd).and_then(|b| b.layer.child(&g).map(|l| (g, b, l))));
+        let (gfx, back, layer) = match made {
             Ok(m) => m,
             Err(e) => {
                 let _ = DestroyWindow(hwnd);
                 return Err(format!("graphics: {e}"));
             }
         };
+        crate::native_hub::ui::read_wallpaper(&gfx);
+        SetTimer(Some(hwnd), crate::native_hub::ui::TIMER_BEHIND, 350, None);
         let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
 
         // where it was last time, if that is still on a screen; else in the middle
@@ -303,7 +350,7 @@ fn run(win: &'static Win, app: AppHandle, front: bool) -> Result<(), String> {
             (p, _) => p,
         };
         if let Some(r) = place {
-            let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_FRAMECHANGED);
+            let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE);
         }
 
         let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
@@ -313,6 +360,7 @@ fn run(win: &'static Win, app: AppHandle, front: bool) -> Result<(), String> {
             hwnd,
             gfx,
             layer,
+            back,
             scale,
             input: Input::default(),
             ui: UiState::default(),
@@ -341,8 +389,10 @@ fn run(win: &'static Win, app: AppHandle, front: bool) -> Result<(), String> {
         let _ = ShowWindow(hwnd, if front { SW_SHOW } else { SW_SHOWNOACTIVATE });
         if front {
             let _ = SetForegroundWindow(hwnd);
-        } else {
+        } else if pinned || come == Come::Low {
             sink(hwnd);
+        } else {
+            lift(hwnd);
         }
         with(|a| a.render());
         let mut msg = MSG::default();
@@ -350,7 +400,14 @@ fn run(win: &'static Win, app: AppHandle, front: bool) -> Result<(), String> {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        APP.with(|a| *a.borrow_mut() = None);
+        // its pictures go first, then its graphics device with all the memory it took
+        crate::native_bar::gfx::forget_copies();
+        if let Some(App { gfx, layer, back, images, page, .. }) = APP.with(|a| a.borrow_mut().take()) {
+            drop((images, page, layer, back));
+            gfx.settle();
+        }
+        crate::native_bar::gfx::trim();
+        crate::native_bar::gfx::mem_note("open/closed: window gone");
     }
     Ok(())
 }
@@ -361,6 +418,16 @@ fn dress(hwnd: HWND, pinned: bool) {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         let (on, off) = if pinned { (WS_EX_TOOLWINDOW, WS_EX_APPWINDOW) } else { (WS_EX_APPWINDOW, WS_EX_TOOLWINDOW) };
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ((ex & !off.0) | on.0) as isize);
+    }
+}
+
+/// Over the other windows without taking the keyboard. (Windows keeps a plain "on top" from a
+/// program in the background under the window being used: it goes through "always on top".)
+fn lift(hwnd: HWND) {
+    unsafe {
+        for place in [HWND_TOPMOST, HWND_NOTOPMOST] {
+            let _ = SetWindowPos(hwnd, Some(place), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
     }
 }
 
@@ -393,6 +460,10 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             _ => {}
         }
     }
+    // brought to the front or scrolled: somebody uses it
+    if msg == WM_MOUSEWHEEL || msg == WM_ACTIVATE && wparam.0 & 0xffff != 0 {
+        win.alone.store(false, Ordering::SeqCst);
+    }
     if let Some(Some(r)) = with(|a| a.handle(msg, wparam, lparam)) {
         return r;
     }
@@ -411,11 +482,24 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             }
             LRESULT(0)
         }
+        // (Windows turns the glass grey in a window that isn't the active one)
+        WM_NCACTIVATE if crate::native_hub::ui::glass() => DefWindowProcW(hwnd, msg, WPARAM(1), LPARAM(-1)),
         WM_DESTROY => {
             PostQuitMessage(0);
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// "Glass windows" was switched: the open ones follow.
+pub fn glass_changed() {
+    for win in [&MUSIC, &GAMES, &TASKS] {
+        let h = win.id.load(Ordering::SeqCst);
+        if h != 0 {
+            crate::native_hub::ui::clear_behind(HWND(h as *mut _), false);
+            win.wake();
+        }
     }
 }
 
@@ -498,6 +582,7 @@ impl App {
                 WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                     let p = self.dips(lparam);
                     self.input.mouse = p;
+                    self.win.alone.store(false, Ordering::SeqCst);
                     let empty = !self.interactive.iter().any(|r| inside(r, p.0, p.1));
                     if empty && !self.page.wants_clicks() && !self.win.is_full() {
                         // an empty spot moves the window (posted: Windows' own move loop then
@@ -563,7 +648,19 @@ impl App {
                 WM_FRONT => {
                     self.win.raised.store(self.win.is_pinned(), Ordering::SeqCst);
                     let _ = ShowWindow(self.hwnd, if IsIconic(self.hwnd).as_bool() { SW_RESTORE } else { SW_SHOW });
+                    if !self.win.is_pinned() {
+                        lift(self.hwnd);
+                    }
                     let _ = SetForegroundWindow(self.hwnd);
+                }
+                WM_AWAY => {
+                    self.fill_screen(false);
+                    if self.win.is_pinned() {
+                        self.win.raised.store(false, Ordering::SeqCst);
+                        sink(self.hwnd);
+                    } else {
+                        let _ = PostMessageW(Some(self.hwnd), WM_SYSCOMMAND, WPARAM(SC_MINIMIZE as usize), LPARAM(0));
+                    }
                 }
                 WM_CLOSE => {
                     self.keep_place();
@@ -575,7 +672,21 @@ impl App {
                     return DONE;
                 }
                 WM_WAKE | WM_SIZE => {}
+                // about to move: its edges bend what will be behind them there
+                WM_WINDOWPOSCHANGING => {
+                    let p = &*(lparam.0 as *const WINDOWPOS);
+                    if !p.flags.contains(SWP_NOMOVE) {
+                        self.back.draw(self.hwnd, &self.gfx, &mut self.images, Some((p.x, p.y)));
+                    }
+                    return None;
+                }
+                // (moved, or something else shows behind it)
+                WM_MOVE | crate::native_hub::behind::WM_CHANGED => {
+                    self.back.draw(self.hwnd, &self.gfx, &mut self.images, None);
+                    return None;
+                }
                 WM_TIMER if wparam.0 == TIMER_FRAME => {}
+                WM_TIMER if wparam.0 == crate::native_hub::ui::TIMER_BEHIND && crate::native_hub::ui::look_behind(self.hwnd) => {}
                 _ => return None,
             }
         }
@@ -639,7 +750,7 @@ impl App {
             return;
         }
         unsafe {
-            let corners: i32 = if on { 1 } else { 2 };
+            let corners: i32 = if on || crate::native_hub::ui::glass() { 1 } else { 2 };
             let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corners as *const _ as _, 4);
             self.win.full.store(on, Ordering::SeqCst);
             if on {
@@ -667,11 +778,20 @@ impl App {
             if IsIconic(self.hwnd).as_bool() {
                 if self.timer_ms.take().is_some() {
                     let _ = KillTimer(Some(self.hwnd), TIMER_FRAME);
+                    // what drawing it took is given back, once its pictures are gone
+                    std::thread::spawn(|| {
+                        std::thread::sleep(std::time::Duration::from_millis(1200));
+                        crate::native_bar::gfx::trim();
+                    });
                 }
                 // (its pictures are read again when it comes back)
+                self.back.draw(self.hwnd, &self.gfx, &mut self.images, None);
                 self.images.clear();
-                if let View::Games(g) = &mut self.page {
-                    g.cards.clear();
+                crate::native_bar::gfx::forget_copies();
+                match &mut self.page {
+                    View::Games(g) => g.cards.clear(),
+                    View::Music(m) => m.put_away(),
+                    _ => {}
                 }
                 return;
             }
@@ -680,6 +800,8 @@ impl App {
         let (pw, ph) = (r.right.max(1) as u32, r.bottom.max(1) as u32);
         let (w, h) = (pw as f32 / self.scale, ph as f32 / self.scale);
         self.images.take(&self.gfx);
+        let whole = self.win.full.load(Ordering::SeqCst) || unsafe { IsZoomed(self.hwnd).as_bool() };
+        crate::native_hub::ui::shape(&mut self.back.layer, (pw, ph), self.scale, whole);
         let Ok(dc) = self.layer.begin(&self.gfx, pw, ph, self.scale) else { return };
         let mut ui = Ui::new(&mut self.gfx, &dc, &self.input, &mut self.ui, &mut self.images);
         let mut ctx = Ctx { app: &self.app, area: rect(0.0, 0.0, w, h), goto: None };
@@ -712,6 +834,7 @@ impl App {
         self.interactive = std::mem::take(&mut ui.interactive);
         self.hand = ui.hand;
         let _ = self.layer.end(&self.gfx);
+        self.back.draw(self.hwnd, &self.gfx, &mut self.images, None);
         self.input.end_frame();
         unsafe {
             match interval {

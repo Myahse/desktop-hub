@@ -176,6 +176,18 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 
 - **Low-memory warning** in the island: when free RAM stays under 3 GB (a tenth of the RAM on smaller PCs), it says how much is left and which app uses the most; click it to free some. At most every 15 minutes, never over a full-screen app.
 
+## New in 0.3.22
+
+- **Music opens by itself** when a song starts in a music app (Spotify, Apple Music, Deezer…): beside what you are doing, your keyboard stays where it is. Close it and it stays closed until the music has stopped for two minutes; never touched, it leaves by itself five minutes after the music ends. Over a game or a full-screen app it waits until you leave it. Hub → Settings → Open Music when a song plays.
+- **Music from the taskbar**: a click on the song shows the Music window, another click puts it away; a right click opens the small player. Previous, play and next are where they were.
+- **Music from the island**: open the player and click the cover, the title or the small note to bring up the Music window.
+- **Close what this laptop doesn't need**: Tasks now lists the apps that hold RAM in the background with no window open (WhatsApp, Phone Link, Steam…) and says what stops if you close each one. Close them one by one or all together, with a second click to confirm, or choose "Always" and an app is closed by itself once it has been idle for 10 minutes and you haven't used it for 30. It looks at the PC it runs on: the maker's own tools (keys, fans, lights, sound), remote access, file sync, security and work tools are never offered, nor an app that plays sound, downloads or runs a game.
+- **Much lighter memory**: Music, Games, Tasks and the Hub now give back everything they took when they close; before, a visit to Tasks could leave 150 MB behind. App icons and the NVIDIA card's numbers are read by a small helper that leaves after a few seconds.
+- **Liquid glass**: the Hub, Music, Games and Tasks, and with the Glass theme the taskbar, its panels, the island and the desktop icons, are clear like quartz: what is behind shows sharp, with no blur and no shadow, and the curved edges bend it, live: the wallpaper, your icons and widgets, the app right behind, even a video that plays there. The light turns along the edges as you move a window. Over another window the glass gets thicker, so the writing stays readable; over a bright wallpaper it is milky white with dark writing, over a dark one dark with white writing. The pictures of what is behind stay on the graphics card: nothing is kept or sent, and none are taken while a game or a full-screen app is on. Hub → Settings → Glass windows brings back the dark windows.
+- **Games keeps its picture**: the game's own background stays behind its page instead of fading away.
+- **The music sleep screen comes up again**: a pen tablet or a game controller can tell Windows all the time that it is being touched; Desktop Hub now sees for itself whether somebody is there. It also comes over a full-screen Music window, and the moon opens it at any time.
+- **Snowballs**: move the mouse sideways through the snow on the taskbar or on an icon and it rolls up into a ball that grows as it goes. Take it with the left button and throw it: it bursts on the edge of the screen, the taskbar or an icon, and what falls back down lies there again.
+
 ## New in 0.3.21
 
 - **Tasks has its own window**, like Music and Games: your to-dos, the apps that are open with the RAM each one uses, and the apps you used lately. Three lists side by side in a wide window, two or one at a time in a narrow one. Pin it to the desktop or fill the screen (F11). Open it from the Hub, the tray menu, or by typing "tasks" in the search.

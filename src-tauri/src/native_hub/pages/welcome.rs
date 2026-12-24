@@ -64,7 +64,7 @@ impl Welcome {
         ui.card(card, 22.0, false);
         let ic = rect(card.left + 32.0, card.top + 34.0, 72.0, 72.0);
         ui.fill(ic, 22.0, (96, 165, 255, 0.18));
-        ui.gfx.icon(&ui.dc, icon, ic.left + 18.0, ic.top + 18.0, 36.0, (150, 200, 255, 1.0));
+        ui.icon(icon, ic.left + 18.0, ic.top + 18.0, 36.0, th::ACCENT);
         let tx = ic.right + 28.0;
         let tw = card.right - tx - 32.0;
         ui.text(title, rect(tx, card.top + 32.0, tw, 34.0), 24.0, 700, th::TEXT);

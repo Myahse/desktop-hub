@@ -3,7 +3,7 @@
 use super::pages::{Ctx, Page, Pages, Slot, PAGES};
 use super::ui::{fade, th, Btn, Images, Input, Ui, UiState};
 use crate::db::{get_setting, set_setting, DbState};
-use crate::native_bar::gfx::{rect, Gfx, Layer};
+use crate::native_bar::gfx::{rect, ChildLayer, Gfx};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use tauri::{AppHandle, Manager};
@@ -11,13 +11,11 @@ use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Dwm::{
-    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE,
+    DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE,
 };
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -43,6 +41,14 @@ const SIDE_W: f32 = 212.0;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static HUB_HWND: AtomicIsize = AtomicIsize::new(0);
+
+pub fn glass_changed() {
+    let h = HUB_HWND.load(Ordering::SeqCst);
+    if h != 0 {
+        super::ui::clear_behind(HWND(h as *mut _), true);
+        wake();
+    }
+}
 
 thread_local! {
     static HUB: RefCell<Option<Hub>> = const { RefCell::new(None) };
@@ -123,7 +129,9 @@ struct Hub {
     app: AppHandle,
     hwnd: HWND,
     gfx: Gfx,
-    layer: Layer,
+    /// The page, and the bent rims of its glass under it.
+    layer: ChildLayer,
+    back: super::ui::Back,
     scale: f32,
     input: Input,
     ui: UiState,
@@ -157,7 +165,8 @@ fn run(app: AppHandle) -> Result<(), String> {
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW,
             class,
             w!("Hub"),
-            WS_OVERLAPPEDWINDOW,
+            // (without its system menu: Windows would draw its own buttons under ours)
+            WS_OVERLAPPEDWINDOW & !WS_SYSMENU,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             1180,
@@ -170,18 +179,17 @@ fn run(app: AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
         HUB_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
 
-        // Acrylic glass behind the whole window, dark, with rounded corners.
-        let margins = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        // Glass behind the whole window, dark, with rounded corners.
         let dark: i32 = 1;
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
-        let backdrop: i32 = 3;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop as *const _ as _, 4);
-        let corners: i32 = 2;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corners as *const _ as _, 4);
+        super::ui::read_glass(&app);
+        super::ui::clear_behind(hwnd, true);
 
-        let gfx = Gfx::new().map_err(|e| format!("graphics: {e}"))?;
-        let layer = Layer::new(&gfx, hwnd).map_err(|e| format!("composition: {e}"))?;
+        let gfx = Gfx::apart().map_err(|e| format!("graphics: {e}"))?;
+        super::ui::read_wallpaper(&gfx);
+        SetTimer(Some(hwnd), super::ui::TIMER_BEHIND, 350, None);
+        let back = super::ui::Back::new(&gfx, hwnd).map_err(|e| format!("composition: {e}"))?;
+        let layer = back.layer.child(&gfx).map_err(|e| format!("composition: {e}"))?;
         let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
 
         // Centre on the screen, sized for it.
@@ -226,6 +234,7 @@ fn run(app: AppHandle) -> Result<(), String> {
             hwnd,
             gfx,
             layer,
+            back,
             scale,
             input: Input::default(),
             ui: UiState::default(),
@@ -252,7 +261,12 @@ fn run(app: AppHandle) -> Result<(), String> {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        HUB.with(|h| *h.borrow_mut() = None);
+        // its pictures go first, then its graphics device with all the memory it took
+        crate::native_bar::gfx::forget_copies();
+        if let Some(Hub { gfx, layer, back, images, page, pages, .. }) = HUB.with(|h| h.borrow_mut().take()) {
+            drop((images, page, pages, layer, back));
+            gfx.settle();
+        }
     }
     Ok(())
 }
@@ -281,6 +295,8 @@ unsafe extern "system" fn hub_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             LRESULT(0)
         }
+        // (Windows turns the glass grey in a window that isn't the active one)
+        WM_NCACTIVATE if super::ui::glass() => DefWindowProcW(hwnd, msg, WPARAM(1), LPARAM(-1)),
         WM_DESTROY => {
             PostQuitMessage(0);
             LRESULT(0)
@@ -423,6 +439,25 @@ impl Hub {
                     }
                     None
                 }
+                // about to move: its edges bend what will be behind them there
+                WM_WINDOWPOSCHANGING => {
+                    let p = &*(lparam.0 as *const WINDOWPOS);
+                    if !p.flags.contains(SWP_NOMOVE) {
+                        self.back.draw(self.hwnd, &self.gfx, &mut self.images, Some((p.x, p.y)));
+                    }
+                    None
+                }
+                // (moved, or something else shows behind it)
+                WM_MOVE | super::behind::WM_CHANGED => {
+                    self.back.draw(self.hwnd, &self.gfx, &mut self.images, None);
+                    None
+                }
+                WM_TIMER if wparam.0 == super::ui::TIMER_BEHIND => {
+                    if super::ui::look_behind(self.hwnd) {
+                        self.render();
+                    }
+                    Some(LRESULT(0))
+                }
                 WM_TIMER if wparam.0 == TIMER_FRAME => {
                     self.render();
                     Some(LRESULT(0))
@@ -490,6 +525,7 @@ impl Hub {
             if self.timer_ms.take().is_some() {
                 let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_FRAME) };
             }
+            self.back.draw(self.hwnd, &self.gfx, &mut self.images, None);
             return;
         }
         let mut r = RECT::default();
@@ -500,15 +536,23 @@ impl Hub {
         let (w, h) = (pw as f32 / self.scale, ph as f32 / self.scale);
         self.take_shell_data();
         self.images.take(&self.gfx);
+        super::ui::shape(&mut self.back.layer, (pw, ph), self.scale, unsafe { IsZoomed(self.hwnd).as_bool() });
         let Ok(dc) = self.layer.begin(&self.gfx, pw, ph, self.scale) else { return };
         let page_before = self.page;
         let (interactive, hand, busy) = {
             let mut ui = Ui::new(&mut self.gfx, &dc, &self.input, &mut self.ui, &mut self.images);
             // The glass tint over the system's acrylic, a little lighter at the top.
-            ui.fill(rect(0.0, 0.0, w, h), 0.0, th::TINT);
-            ui.fill(rect(0.0, TITLE_H, SIDE_W, h - TITLE_H), 0.0, th::SIDEBAR);
-            ui.fill(rect(0.0, TITLE_H - 1.0, w, 1.0), 0.0, th::EDGE);
-            ui.fill(rect(SIDE_W - 1.0, TITLE_H, 1.0, h - TITLE_H), 0.0, th::EDGE);
+            ui.ground(rect(0.0, 0.0, w, h), th::TINT);
+            if super::ui::glass() {
+                // the channels float on a piece of glass of their own
+                ui.card(rect(8.0, TITLE_H + 2.0, SIDE_W - 12.0, h - TITLE_H - 12.0), 13.0, false);
+            } else {
+                ui.fill(rect(0.0, TITLE_H, SIDE_W, h - TITLE_H), 0.0, th::SIDEBAR);
+            }
+            if !super::ui::glass() {
+                ui.fill(rect(0.0, TITLE_H - 1.0, w, 1.0), 0.0, th::EDGE);
+                ui.fill(rect(SIDE_W - 1.0, TITLE_H, 1.0, h - TITLE_H), 0.0, th::EDGE);
+            }
 
             let mut ctx = Ctx { app: &self.app, area: rect(SIDE_W + 28.0, TITLE_H + 22.0, w - SIDE_W - 56.0, h - TITLE_H - 40.0), goto: None };
             self.pages.paint(self.page, &mut ui, &mut ctx);
@@ -521,6 +565,7 @@ impl Hub {
         };
         let (busy, wake) = busy;
         let _ = self.layer.end(&self.gfx);
+        self.back.draw(self.hwnd, &self.gfx, &mut self.images, None);
         self.interactive = interactive;
         self.hand = hand;
         self.input.end_frame();
@@ -604,7 +649,7 @@ fn paint_shell(ui: &mut Ui, shell: &mut Shell, app: &AppHandle, hwnd: HWND, w: f
         let on = shell.island == island;
         let (hover, _, clicked) = ui.hit(r);
         if on {
-            ui.fill(r, 13.0, (255, 255, 255, 0.16));
+            ui.selected(r, 13.0, 0.16);
         } else if hover {
             ui.fill(r, 13.0, (255, 255, 255, 0.07));
         }
@@ -722,8 +767,14 @@ fn paint_shell(ui: &mut Ui, shell: &mut Shell, app: &AppHandle, hwnd: HWND, w: f
         ui.busy = true;
     }
     let hl = rect(12.0, *y, SIDE_W - 24.0, row_h);
-    ui.fill(hl, 12.0, (255, 255, 255, 0.1));
-    ui.fill(rect(12.0, *y + 9.0, 3.0, row_h - 18.0), 1.5, th::ACCENT);
+    if super::ui::glass() {
+        ui.chosen(rect(16.0, *y, SIDE_W - 28.0, row_h), row_h / 2.0);
+    } else {
+        ui.fill(hl, 12.0, (255, 255, 255, 0.1));
+    }
+    if !super::ui::glass() {
+        ui.fill(rect(12.0, *y + 9.0, 3.0, row_h - 18.0), 1.5, th::ACCENT);
+    }
     for (i, (p, label, icon)) in PAGES.iter().enumerate() {
         let r = rect(12.0, top + i as f32 * (row_h + 2.0), SIDE_W - 24.0, row_h);
         let (hover, _, clicked) = ui.hit(r);

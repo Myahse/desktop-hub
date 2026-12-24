@@ -182,6 +182,8 @@ pub struct Ctx<'a> {
     pub start: &'a [StartGroup],
     /// The wallpaper, small and blurred, for frosted glass cards (covers the monitor).
     pub wall: Option<&'a ID2D1Bitmap1>,
+    /// Clear glass: how much a window lies behind it (0..1).
+    pub thick: f32,
     /// What the taskbar settings card shows.
     pub settings: Option<SettingsView>,
 }
@@ -205,7 +207,7 @@ pub struct Popover {
     /// The box talks to Momo instead of searching (opened from the island).
     pub momo: bool,
     pub hwnd: HWND,
-    layer: Layer,
+    pub layer: Layer,
     pub screen: RECT,
     w: f32,
     h: f32,
@@ -335,7 +337,7 @@ fn fmt_ms(ms: f32) -> String {
 impl Popover {
     /// Opens `kind` above `anchor` (screen pixels), the bar's top at `bar_top`.
     pub fn open(gfx: &Gfx, hwnd: HWND, kind: Kind, anchor: RECT, bar_top: i32, mon: RECT, scale: f32, rows: usize) -> Option<Self> {
-        let layer = Layer::new(gfx, hwnd).ok()?;
+        let layer = Layer::over_glass(gfx, hwnd).ok()?;
         let (w, h) = size_of(kind, rows);
         let pw = ((w + 2.0 * MARGIN) * scale).ceil() as i32;
         let ph = ((h + 2.0 * MARGIN) * scale).ceil() as i32;
@@ -551,11 +553,19 @@ impl Popover {
 
     /// A light wash over the card: white on dark themes, black on light ones.
     fn veil(&self, a: f32) -> Rgba {
-        if self.th.light {
+        if self.th.glass && self.th.light {
+            // (enough ink for a button to show on white glass)
+            fade(self.th.text, a * 0.65)
+        } else if self.th.light {
             (0, 0, 0, a * 0.8)
         } else {
             (255, 255, 255, a)
         }
+    }
+
+    /// What a slider or a switch runs in: darker than the glass, so that it shows on it.
+    fn groove(&self, a: f32) -> Rgba {
+        if self.th.light { fade(self.th.text, a) } else { self.veil(a) }
     }
 
     fn is_pressed(&self, action: Action) -> bool {
@@ -588,7 +598,7 @@ impl Popover {
         self.hot = self.hover.and_then(|i| self.action(i));
         self.hot_pressed = self.pressed.and_then(|i| self.action(i));
         self.controls.clear();
-        self.paint_card(gfx, &dc, ctx.wall);
+        self.paint_card(gfx, &dc, ctx.wall, ctx.thick);
         match self.kind {
             Kind::Start => self.paint_start(gfx, &dc, ctx),
             Kind::Music => self.paint_music(gfx, &dc, ctx),
@@ -611,31 +621,37 @@ impl Popover {
         }
     }
 
-    fn paint_card(&self, gfx: &Gfx, dc: &ID2D1DeviceContext, wall: Option<&ID2D1Bitmap1>) {
+    /// The curved edge of the card, in pixels of the window, where it is in its movement.
+    pub fn rim(&self) -> crate::native_hub::lens::Rim {
+        let (_, k, rise) = self.motion();
+        let s = self.scale;
+        let (w, h) = (self.w * k, self.h * k);
+        let (x, y) = (MARGIN + (self.w - w) / 2.0, MARGIN + self.h - h + rise);
+        crate::native_hub::lens::Rim { r: [x * s, y * s, w * s, h * s], radius: 20.0 * k * s, deep: (self.h * 0.2).min(26.0) * s, clip: None }
+    }
+
+    fn paint_card(&self, gfx: &Gfx, dc: &ID2D1DeviceContext, wall: Option<&ID2D1Bitmap1>, thick: f32) {
         let card = rounded(rect(0.0, 0.0, self.w, self.h), 20.0);
         unsafe {
-            // A soft shadow from a few widening veils.
-            for (grow, dy, a) in [(14.0, 10.0, 0.05), (8.0, 7.0, 0.09), (3.0, 4.0, 0.16)] {
-                let r = rounded(rect(-grow, -grow + dy, self.w + 2.0 * grow, self.h + 2.0 * grow), 20.0 + grow);
-                if let Some(b) = gfx.solid(rgba(0, 0, 0, a)) {
-                    dc.FillRoundedRectangle(&r, &b);
-                }
-            }
             let m = self.th.menu;
             // frosted glass: the blurred wallpaper right behind the card, under a tint
             let glass = wall.and_then(|bmp| self.wall_brush(dc, bmp));
             if let Some(brush) = &glass {
                 dc.FillRoundedRectangle(&card, brush);
             }
-            // clear Glass theme: barely tinted, the wallpaper shows through
-            let tint = if glass.is_some() { if self.th.glass { 0.2 } else if self.th.light { 0.55 } else { 0.5 } } else { m.3 };
-            if let Some(b) = gfx.solid(rgba(m.0, m.1, m.2, tint)) {
+            // clear Glass theme: barely tinted, what is behind shows through
+            let tint = match (self.th.glass, self.th.light) {
+                (true, true) => rgba(255, 255, 255, 0.22 + 0.4 * thick),
+                (true, false) => rgba(8, 20, 52, 0.26 + 0.42 * thick),
+                (_, light) => rgba(m.0, m.1, m.2, if glass.is_none() { m.3 } else if light { 0.55 } else { 0.5 }),
+            };
+            if let Some(b) = gfx.solid(tint) {
                 dc.FillRoundedRectangle(&card, &b);
             }
             if let Some(b) = gfx.gradient((0.0, 0.0), (0.0, self.h), &[
                 (0.0, rgba(255, 255, 255, 0.05)),
                 (0.35, rgba(255, 255, 255, 0.0)),
-                (1.0, rgba(0, 0, 0, 0.1)),
+                (1.0, rgba(0, 0, 0, if self.th.glass { 0.0 } else { 0.1 })),
             ]) {
                 dc.FillRoundedRectangle(&card, &b);
             }
@@ -839,7 +855,7 @@ impl Popover {
             Self::text(gfx, dc, &fmt_ms(pos), rect(PAD, y, 46.0, 14.0), 11.0, 400, false, fade(self.th.text, 0.62));
             Self::text(gfx, dc, &fmt_ms(dur), rect(self.w - PAD - 46.0, y, 46.0, 14.0), 11.0, 400, false, fade(self.th.text, 0.62));
             let track = rect(PAD + 44.0, y + 5.0, inner - 88.0, 4.0);
-            Self::fill(gfx, dc, track, 2.0, self.veil(0.14));
+            Self::fill(gfx, dc, track, 2.0, self.groove(0.14));
             Self::fill(gfx, dc, D2D_RECT_F { right: track.left + (track.right - track.left) * pct, ..track }, 2.0, self.th.text);
         }
         y += 14.0 + 10.0;
@@ -895,7 +911,7 @@ impl Popover {
             let wobble = ((t * (4.4 + i as f32 * 0.6) + i as f32 * 1.2).sin() * 0.5 + 0.5) * 0.6 + 0.4;
             // the real band (bass first) when it's heard, else the loudness
             let h = 3.0 + 15.0 * bands.map(|b| b[i]).unwrap_or(level * wobble);
-            let color = if media.playing { (96, 205, 255, 1.0) } else { self.veil(0.28) };
+            let color = if media.playing { (96, 205, 255, 1.0) } else { self.groove(0.28) };
             Self::fill(gfx, dc, rect(PAD + i as f32 * 5.0, y + 22.0 - h, 3.0, h), 1.0, color);
         }
         let detach = Action::Web("detach");

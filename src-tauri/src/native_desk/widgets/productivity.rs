@@ -840,9 +840,7 @@ impl Widget for Sticky {
         }
         let p = paper(pick(cx.style, &["yellow", "pink", "blue", "green"]));
         let (w, h) = (cx.w, cx.h);
-        // shadow, paper, the darker top edge, the folded corner
-        cx.fill(r(3.0, 8.0, w - 6.0, h - 6.0), 14.0, (0, 0, 0, 0.16));
-        cx.fill(r(1.0, 3.0, w - 2.0, h - 2.0), 13.0, (0, 0, 0, 0.12));
+        // paper, the darker top edge, the folded corner
         cx.fill(r(0.0, 0.0, w, h), 12.0, p.bg);
         cx.fill_v(r(0.0, 0.0, w, 26.0), 12.0, p.edge, p.bg);
         cx.fill(r(0.0, 18.0, w, 10.0), 0.0, p.bg);

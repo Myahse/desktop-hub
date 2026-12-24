@@ -121,7 +121,7 @@ impl Popover {
                 if let Some(b) = gfx.solid(rgba(col.0, col.1, col.2, 1.0)) {
                     dc.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: 13.0, radiusY: 13.0 }, &b);
                 }
-                let ring = if on { rgba(th.accent.0, th.accent.1, th.accent.2, 1.0) } else if self.is_hover(action) { rgba(255, 255, 255, 0.5) } else { rgba(255, 255, 255, 0.18) };
+                let ring = if on { rgba(th.accent.0, th.accent.1, th.accent.2, 1.0) } else if self.is_hover(action) { rgba(th.text.0, th.text.1, th.text.2, 0.5) } else { rgba(th.text.0, th.text.1, th.text.2, 0.18) };
                 if let Some(b) = gfx.solid(ring) {
                     dc.DrawEllipse(&D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: if on { 16.0 } else { 13.5 }, radiusY: if on { 16.0 } else { 13.5 } }, &b, if on { 2.0 } else { 1.0 }, None);
                 }
@@ -142,7 +142,7 @@ impl Popover {
                     dc.FillRoundedRectangle(&rounded(rect(cx - 13.0, cy - 13.0, 26.0, 26.0), 8.0), &b);
                 }
                 if on || self.is_hover(action) {
-                    if let Some(b) = gfx.solid(if on { rgba(th.accent.0, th.accent.1, th.accent.2, 1.0) } else { rgba(255, 255, 255, 0.5) }) {
+                    if let Some(b) = gfx.solid(if on { rgba(th.accent.0, th.accent.1, th.accent.2, 1.0) } else { rgba(th.text.0, th.text.1, th.text.2, 0.5) }) {
                         dc.DrawRoundedRectangle(&rounded(rect(cx - 16.0, cy - 16.0, 32.0, 32.0), 10.0), &b, 2.0, None);
                     }
                 }
@@ -184,7 +184,7 @@ impl Popover {
                     }
                 }
                 if on || self.is_hover(action) {
-                    if let Some(b) = gfx.solid(if on { rgba(th.accent.0, th.accent.1, th.accent.2, 1.0) } else { rgba(255, 255, 255, 0.5) }) {
+                    if let Some(b) = gfx.solid(if on { rgba(th.accent.0, th.accent.1, th.accent.2, 1.0) } else { rgba(th.text.0, th.text.1, th.text.2, 0.5) }) {
                         dc.DrawRoundedRectangle(&rounded(rect(cx - 16.0, cy - 12.0, 32.0, 24.0), 12.0), &b, 2.0, None);
                     }
                 }
@@ -247,7 +247,7 @@ impl Popover {
             Self::text(gfx, dc, name, rect(PAD + 6.0, y + 2.0, inner - 70.0, 20.0), 13.0, 600, false, th.text);
             Self::text(gfx, dc, hint, rect(PAD + 6.0, y + 20.0, inner - 70.0, 16.0), 11.0, 400, false, fade(th.text, 0.5));
             let sw = rect(self.w - PAD - 44.0, y + 9.0, 40.0, 22.0);
-            Self::fill(gfx, dc, sw, 11.0, if on { (48, 209, 88, 1.0) } else { self.veil(0.18) });
+            Self::fill(gfx, dc, sw, 11.0, if on { (48, 209, 88, 1.0) } else { self.groove(0.24) });
             let knob = if on { sw.right - 11.0 } else { sw.left + 11.0 };
             unsafe {
                 if let Some(b) = gfx.solid(rgba(255, 255, 255, 1.0)) {

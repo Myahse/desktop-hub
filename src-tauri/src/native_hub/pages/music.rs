@@ -742,12 +742,20 @@ impl Music {
         ui.wake_in(if playing { smooth() } else { 500 });
     }
 
+    /// Lets go of what can be drawn again (the window is put away).
+    pub fn put_away(&mut self) {
+        self.cards.clear();
+        self.back = None;
+    }
+
     /// The cover, blurred and dark, behind everything.
     fn backdrop(&mut self, ui: &mut Ui, a: D2D_RECT_F, art: Option<&str>) {
-        ui.fill(a, 0.0, (6, 6, 9, 1.0));
+        let clear = crate::native_hub::ui::glass();
+        ui.ground_dark(a, (6, 6, 9, 1.0));
         if let Some(url) = art {
             if self.back.as_ref().is_none_or(|(k, _)| k != url) {
-                if let Some(b) = ui.images.get(url).and_then(|b| ui.gfx.blurred(&b, 256.0, 160.0, 9.0)) {
+                if let Some(b) = ui.images.get(&format!("256|{url}")).and_then(|b| ui.gfx.blurred(&b, 256.0, 160.0, 9.0)) {
+                    ui.images.forget(&format!("256|{url}"));
                     self.back = Some((url.to_string(), b));
                 }
             }
@@ -761,9 +769,10 @@ impl Music {
             let k = (w / 256.0).max(h / 160.0);
             let (sw, sh) = (w / k * 0.86, h / k * 0.86);
             let (sx, sy) = ((256.0 - sw) * (0.5 + 0.5 * t.sin()), (160.0 - sh) * (0.5 + 0.5 * (t * 0.8).cos()));
-            Gfx::draw_bitmap(ui.dc, b, a, 0.75, Some(rect(sx, sy, sw, sh)));
+            Gfx::draw_bitmap(ui.dc, b, a, if clear { 0.26 } else { 0.75 }, Some(rect(sx, sy, sw, sh)));
         }
-        if let Some(b) = ui.gfx.gradient((0.0, a.top), (0.0, a.bottom), &[(0.0, rgba(0, 0, 0, 0.42)), (0.5, rgba(0, 0, 0, 0.5)), (1.0, rgba(0, 0, 0, 0.78))]) {
+        let k = if clear { 0.38 } else { 1.0 };
+        if let Some(b) = ui.gfx.gradient((0.0, a.top), (0.0, a.bottom), &[(0.0, rgba(0, 0, 0, 0.42 * k)), (0.5, rgba(0, 0, 0, 0.5 * k)), (1.0, rgba(0, 0, 0, 0.78 * k))]) {
             unsafe { ui.dc.FillRectangle(&a, &b) };
         }
     }
@@ -873,14 +882,14 @@ impl Music {
         for (n, item) in items.iter().skip(self.list_off.round() as usize).take(rows as usize).enumerate() {
             let (hover, _, clicked) = ui.hit(place(y, ROW));
             // further down is dimmer
-            let light = if hover { 1.0 } else { 1.0 - 0.6 * n as f32 / rows.max(1.0) };
+            let light = if hover { 1.0 } else { 1.0 - if crate::native_hub::ui::glass() { 0.3 } else { 0.6 } * n as f32 / rows.max(1.0) };
             let row = rect(r.left, y, w, ROW - 4.0);
             ui.moved(&lean(y), |ui| {
                 if hover {
                     ui.fill(row, 10.0, (255, 255, 255, 0.1));
                 }
                 match item.art.as_deref().filter(|u| !u.is_empty()) {
-                    Some(u) => drop(ui.image(u, rect(row.left + 10.0, y + 5.0, 30.0, 30.0), 6.0)),
+                    Some(u) => drop(ui.image(&format!("96|{u}"), rect(row.left + 10.0, y + 5.0, 30.0, 30.0), 6.0)),
                     None => {
                         ui.fill(rect(row.left + 10.0, y + 5.0, 30.0, 30.0), 6.0, (255, 255, 255, 0.08));
                         ui.icon("music", row.left + 17.0, y + 12.0, 16.0, fade(th::SOFT, light));
@@ -1042,6 +1051,8 @@ impl Music {
         })?;
         if ready {
             self.cards.insert(key, made.clone());
+            // it is on its card now
+            ui.images.forget(&c.art);
         }
         Some(made)
     }
@@ -1164,7 +1175,11 @@ impl Music {
     }
 
     fn player(&mut self, ui: &mut Ui, app: &AppHandle, r: D2D_RECT_F, media: Option<&MediaSessionInfo>, art: Option<&str>) {
-        glass(ui, r, 29.0);
+        if crate::native_hub::ui::glass() {
+            ui.card(r, 29.0, false);
+        } else {
+            glass(ui, r, 29.0);
+        }
         let cy = (r.top + r.bottom) / 2.0;
         // where it comes from
         let source = self.source.unwrap_or(AUTO);
@@ -1199,7 +1214,7 @@ impl Music {
         if has_tools && ui.icon_button(rect(vol.left - 44.0, cy - 16.0, 32.0, 32.0), if self.now.muted { "mute" } else { "volume" }, if self.panel == Panel::Sound { th::ACCENT } else { th::TEXT }) {
             self.panel = if self.panel == Panel::Sound { Panel::None } else { Panel::Sound };
         }
-        if has_tools && ui.icon_button(rect(vol.left - 78.0, cy - 16.0, 32.0, 32.0), "moon", th::TEXT) && playing {
+        if has_tools && ui.icon_button(rect(vol.left - 78.0, cy - 16.0, 32.0, 32.0), "moon", th::TEXT) {
             crate::lyric_screen::open();
         }
 

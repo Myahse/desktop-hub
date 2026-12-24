@@ -39,7 +39,7 @@ pub fn section(ui: &mut Ui, x: f32, y: f32, w: f32, title: &str, link: Option<&s
     let lw = ui.width(link, 12.0, 600) + 4.0;
     let r = rect(x + w - lw, y + 1.0, lw, 20.0);
     let (hover, _, clicked) = ui.hit(r);
-    ui.text(link, r, 12.0, 600, if hover { (150, 200, 255, 1.0) } else { th::ACCENT });
+    ui.text(link, r, 12.0, 600, if hover { if crate::native_hub::ui::glass() { th::TEXT } else { (150, 200, 255, 1.0) } } else { th::ACCENT });
     clicked
 }
 
@@ -129,6 +129,7 @@ impl Stage {
         if hover {
             ui.stroke(hero, 18.0, (255, 255, 255, 0.22), 1.5);
         }
+        let ink = crate::native_hub::ui::on_picture();
         let mx = hero.left + 24.0;
         let mw = (w - 48.0).min(720.0);
         let summary = cur.summary.as_deref().unwrap_or("").trim().to_string();
@@ -152,6 +153,7 @@ impl Stage {
             ui.fill(rect(bar.left, bar.top, (bar.right - bar.left) * p, 3.0), 1.5, (255, 200, 90, 1.0));
             ui.wake_in(250);
         }
+        crate::native_hub::ui::off_picture(ink);
         if clicked {
             open = Some(cur.clone());
         }
@@ -175,7 +177,7 @@ impl Stage {
                 }
                 None => {
                     let letter = a.source.as_deref().unwrap_or(&a.title).chars().next().unwrap_or('•').to_uppercase().to_string();
-                    ui.text_center(&letter, media, 22.0, 700, (255, 255, 255, 0.7));
+                    ui.text_center(&letter, media, 22.0, 700, (255, 255, 255, 1.0));
                 }
             }
             if i == self.index {
@@ -183,7 +185,7 @@ impl Stage {
             } else if hover {
                 ui.stroke(media, 10.0, (255, 255, 255, 0.35), 1.5);
             } else if a.seen {
-                ui.fill(media, 10.0, (0, 0, 0, 0.35));
+                ui.sheet(media, 10.0, (0, 0, 0, 0.35));
             }
             ui.para_lines(&a.title, tr_.left + 2.0, media.bottom + 6.0, tw - 4.0, 11.0, 500, if i == self.index { th::TEXT } else { th::SOFT }, 2);
             if clicked {
@@ -233,7 +235,7 @@ pub fn segmented(ui: &mut Ui, x: f32, y: f32, options: &[&str], selected: usize)
         let r = rect(cx, y + 2.0, *w, 30.0);
         let (hover, _, clicked) = ui.hit(r);
         if i == selected {
-            ui.fill(r, 15.0, (255, 255, 255, 0.16));
+            ui.selected(r, 15.0, 0.16);
         } else if hover {
             ui.fill(r, 15.0, (255, 255, 255, 0.07));
         }

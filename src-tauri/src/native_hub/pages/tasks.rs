@@ -1,5 +1,5 @@
 //! Tasks: your to-do list, the apps open now (switch, minimize, close, and the RAM each one
-//! uses), and the apps you used lately, to open them again. It has its own window, in three
+//! uses), those in the background this laptop can do without, and the apps you used lately, to open them again. It has its own window, in three
 //! columns, two, or one at a time, as wide as you make it.
 
 use super::common::{empty, section, segmented};
@@ -33,6 +33,7 @@ struct State {
     ram_of: HashMap<String, u64>,
     ram: (u64, u64),
     lately: Vec<(App, bool)>,
+    behind: Vec<crate::background::Row>,
     /// icons read this time: program → picture
     icons: Vec<(String, Option<String>)>,
     remembers: bool,
@@ -48,13 +49,15 @@ pub struct Tasks {
     icons: HashMap<String, Option<String>>,
     /// "Forget" was clicked once: a second click does it.
     forget_at: Option<Instant>,
+    /// The same for closing a background app, or all of them (None).
+    close_at: Option<(Option<&'static str>, Instant)>,
     /// Which list shows, in a narrow window (or beside the to-dos in a middling one).
     tab: usize,
 }
 
 impl Tasks {
     pub fn new() -> Self {
-        Self { todo: Vec::new(), todo_at: None, entry: String::new(), state: None, slot: Slot::new(), asked: None, icons: HashMap::new(), forget_at: None, tab: std::env::var("LUCENT_PROBE_MUSIC").ok().and_then(|p| p.split_once("tab:")?.1.split(',').next()?.parse().ok()).filter(|_| crate::native_hub::own_window::probed("tasks")).unwrap_or(0) }
+        Self { todo: Vec::new(), todo_at: None, entry: String::new(), state: None, slot: Slot::new(), asked: None, icons: HashMap::new(), forget_at: None, close_at: None, tab: std::env::var("LUCENT_PROBE_MUSIC").ok().and_then(|p| p.split_once("tab:")?.1.split(',').next()?.parse().ok()).filter(|_| crate::native_hub::own_window::probed("tasks")).unwrap_or(0) }
     }
 
     fn read(&mut self, app: &tauri::AppHandle) {
@@ -75,8 +78,9 @@ impl Tasks {
                 let mut open = crate::taskbar_apps::list_taskbar_apps().unwrap_or_default();
                 open.retain(|a| !a.windows.is_empty() && !a.exe_name.to_lowercase().starts_with("desktop-hub"));
                 let lately = crate::recent::apps(&app);
-                let icons = lately.iter().take(20).filter(|(a, _)| !known.contains(&a.path)).map(|(a, _)| (a.path.clone(), crate::desktop_icons::app_icon_uri(&a.path))).collect();
-                State { open, ram_of: crate::memory::by_app(), ram: crate::memory::now(), lately, icons, remembers: crate::recent::on(&app) }
+                let behind = crate::background::list(&app);
+                let icons = lately.iter().take(20).map(|(a, _)| &a.path).chain(behind.iter().map(|b| &b.app.path)).filter(|p| !known.contains(p)).map(|p| (p.clone(), crate::desktop_icons::app_icon_uri(p))).collect();
+                State { behind, open, ram_of: crate::memory::by_app(), ram: crate::memory::now(), lately, icons, remembers: crate::recent::on(&app) }
             });
         }
     }
@@ -89,7 +93,7 @@ impl Tasks {
         self.read(ctx.app);
         ui.wake_in(2000);
         let a = ctx.area;
-        ui.fill(a, 0.0, (18, 19, 25, 1.0));
+        ui.ground(a, (18, 19, 25, 1.0));
         if let Some(b) = ui.gfx.gradient((0.0, a.top), (0.0, a.top + 260.0), &[(0.0, rgba(70, 104, 170, 0.32)), (1.0, rgba(70, 104, 170, 0.0))]) {
             unsafe { ui.dc.FillRectangle(&rect(a.left, a.top, a.right - a.left, 260.0), &b) };
         }
@@ -133,7 +137,7 @@ impl Tasks {
             3 => {
                 let cw = (w - 2.0 * gap) / 3.0;
                 self.todo_column(ui, ctx, x, top, cw, bottom);
-                self.open_column(ui, x + cw + gap, top, cw, bottom);
+                self.open_column(ui, ctx, x + cw + gap, top, cw, bottom);
                 self.lately_column(ui, ctx, x + 2.0 * (cw + gap), top, cw, bottom);
             }
             2 => {
@@ -161,7 +165,7 @@ impl Tasks {
         let w = r.right - r.left;
         match which {
             0 => self.todo_column(ui, ctx, r.left, r.top, w, r.bottom),
-            1 => self.open_column(ui, r.left, r.top, w, r.bottom),
+            1 => self.open_column(ui, ctx, r.left, r.top, w, r.bottom),
             _ => self.lately_column(ui, ctx, r.left, r.top, w, r.bottom),
         }
     }
@@ -224,7 +228,7 @@ impl Tasks {
         }
     }
 
-    fn open_column(&mut self, ui: &mut Ui, x: f32, top: f32, w: f32, bottom: f32) {
+    fn open_column(&mut self, ui: &mut Ui, ctx: &mut Ctx, x: f32, top: f32, w: f32, bottom: f32) {
         let Some(s) = &mut self.state else {
             ui.text("Looking at your apps…", rect(x, top, w, 20.0), 12.5, 500, th::MUTED);
             return;
@@ -234,13 +238,13 @@ impl Tasks {
         let w = w - 10.0;
         let mut y = top;
         let mut again = false;
-        section(ui, x, y, w, "Open now", None);
+        section(ui, x, y, w, "Memory", None);
         y += 32.0;
         // the RAM, all of it
         let (free, all) = s.ram;
         let used = all.saturating_sub(free);
         ui.card(rect(x, y, w, 62.0), 12.0, false);
-        ui.text(&format!("RAM  {} of {}", crate::memory::gb(used), crate::memory::gb(all)), rect(x + 14.0, y + 9.0, w - 110.0, 20.0), 12.5, 600, th::TEXT);
+        ui.text(&format!("{} of {} used", crate::memory::gb(used), crate::memory::gb(all)), rect(x + 14.0, y + 9.0, w - 110.0, 20.0), 12.5, 600, th::TEXT);
         let k = used as f32 / all.max(1) as f32;
         let bar = rect(x + 14.0, y + 40.0, w - 116.0, 6.0);
         ui.fill(bar, 3.0, (255, 255, 255, 0.12));
@@ -248,7 +252,63 @@ impl Tasks {
         if ui.button(rect(x + w - 90.0, y + 14.0, 78.0, 34.0), "Free up", Btn::Ghost) {
             crate::memory::free_and_tell();
         }
-        y += 72.0;
+        y += 78.0;
+        // —— no window, but holding RAM ——
+        if !s.behind.is_empty() {
+            let free: Vec<&crate::background::Row> = s.behind.iter().filter(|b| b.unneeded).collect();
+            let names: Vec<&'static str> = free.iter().map(|b| b.app.name).collect();
+            let sum: u64 = free.iter().map(|b| b.app.ram).sum();
+            let asked = self.close_at.filter(|(_, t)| t.elapsed() < Duration::from_secs(5)).map(|(n, _)| n);
+            let sure = asked == Some(None);
+            let label = if sure { format!("Close {}?", names.len()) } else { format!("Close {}", crate::memory::size(sum)) };
+            if section(ui, x, y, w, "In the background", (!names.is_empty()).then_some(label.as_str())) {
+                if sure {
+                    crate::background::close_and_tell(names);
+                    self.close_at = None;
+                    again = true;
+                } else {
+                    self.close_at = Some((None, Instant::now()));
+                }
+            }
+            y += 28.0;
+            ui.text(&format!("Not needed to run {}", crate::background::this_pc()), rect(x, y, w, 18.0), 11.0, 500, th::MUTED);
+            y += 26.0;
+            for b in &mut s.behind {
+                let r = rect(x, y, w, 46.0);
+                ui.card(r, 12.0, false);
+                if let Some(Some(i)) = self.icons.get(&b.app.path) {
+                    ui.image(i, rect(x + 11.0, y + 11.0, 24.0, 24.0), 4.0);
+                }
+                let tw = w - 46.0 - 116.0;
+                ui.text(b.app.name, rect(x + 46.0, y + 4.0, tw, 20.0), 13.0, 600, th::TEXT);
+                let mine = asked == Some(Some(b.app.name));
+                let line = match (mine, b.auto, b.unneeded) {
+                    (true, ..) => "Click × again to close it",
+                    (_, true, _) => "closes by itself when idle",
+                    (_, _, true) => b.app.loses,
+                    _ => "in use",
+                };
+                let line = if mine { line.to_string() } else { format!("{} · {line}", crate::memory::size(b.app.ram)) };
+                ui.text(&line, rect(x + 46.0, y + 23.0, tw, 17.0), 11.0, 500, th::MUTED);
+                if ui.button(rect(x + w - 110.0, y + 9.0, 66.0, 28.0), "Always", if b.auto { Btn::On } else { Btn::Ghost }) {
+                    b.auto = !b.auto;
+                    crate::background::set_auto(ctx.app, b.app.name, b.auto);
+                }
+                if ui.icon_button(rect(x + w - 38.0, y + 9.0, 28.0, 28.0), "close", if mine { th::BAD } else { th::SOFT }) {
+                    if mine {
+                        crate::background::close_and_tell(vec![b.app.name]);
+                        self.close_at = None;
+                        again = true;
+                    } else {
+                        self.close_at = Some((Some(b.app.name), Instant::now()));
+                    }
+                }
+                y += 52.0;
+            }
+            y += 12.0;
+        }
+        section(ui, x, y, w, "Open now", None);
+        y += 32.0;
         for app in &s.open {
             let ram = s.ram_of.get(&exe_file(app)).copied().unwrap_or(0);
             for (n, win) in app.windows.iter().enumerate() {
@@ -267,7 +327,7 @@ impl Tasks {
                 ui.text(title, rect(x + 46.0, y + 4.0, tw, 20.0), 13.0, 600, if win.minimized { th::SOFT } else { th::TEXT });
                 let mut line = name.clone();
                 if n == 0 && ram > 0 {
-                    line += &format!(" · {}", size(ram));
+                    line += &format!(" · {}", crate::memory::size(ram));
                 }
                 if win.minimized {
                     line += " · minimized";
@@ -373,10 +433,6 @@ fn exe_file(a: &DockApp) -> String {
     let p = a.launch_path.as_deref().unwrap_or(&a.exe_name).to_lowercase();
     let f = p.rsplit('\\').next().unwrap_or(&p);
     if f.ends_with(".exe") { f.to_string() } else { format!("{f}.exe") }
-}
-
-fn size(bytes: u64) -> String {
-    if bytes >= 1 << 30 { crate::memory::gb(bytes) } else { format!("{} MB", bytes >> 20) }
 }
 
 #[cfg(test)]

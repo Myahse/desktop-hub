@@ -260,6 +260,11 @@ pub fn is_open() -> bool {
     OPEN.load(Ordering::SeqCst)
 }
 
+/// (LUCENT_PROBE_AWAY: other seconds, for testing)
+fn after_ms() -> u64 {
+    std::env::var("LUCENT_PROBE_AWAY").ok().and_then(|v| v.parse::<u64>().ok()).map_or(AFTER_MS, |s| s * 1000)
+}
+
 fn switched_on(app: &AppHandle) -> bool {
     app.try_state::<crate::db::DbState>()
         .and_then(|db| crate::db::get_setting(&db.lock(), "dock_bar_prefs").ok())
@@ -272,7 +277,9 @@ fn switched_on(app: &AppHandle) -> bool {
 /// touched the PC for a while. Only for music apps: a video in a browser is being watched.
 pub fn watch(app: &AppHandle, media: Option<&MediaSessionInfo>, fullscreen: bool) {
     let music = media.is_some_and(|m| m.playing && m.app.as_deref().is_some_and(crate::media_native::is_music_app));
-    if !music || fullscreen || is_open() || crate::island_extras::idle_ms() < AFTER_MS || crate::game_mode::active() || !switched_on(app) {
+    // (looked at every time: it has to be, to know)
+    let idle = crate::island_extras::idle_ms();
+    if !music || fullscreen || is_open() || idle < after_ms() || crate::game_mode::active() || !switched_on(app) {
         return;
     }
     open();
@@ -374,7 +381,7 @@ mod win {
                 Some(hinst.into()),
                 None,
             )?;
-            let made = Gfx::new().and_then(|g| Layer::new(&g, hwnd).map(|l| (g, l)));
+            let made = Gfx::apart().and_then(|g| Layer::new(&g, hwnd).map(|l| (g, l)));
             if let Ok((mut gfx, mut layer)) = made {
                 let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
                 if test {
@@ -382,6 +389,9 @@ mod win {
                 }
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 play(hwnd, &mut gfx, &mut layer, w as u32, h as u32, scale);
+                crate::native_bar::gfx::forget_copies();
+                drop(layer);
+                gfx.settle();
             }
             let _ = DestroyWindow(hwnd);
         }
@@ -409,7 +419,8 @@ mod win {
             }
             // you're back: any key, click or move of the mouse (the click that opened it aside)
             let up = opened.elapsed();
-            let back = !test && up > Duration::from_millis(1500) && crate::island_extras::idle_ms() < up.as_millis() as u64 - 1400;
+            let idle = crate::island_extras::idle_ms();
+            let back = !test && up > Duration::from_millis(1500) && idle < up.as_millis() as u64 - 1400;
             let (m, playing) = if test {
                 (demo(up.as_millis() as i64), true)
             } else {

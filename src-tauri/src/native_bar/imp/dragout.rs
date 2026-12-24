@@ -450,12 +450,7 @@ impl Bar {
         let rad = 18.0;
         let gfx = &self.gfx;
         unsafe {
-            // a soft shadow and a glow in the cover's colour under it
-            for (grow, dy, a) in [(14.0, 10.0, 0.07), (7.0, 6.0, 0.12), (2.0, 2.0, 0.2)] {
-                if let Some(b) = gfx.solid(rgba(0, 0, 0, a)) {
-                    dc.FillRoundedRectangle(&rounded(rect(x - grow, y - grow + dy, CHIP_W + 2.0 * grow, CHIP_H + 2.0 * grow), rad + grow), &b);
-                }
-            }
+            // a glow in the cover's colour
             if let Some(b) = gfx.gradient((x, 0.0), (x + CHIP_W, 0.0), &[
                 (0.0, rgba((accent.0 * 255.0) as u8, (accent.1 * 255.0) as u8, (accent.2 * 255.0) as u8, 0.35)),
                 (1.0, rgba(14, 14, 18, 0.96)),

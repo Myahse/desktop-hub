@@ -18,7 +18,7 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1Geometry, ID2D1LinearGradientBrush, ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
     D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
     D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_OPTIONS,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FACTORY_TYPE_MULTI_THREADED, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_BUFFER_PRECISION_8BPC_UNORM,
+    D2D1_FACTORY_TYPE_MULTI_THREADED, D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR, D2D1_BUFFER_PRECISION_8BPC_UNORM,
     D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT, D2D1_COLOR_SPACE_SRGB,
     D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
     D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
@@ -71,6 +71,7 @@ pub fn rounded(r: D2D_RECT_F, radius: f32) -> D2D1_ROUNDED_RECT {
 pub const SCRIPT: u32 = 9999;
 
 pub struct Gfx {
+    _device: std::sync::Arc<Shared>,
     pub factory: ID2D1Factory1,
     pub dc: ID2D1DeviceContext,
     pub dwrite: IDWriteFactory,
@@ -89,11 +90,49 @@ pub struct Gfx {
     round: Option<ID2D1StrokeStyle>,
 }
 
+impl Gfx {
+    /// The bare devices, for what Direct2D doesn't draw.
+    pub fn raw(&self) -> (&ID3D11Device, &IDCompositionDesktopDevice) {
+        (&self._device._d3d, &self.dcomp)
+    }
+}
+
+/// A picture that isn't drawn by Direct2D: the bent edges of the glass (native_hub/lens.rs).
+pub struct Sheet {
+    pub on: IDCompositionVisual2,
+    pub surface: Option<(IDCompositionSurface, u32, u32)>,
+}
+
 /// One window's picture: a composition target, its root visual and a surface.
 pub struct Layer {
-    _target: IDCompositionTarget,
+    /// None for a picture inside another one, whose window is not its own to clear.
+    target: Option<IDCompositionTarget>,
+    dcomp: IDCompositionDesktopDevice,
     pub root: IDCompositionVisual2,
     surface: Option<(IDCompositionSurface, u32, u32)>,
+    /// The rounded shape it is cut to: width, height, radius.
+    cut: Option<(u32, u32, u32)>,
+    /// The glass under it, and the picture itself on top of that (see `over_glass`).
+    pub back: Option<Sheet>,
+    page: Option<IDCompositionVisual2>,
+}
+
+/// Takes a picture off its window. Without it, Windows keeps the picture (and with it the
+/// graphics device and its memory) long after the window is gone.
+fn detach(dcomp: &IDCompositionDesktopDevice, target: Option<&IDCompositionTarget>, root: &IDCompositionVisual2) {
+    unsafe {
+        let _ = root.SetContent(None);
+        if let Some(t) = target {
+            let _ = t.SetRoot(None);
+        }
+        let _ = dcomp.Commit();
+    }
+}
+
+impl Drop for Layer {
+    fn drop(&mut self) {
+        detach(&self.dcomp, self.target.as_ref(), &self.root);
+    }
 }
 
 impl Layer {
@@ -102,7 +141,49 @@ impl Layer {
             let target = gfx.dcomp.CreateTargetForHwnd(hwnd, true)?;
             let root = gfx.dcomp.CreateVisual()?;
             target.SetRoot(&root)?;
-            Ok(Self { _target: target, root, surface: None })
+            Ok(Self { target: Some(target), dcomp: gfx.dcomp.clone(), root, surface: None, cut: None, back: None, page: None })
+        }
+    }
+
+    /// The same, with a `Sheet` of glass under what is drawn.
+    pub fn over_glass(gfx: &Gfx, hwnd: HWND) -> Result<Self> {
+        let mut layer = Self::new(gfx, hwnd)?;
+        unsafe {
+            let (on, page) = (gfx.dcomp.CreateVisual()?, gfx.dcomp.CreateVisual()?);
+            layer.root.AddVisual(&on, true, None)?;
+            layer.root.AddVisual(&page, true, &on)?;
+            (layer.back, layer.page) = (Some(Sheet { on, surface: None }), Some(page));
+        }
+        Ok(layer)
+    }
+
+    /// Cuts the window's picture to a rounded shape (pixels), with smooth corners; radius 0:
+    /// the whole of it.
+    pub fn cut_round(&mut self, width: u32, height: u32, radius: u32) {
+        if self.cut == Some((width, height, radius)) {
+            return;
+        }
+        let made = || -> Result<()> {
+            unsafe {
+                let c = self.dcomp.CreateRectangleClip()?;
+                c.SetLeft2(0.0)?;
+                c.SetTop2(0.0)?;
+                c.SetRight2(width as f32)?;
+                c.SetBottom2(height as f32)?;
+                let r = radius as f32;
+                c.SetTopLeftRadiusX2(r)?;
+                c.SetTopLeftRadiusY2(r)?;
+                c.SetTopRightRadiusX2(r)?;
+                c.SetTopRightRadiusY2(r)?;
+                c.SetBottomLeftRadiusX2(r)?;
+                c.SetBottomLeftRadiusY2(r)?;
+                c.SetBottomRightRadiusX2(r)?;
+                c.SetBottomRightRadiusY2(r)?;
+                self.root.SetClip(&c)
+            }
+        };
+        if made().is_ok() {
+            self.cut = Some((width, height, radius));
         }
     }
 
@@ -134,7 +215,7 @@ impl Layer {
                 let (width, height) = (step(width), step(height));
                 let surface =
                     gfx.dcomp.CreateSurface(width, height, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED)?;
-                self.root.SetContent(&surface)?;
+                self.page.as_ref().unwrap_or(&self.root).SetContent(&surface)?;
                 self.surface = Some((surface, width, height));
             }
             let Some((surface, _, _)) = &self.surface else {
@@ -156,7 +237,7 @@ impl Layer {
     pub fn release(&mut self, gfx: &Gfx) {
         if self.surface.take().is_some() {
             unsafe {
-                let _ = self.root.SetContent(None);
+                let _ = self.page.as_ref().unwrap_or(&self.root).SetContent(None);
                 let _ = gfx.dcomp.Commit();
             }
         }
@@ -183,8 +264,12 @@ impl Layer {
     pub fn child(&self, gfx: &Gfx) -> Result<ChildLayer> {
         unsafe {
             let visual = gfx.dcomp.CreateVisual()?;
-            self.root.AddVisual(&visual, true, None)?;
-            Ok(ChildLayer { inner: Layer { _target: self._target.clone(), root: visual, surface: None } })
+            // (above the picture itself, which is a child too when there is glass under it)
+            match &self.page {
+                Some(page) => self.root.AddVisual(&visual, true, page)?,
+                None => self.root.AddVisual(&visual, true, None)?,
+            }
+            Ok(ChildLayer { inner: Layer { target: None, dcomp: self.dcomp.clone(), root: visual, surface: None, cut: None, back: None, page: None } })
         }
     }
 }
@@ -204,11 +289,22 @@ impl ChildLayer {
 type RECT = windows::Win32::Foundation::RECT;
 
 pub struct PartsLayer {
-    _target: IDCompositionTarget,
+    target: IDCompositionTarget,
+    dcomp: IDCompositionDesktopDevice,
     pub root: IDCompositionVisual2,
+    /// Its pieces of glass, under everything else, each a picture of its own.
+    glass: IDCompositionVisual2,
+    page: IDCompositionVisual2,
+    sheets: Vec<Sheet>,
     surface: Option<(windows::Win32::Graphics::DirectComposition::IDCompositionVirtualSurface, u32, u32)>,
     parts: Vec<RECT>,
     drawing: bool,
+}
+
+impl Drop for PartsLayer {
+    fn drop(&mut self) {
+        detach(&self.dcomp, Some(&self.target), &self.root);
+    }
 }
 
 impl PartsLayer {
@@ -217,7 +313,10 @@ impl PartsLayer {
             let target = gfx.dcomp.CreateTargetForHwnd(hwnd, true)?;
             let root = gfx.dcomp.CreateVisual()?;
             target.SetRoot(&root)?;
-            Ok(Self { _target: target, root, surface: None, parts: Vec::new(), drawing: false })
+            let (glass, page) = (gfx.dcomp.CreateVisual()?, gfx.dcomp.CreateVisual()?);
+            root.AddVisual(&glass, true, None)?;
+            root.AddVisual(&page, true, &glass)?;
+            Ok(Self { target, dcomp: gfx.dcomp.clone(), root, glass, page, sheets: Vec::new(), surface: None, parts: Vec::new(), drawing: false })
         }
     }
 
@@ -235,7 +334,7 @@ impl PartsLayer {
                 }
                 None => {
                     let s = gfx.dcomp.CreateVirtualSurface(width, height, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED)?;
-                    self.root.SetContent(&s)?;
+                    self.page.SetContent(&s)?;
                     self.surface = Some((s, width, height));
                     self.parts.clear();
                 }
@@ -280,6 +379,25 @@ impl PartsLayer {
                 let _ = s.EndDraw();
             }
         }
+    }
+
+    /// The pictures for `count` pieces of glass.
+    pub fn sheets(&mut self, gfx: &Gfx, count: usize) -> &mut [Sheet] {
+        unsafe {
+            while self.sheets.len() > count {
+                if let Some(s) = self.sheets.pop() {
+                    let _ = self.glass.RemoveVisual(&s.on);
+                }
+            }
+            while self.sheets.len() < count {
+                let Ok(on) = gfx.dcomp.CreateVisual() else { break };
+                if self.glass.AddVisual(&on, true, None).is_err() {
+                    break;
+                }
+                self.sheets.push(Sheet { on, surface: None });
+            }
+        }
+        &mut self.sheets
     }
 
     pub fn commit(&self, gfx: &Gfx) {
@@ -348,6 +466,15 @@ impl Sprites {
         }
     }
 
+    /// How strongly copy `i` shows (0 to 1).
+    pub fn fade(&self, i: usize, a: f32) {
+        if let Some(v) = self.copies.get(i).and_then(|v| v.cast::<windows::Win32::Graphics::DirectComposition::IDCompositionVisual3>().ok()) {
+            unsafe {
+                let _ = v.SetOpacity2(a.clamp(0.0, 1.0));
+            }
+        }
+    }
+
     pub fn commit(&self) {
         unsafe {
             let _ = self.device.Commit();
@@ -392,9 +519,10 @@ fn d3d_device() -> Result<ID3D11Device> {
     Err(last.unwrap_or_else(windows::core::Error::empty))
 }
 
-/// One GPU device for the whole app. Every native window (bar, notch, widgets, Hub,
-/// mascots) used to make its own Direct3D + Direct2D device, and each one costs the
+/// One GPU device for everything that is always there. Every native window (bar, notch,
+/// widgets, mascots) used to make its own Direct3D + Direct2D device, and each one costs the
 /// graphics driver tens of MB. Now they share one, each thread with its own context.
+/// (The big windows that open and close are apart, see `APART`.)
 struct Shared {
     _d3d: ID3D11Device,
     factory: ID2D1Factory1,
@@ -412,6 +540,28 @@ fn shared() -> Result<std::sync::Arc<Shared>> {
     if let Some(s) = slot.as_ref() {
         return Ok(s.clone());
     }
+    let s = make_device()?;
+    *slot = Some(s.clone());
+    let _ = std::thread::Builder::new().name("light".into()).spawn(stay_light);
+    Ok(s)
+}
+
+/// The devices of the big windows, while they are open. The graphics driver makes its drawing
+/// buffers bigger for a busy window (150 MB for the first frames of Tasks) and never smaller:
+/// they only go with the device. So each of these windows has its own, gone when it closes.
+static APART: std::sync::Mutex<Vec<std::sync::Weak<Shared>>> = std::sync::Mutex::new(Vec::new());
+
+/// Every device in use: the shared one, and those of the open windows.
+fn devices() -> Vec<std::sync::Arc<Shared>> {
+    let mut all: Vec<_> = SHARED.lock().ok().and_then(|g| g.clone()).into_iter().collect();
+    if let Ok(mut apart) = APART.lock() {
+        apart.retain(|w| w.strong_count() > 0);
+        all.extend(apart.iter().filter_map(|w| w.upgrade()));
+    }
+    all
+}
+
+fn make_device() -> Result<std::sync::Arc<Shared>> {
     unsafe {
         let d3d = d3d_device()?;
         let dxgi: IDXGIDevice = d3d.cast()?;
@@ -421,10 +571,7 @@ fn shared() -> Result<std::sync::Arc<Shared>> {
         // Direct2D keeps the images its effects make (blurs, shadows) without a limit; on
         // built-in graphics that's ordinary RAM. 48 MB is plenty for everything we draw.
         device.SetMaximumTextureMemory(48 * 1024 * 1024);
-        let s = std::sync::Arc::new(Shared { _d3d: d3d, factory, device });
-        *slot = Some(s.clone());
-        let _ = std::thread::Builder::new().name("light".into()).spawn(stay_light);
-        Ok(s)
+        Ok(std::sync::Arc::new(Shared { _d3d: d3d, factory, device }))
     }
 }
 
@@ -447,10 +594,139 @@ pub fn optimize_heaps() {
 /// Drops Direct2D's cached effect images (safe while other windows draw).
 pub fn clear_cache() {
     unsafe {
-        if let Some(s) = SHARED.lock().ok().and_then(|g| g.clone()) {
+        for s in devices() {
             s.device.ClearResources(2000);
         }
     }
+}
+
+/// How many pictures these are, and what they take in graphics memory, in MB (testing).
+pub fn weigh<'a>(all: impl Iterator<Item = &'a ID2D1Bitmap1>) -> String {
+    let (mut n, mut bytes) = (0, 0u64);
+    for b in all {
+        let s = unsafe { b.GetPixelSize() };
+        n += 1;
+        bytes += s.width as u64 * s.height as u64 * 4;
+    }
+    format!("{n} = {} MB", bytes >> 20)
+}
+
+/// Adds a line to the LUCENT_PROBE_MEM file (testing).
+pub fn mem_note(what: &str) {
+    use std::io::Write;
+    if let Some(mut f) = std::env::var_os("LUCENT_PROBE_MEM").and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok()) {
+        let _ = writeln!(f, "{} MB ({}) | {what}", own_mb(), by_kind());
+    }
+}
+
+/// A picture that is drawn small, and its small copy.
+struct Small {
+    of: ID2D1Bitmap1,
+    copy: ID2D1Bitmap1,
+    by: f32,
+    used: std::time::Instant,
+}
+thread_local! {
+    static SMALL: std::cell::RefCell<Vec<Small>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Draws the small copies: one for all.
+    static HALVER: std::cell::RefCell<Option<ID2D1DeviceContext>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Lets go of this thread's small copies (its window is closing, and its device with it).
+pub fn forget_copies() {
+    SMALL.with(|s| s.borrow_mut().clear());
+    HALVER.with(|h| *h.borrow_mut() = None);
+}
+
+/// How many times to halve a picture drawn at `k` physical pixels for one of its own, so
+/// that what is left to shrink is less than a half.
+fn halvings(k: f32) -> u32 {
+    let (mut k, mut n) = (k.max(0.001), 0);
+    while k < 0.5 && n < 7 {
+        (k, n) = (k * 2.0, n + 1);
+    }
+    n
+}
+
+/// The copy of `bitmap` to draw at the scale `k` (DIPs), and how many times smaller it is.
+/// None and 1: the picture itself. Copies not drawn for a while are let go.
+fn smaller(dc: &ID2D1DeviceContext, bitmap: &ID2D1Bitmap1, k: f32) -> (Option<ID2D1Bitmap1>, f32) {
+    let (mut dx, mut dy) = (96.0f32, 96.0f32);
+    unsafe { dc.GetDpi(&mut dx, &mut dy) };
+    let n = halvings(k * dx / 96.0);
+    if n == 0 {
+        return (None, 1.0);
+    }
+    let by = (1u32 << n) as f32;
+    let now = std::time::Instant::now();
+    SMALL.with(|all| {
+        let mut all = all.borrow_mut();
+        all.retain(|s| now.duration_since(s.used).as_secs() < 20);
+        if let Some(s) = all.iter_mut().find(|s| s.of == *bitmap && s.by == by) {
+            s.used = now;
+            return (Some(s.copy.clone()), by);
+        }
+        let Some(copy) = halved(dc, bitmap, n) else { return (None, 1.0) };
+        if all.len() >= 80 {
+            all.remove(0);
+        }
+        all.push(Small { of: bitmap.clone(), copy: copy.clone(), by, used: now });
+        (Some(copy), by)
+    })
+}
+
+/// A picture halved `n` times: each pixel is the mean of four, which stays clean.
+fn halved(dc: &ID2D1DeviceContext, bitmap: &ID2D1Bitmap1, n: u32) -> Option<ID2D1Bitmap1> {
+    unsafe {
+        let device = dc.GetDevice().ok()?;
+        let kept = HALVER.with(|h| h.borrow().clone()).filter(|c| c.GetDevice().is_ok_and(|d| d == device));
+        let own = match kept {
+            Some(c) => c,
+            None => {
+                let c = device.CreateDeviceContext(windows::Win32::Graphics::Direct2D::D2D1_DEVICE_CONTEXT_OPTIONS_NONE).ok()?;
+                HALVER.with(|h| *h.borrow_mut() = Some(c.clone()));
+                c
+            }
+        };
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+            colorContext: std::mem::ManuallyDrop::new(None),
+        };
+        let full = bitmap.GetSize();
+        let mut from = bitmap.clone();
+        for i in 1..=n {
+            let by = (1u32 << i) as f32;
+            let (w, h) = (full.width / by, full.height / by);
+            let to = own.CreateBitmap(D2D_SIZE_U { width: (w.ceil() as u32).max(1), height: (h.ceil() as u32).max(1) }, None, 0, &props).ok()?;
+            own.SetTarget(&to);
+            own.BeginDraw();
+            own.Clear(Some(&rgba(0, 0, 0, 0.0)));
+            let part = rect(0.0, 0.0, w * 2.0, h * 2.0);
+            own.DrawBitmap(&from, Some(&rect(0.0, 0.0, w, h)), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, Some(&part as *const D2D_RECT_F), None);
+            let ok = own.EndDraw(None, None);
+            own.SetTarget(None);
+            ok.ok()?;
+            from = to;
+        }
+        Some(from)
+    }
+}
+
+/// Where the memory is: graphics upload buffers, blocks over 1 MB, the rest (testing).
+fn by_kind() -> String {
+    use windows::Win32::System::Memory::{VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_PRIVATE};
+    let (mut at, mut upload, mut big, mut small) = (0usize, 0usize, 0usize, 0usize);
+    let mut m = MEMORY_BASIC_INFORMATION::default();
+    while unsafe { VirtualQuery(Some(at as *const _), &mut m, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) } != 0 {
+        if m.State == MEM_COMMIT && m.Type == MEM_PRIVATE {
+            *if m.Protect.0 & 0x400 != 0 { &mut upload } else if m.RegionSize >= 1 << 20 { &mut big } else { &mut small } += m.RegionSize;
+        }
+        at = m.BaseAddress as usize + m.RegionSize;
+    }
+    format!("upload {} big {} small {}", upload >> 20, big >> 20, small >> 20)
 }
 
 /// This process's own memory, in MB.
@@ -474,8 +750,7 @@ fn stay_light() {
             continue;
         }
         let at = std::time::Instant::now();
-        let s = SHARED.lock().ok().and_then(|g| g.clone());
-        if let Some(s) = s {
+        for s in devices() {
             unsafe {
                 s.device.ClearResources(3000);
                 if let (Ok(lock), Ok(cx)) = (s.factory.cast::<windows::Win32::Graphics::Direct2D::ID2D1Multithread>(), s._d3d.GetImmediateContext()) {
@@ -503,7 +778,7 @@ fn stay_light() {
 /// driver's temporary buffers, freed heap pages, and the pages nobody is touching.
 pub fn trim() {
     unsafe {
-        if let Some(s) = SHARED.lock().ok().and_then(|g| g.clone()) {
+        for s in devices() {
             s.device.ClearResources(0);
             // what was let go is only given back once the driver's queue is flushed
             if let (Ok(lock), Ok(cx)) = (s.factory.cast::<windows::Win32::Graphics::Direct2D::ID2D1Multithread>(), s._d3d.GetImmediateContext()) {
@@ -534,8 +809,28 @@ fn colour_key(stops: &[(f32, D2D1_COLOR_F)]) -> (Vec<u32>, f32) {
 
 impl Gfx {
     pub fn new() -> Result<Self> {
+        Self::on(shared()?)
+    }
+
+    /// With a device of its own, which goes with it (see `APART`).
+    pub fn apart() -> Result<Self> {
+        let own = make_device()?;
+        if let Ok(mut apart) = APART.lock() {
+            apart.push(std::sync::Arc::downgrade(&own));
+        }
+        Self::on(own)
+    }
+
+    /// Waits until what was just let go is off the screen, so that a device of its own can go.
+    pub fn settle(&self) {
         unsafe {
-            let shared = shared()?;
+            let _ = self.dcomp.Commit();
+            let _ = self.dcomp.WaitForCommitCompletion();
+        }
+    }
+
+    fn on(shared: std::sync::Arc<Shared>) -> Result<Self> {
+        unsafe {
             let factory = shared.factory.clone();
             let device = shared.device.clone();
             let dc = device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
@@ -558,7 +853,7 @@ impl Gfx {
                 )
                 .ok()
                 .map(|style| style.into());
-            Ok(Self { factory, dc, dwrite, wic, dcomp, formats: HashMap::new(), svgs: HashMap::new(), svg_docs: HashMap::new(), layouts: Default::default(), solids: Default::default(), stop_sets: Default::default(), round })
+            Ok(Self { _device: shared, factory, dc, dwrite, wic, dcomp, formats: HashMap::new(), svgs: HashMap::new(), svg_docs: HashMap::new(), layouts: Default::default(), solids: Default::default(), stop_sets: Default::default(), round })
         }
     }
 
@@ -940,6 +1235,18 @@ impl Gfx {
     /// The colour an image is "about": a saturation-weighted average of a small copy,
     /// ignoring near-black and near-white pixels, brightened enough to glow.
     pub fn accent_of(&self, bytes: &[u8]) -> Option<(u8, u8, u8)> {
+        accent_from_pixels(&self.tiny(bytes)?)
+    }
+
+    /// How bright an image is on the whole, 0 to 1.
+    pub fn light_of(&self, bytes: &[u8]) -> Option<f32> {
+        let px = self.tiny(bytes)?;
+        let sum: f32 = px.chunks_exact(4).map(|p| 0.11 * p[0] as f32 + 0.59 * p[1] as f32 + 0.3 * p[2] as f32).sum();
+        Some(sum / (px.len() / 4) as f32 / 255.0)
+    }
+
+    /// 16×16 pixels of an image (BGRA).
+    fn tiny(&self, bytes: &[u8]) -> Option<Vec<u8>> {
         const N: u32 = 16;
         unsafe {
             let stream = self.wic.CreateStream().ok()?;
@@ -955,7 +1262,7 @@ impl Gfx {
                 .ok()?;
             let mut px = vec![0u8; (N * N * 4) as usize];
             converter.CopyPixels(std::ptr::null(), N * 4, &mut px).ok()?;
-            accent_from_pixels(&px)
+            Some(px)
         }
     }
 
@@ -1002,38 +1309,50 @@ impl Gfx {
         }
     }
 
+    /// (Direct2D's own high-quality scaler makes the graphics driver set tens of MB aside and
+    /// keep them: a picture shown much smaller goes through a small copy instead.)
     pub fn draw_bitmap(dc: &ID2D1DeviceContext, bitmap: &ID2D1Bitmap1, dest: D2D_RECT_F, opacity: f32, src: Option<D2D_RECT_F>) {
         unsafe {
-            dc.DrawBitmap(
-                bitmap,
-                Some(&dest),
-                opacity,
-                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                src.as_ref().map(|r| r as *const D2D_RECT_F),
-                None,
-            );
+            let size = bitmap.GetSize();
+            let src = src.unwrap_or(rect(0.0, 0.0, size.width, size.height));
+            let k = ((dest.right - dest.left) / (src.right - src.left).max(0.01)).max((dest.bottom - dest.top) / (src.bottom - src.top).max(0.01));
+            let (small, by) = smaller(dc, bitmap, k);
+            let mode = if k * by >= 1.0 { D2D1_INTERPOLATION_MODE_LINEAR } else { D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR };
+            let src = rect(src.left / by, src.top / by, (src.right - src.left) / by, (src.bottom - src.top) / by);
+            dc.DrawBitmap(small.as_ref().unwrap_or(bitmap), Some(&dest), opacity, mode, Some(&src as *const D2D_RECT_F), None);
         }
     }
 
     /// Fills a rounded shape with the part `src` of a bitmap, in one go: no layer to cut the
     /// corners and no heavy scaler, which cost tens of MB with many pictures in a frame.
-    /// False when it is shrunk too much to look good that way.
+    /// False when that can't be done.
     pub fn fill_bitmap(dc: &ID2D1DeviceContext, bitmap: &ID2D1Bitmap1, area: &D2D1_ROUNDED_RECT, src: D2D_RECT_F) -> bool {
-        use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_BRUSH_PROPERTIES1, D2D1_EXTEND_MODE_CLAMP, D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR};
+        use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_BRUSH_PROPERTIES1, D2D1_EXTEND_MODE_CLAMP};
         let r = area.rect;
         let k = (r.right - r.left) / (src.right - src.left).max(0.01);
         unsafe {
-            let (mut dx, mut dy) = (96.0f32, 96.0f32);
-            dc.GetDpi(&mut dx, &mut dy);
-            if k * dx / 96.0 < 0.45 {
-                return false;
-            }
+            let (small, by) = smaller(dc, bitmap, k);
+            let (bitmap, k, src) = (small.as_ref().unwrap_or(bitmap), k * by, rect(src.left / by, src.top / by, (src.right - src.left) / by, (src.bottom - src.top) / by));
             let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR };
             let Ok(brush) = dc.CreateBitmapBrush(bitmap, Some(&props), None) else { return false };
             brush.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: r.left - src.left * k, M32: r.top - src.top * k });
             dc.FillRoundedRectangle(area, &brush);
         }
         true
+    }
+
+    /// A bitmap filling `area` (cropped), as strong as `mask` says at each point.
+    pub fn fill_masked(&self, dc: &ID2D1DeviceContext, bitmap: &ID2D1Bitmap1, area: D2D_RECT_F, mask: &ID2D1Brush) {
+        use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_BRUSH_PROPERTIES1, D2D1_EXTEND_MODE_CLAMP};
+        unsafe {
+            let size = bitmap.GetSize();
+            let (w, h) = (area.right - area.left, area.bottom - area.top);
+            let k = (w / size.width.max(1.0)).max(h / size.height.max(1.0));
+            let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR };
+            let (Ok(shape), Ok(brush)) = (self.factory.CreateRectangleGeometry(&area), dc.CreateBitmapBrush(bitmap, Some(&props), None)) else { return };
+            brush.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: area.left + (w - size.width * k) / 2.0, M32: area.top + (h - size.height * k) / 2.0 });
+            dc.FillGeometry(&shape, &brush, mask);
+        }
     }
 
     /// Draws a bitmap turned in space: `m` takes a point of `dest` to the screen, with depth.
@@ -1182,6 +1501,11 @@ pub fn accent_from_pixels(px: &[u8]) -> Option<(u8, u8, u8)> {
 #[cfg(test)]
 mod tests {
     use super::accent_from_pixels;
+
+    #[test]
+    fn small_pictures_use_a_small_copy() {
+        assert_eq!([2.0, 1.0, 0.5, 0.49, 0.25, 0.1, 0.0].map(super::halvings), [0, 0, 0, 1, 1, 3, 7]);
+    }
 
     #[test]
     fn a_breathing_glow_keeps_its_colours() {

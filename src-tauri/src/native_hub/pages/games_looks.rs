@@ -321,7 +321,7 @@ impl Games {
                 ui.stroke(rect(x - 6.0, top - 6.0, s + 12.0, s + 12.0), 8.0, CYAN, 4.0);
                 let tw = ui.width(&g.name, 17.0, 600);
                 let nx = (x + s / 2.0 - tw / 2.0).clamp(r.left + 24.0, (r.right - tw - 24.0).max(r.left + 24.0));
-                ui.text(&g.name, rect(nx, top - 42.0, tw + 4.0, 26.0), 17.0, 600, CYAN);
+                ui.text(&g.name, rect(nx, top - 42.0, tw + 4.0, 26.0), 17.0, 600, if crate::native_hub::ui::glass() { (170, 255, 248, 1.0) } else { CYAN });
             } else if hover {
                 ui.stroke(t, 3.0, (255, 255, 255, 0.6), 2.0);
             }

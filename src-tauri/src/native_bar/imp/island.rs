@@ -499,6 +499,8 @@ enum IHit {
     Next,
     /// Pull the player off into the floating mini player.
     PopOut,
+    /// The Music window (the cover and the title, and the mark beside the pop-out).
+    Music,
     /// One of the opened player's page dots (card, vinyl, cassette).
     Dot(u8),
     /// Open the notch panel (tabs: home, control, clipboard…).
@@ -641,7 +643,7 @@ impl Island {
                 None,
             )
             .ok()?;
-            let Ok(layer) = Layer::new(gfx, hwnd) else {
+            let Ok(layer) = Layer::over_glass(gfx, hwnd) else {
                 let _ = DestroyWindow(hwnd);
                 return None;
             };
@@ -801,6 +803,8 @@ fn controls(view: View, w: f32) -> Vec<(IHit, D2D_RECT_F)> {
             for i in 0..PAGES {
                 v.push((IHit::Dot(i), dot_rect(w, i)));
             }
+            v.push((IHit::Music, rect(w - 60.0, 10.0, 22.0, 22.0)));
+            v.push((IHit::Music, rect(24.0, 34.0, w - 48.0, 84.0)));
             v
         }
         _ => Vec::new(),
@@ -1709,6 +1713,10 @@ impl Bar {
             if isl.placed != Some(place) || !isl.shown {
                 let flags = SWP_NOACTIVATE | if isl.shown { SET_WINDOW_POS_FLAGS(0) } else { SWP_SHOWWINDOW };
                 let _ = SetWindowPos(isl.hwnd, Some(HWND_TOPMOST), left, top, pw, ph, flags);
+                if isl.placed.is_none_or(|p| (p.2, p.3) != (pw, ph)) {
+                    // (it may reach over another window now)
+                    post(super::clear::WM_APP_WINDOWS);
+                }
                 isl.placed = Some(place);
                 isl.shown = true;
             }
@@ -1722,9 +1730,28 @@ impl Bar {
         let s = self.scale;
         let (fw, fh, _, _) = isl.frame;
         let (pw, ph) = ((fw * s).ceil() as u32, (fh * s).ceil() as u32);
+        self.island_edges(isl, false);
         let Ok(dc) = isl.layer.begin(&self.gfx, pw, ph, s) else { return };
         self.island_paint(isl, &dc);
         let _ = isl.layer.end(&self.gfx);
+    }
+
+    /// Its bent edges: down its sides and along its bottom (its top is the screen's edge).
+    pub(super) fn island_edges(&mut self, isl: &mut Island, fresh: bool) -> bool {
+        if !self.island_clear() {
+            self.clear.none(super::clear::ISLAND, &mut isl.layer);
+            return false;
+        }
+        let Some((left, top, pw, ph)) = isl.placed else { return false };
+        let s = self.scale;
+        let (fw, _, pad, _) = isl.frame;
+        let (w, h) = (isl.w.x.max(2.0), isl.h.x.max(2.0));
+        let r = isl.r.x.clamp(0.0, h / 2.0);
+        let deep = (h * 0.38).min(24.0);
+        let over = deep + r + 4.0;
+        let rim = crate::native_hub::lens::Rim { r: [(fw / 2.0 - w / 2.0) * s, (pad - over) * s, w * s, (h + over) * s], radius: r * s, deep: deep * s, clip: None };
+        let win = RECT { left, top, right: left + pw, bottom: top + ph };
+        self.clear.draw(&self.gfx, super::clear::ISLAND, &mut isl.layer, isl.hwnd, &self.mon, win, rim, None, fresh)
     }
 
     /// The video's "black glass": a dark body, the cover spread through it (blurred
@@ -1753,10 +1780,7 @@ impl Bar {
         // Its colour (taskbar settings → Island): black, the cover's colours (easing from
         // song to song), the bar's theme, clear glass, or a colour of your choice.
         let pick = self.prefs.island.clone();
-        let glass = pick == "glass" || (pick == "theme" && self.th.glass);
-        if glass {
-            self.ensure_wall();
-        }
+        let glass = self.island_clear();
         let body_rgb: (u8, u8, u8) = match pick.as_str() {
             "cover" if self.media.is_some() => ((ac.0 * 150.0) as u8, (ac.1 * 150.0) as u8, (ac.2 * 150.0) as u8),
             "theme" => (self.th.surface.0, self.th.surface.1, self.th.surface.2),
@@ -1766,20 +1790,12 @@ impl Bar {
                 .map(|(_, _, c)| *c)
                 .unwrap_or((0, 0, 0)),
         };
-        let wall_brush = if glass { self.island_wall_brush(dc, isl.hwnd) } else { None };
+        // clear glass: what is behind shows as it is, with enough tint for its white writing
+        let thick = self.clear.thick(super::clear::ISLAND);
+        let tint = |k: f32| if crate::native_hub::ui::bright() { rgba(8, 28, 76, (0.52 + 0.14 * thick) * k) } else { rgba(0, 40, 112, (0.24 + 0.42 * thick) * k) };
         let g = &self.gfx;
         let dark = |a: f32| rgba(14, 14, 19, a);
         unsafe {
-            if m > 0.0 {
-                // A soft shadow below the open notch (none above: that's the screen edge).
-                for (grow, dy, a) in [(18.0, 12.0, 0.06), (9.0, 7.0, 0.1), (4.0, 3.0, 0.16)] {
-                    let rr = rounded(rect(x0 - grow, y0 + dy, w + 2.0 * grow, h + grow), r + grow);
-                    if let Some(b) = g.solid(rgba(0, 0, 0, a)) {
-                        dc.FillRoundedRectangle(&rr, &b);
-                    }
-                }
-                let _ = playing;
-            }
             // The colour pulse: a glow in the cover's colour that swells with the music.
             if playing {
                 let beat = (isl.glow * 1.9).min(1.0);
@@ -1824,18 +1840,17 @@ impl Bar {
                         arc(&sink, (l - e, y0), e, false);
                         sink.EndFigure(D2D1_FIGURE_END_CLOSED);
                         if sink.Close().is_ok() {
-                            match &wall_brush {
-                                // clear glass: the wallpaper behind, frosted, a light veil, a bright rim
-                                Some(wb) => {
-                                    dc.FillGeometry(&path, wb, None);
-                                    if let Some(v) = g.solid(rgba(16, 18, 24, 0.3)) {
+                            match glass {
+                                true => {
+                                    // (clearer toward its lower edge, where it bends)
+                                    if let Some(v) = g.gradient((0.0, y0), (0.0, y0 + h), &[(0.0, tint(1.1)), (0.7, tint(1.0)), (1.0, tint(0.85))]) {
                                         dc.FillGeometry(&path, &v, None);
                                     }
                                     if let Some(rim) = g.solid(rgba(255, 255, 255, 0.38)) {
                                         dc.DrawGeometry(&path, &rim, 1.0, None);
                                     }
                                 }
-                                None => dc.FillGeometry(&path, &b, None),
+                                false => dc.FillGeometry(&path, &b, None),
                             }
                         }
                     }
@@ -2993,6 +3008,14 @@ impl Bar {
     fn paint_island_controls(&mut self, isl: &Island, dc: &ID2D1DeviceContext, ctl: &[(IHit, D2D_RECT_F)], playing: bool, u: f32, u_play: f32, pop: f32) {
         for (hit, r) in ctl {
             let (cx, cy) = center(r);
+            if *hit == IHit::Music {
+                // (the cover and the title open it too: they need no mark)
+                if r.right - r.left < 30.0 {
+                    let a = if isl.hot == IHit::Music { 0.95 } else { 0.55 };
+                    self.gfx.icon(dc, "music", cx - pop / 2.0, cy - pop / 2.0, pop, (255, 255, 255, a));
+                }
+                continue;
+            }
             if *hit == IHit::PopOut {
                 let a = if isl.hot == IHit::PopOut { 0.95 } else { 0.55 };
                 self.gfx.icon(dc, "detach", cx - pop / 2.0, cy - pop / 2.0, pop, (255, 255, 255, a));
@@ -3302,6 +3325,14 @@ impl Bar {
             IHit::Prev => self.click(Hit::Prev),
             IHit::Play => self.click(Hit::Play),
             IHit::Next => self.click(Hit::Next),
+            IHit::Music => {
+                if let Some(isl) = self.island.as_mut() {
+                    isl.grow = Grow::Compact;
+                    isl.hover = false;
+                    isl.busy = true;
+                }
+                crate::native_hub::open_music(&self.app);
+            }
             IHit::PopOut => {
                 if let Some(isl) = self.island.as_mut() {
                     isl.grow = Grow::Compact;
@@ -3434,39 +3465,11 @@ impl Island {
     }
 
     /// Not hovered and not grown: only its music meter moves.
+    pub(super) fn is_shown(&self) -> bool {
+        self.shown
+    }
+
     pub(super) fn resting(&self) -> bool {
         !self.hover && self.grow == Grow::Compact
-    }
-}
-
-
-impl Bar {
-    /// The frosted wallpaper lined up with the screen behind the island's window.
-    fn island_wall_brush(&self, dc: &ID2D1DeviceContext, hwnd: HWND) -> Option<windows::Win32::Graphics::Direct2D::ID2D1BitmapBrush1> {
-        use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_BRUSH_PROPERTIES1, D2D1_EXTEND_MODE_CLAMP, D2D1_INTERPOLATION_MODE_LINEAR};
-        let bmp = self.wall.as_ref().and_then(|(_, b)| b.as_ref())?;
-        unsafe {
-            let mut win = RECT::default();
-            GetWindowRect(hwnd, &mut win).ok()?;
-            let size = bmp.GetPixelSize();
-            let (mw, mh) = ((self.mon.right - self.mon.left) as f32, (self.mon.bottom - self.mon.top) as f32);
-            if size.width == 0 || mw <= 0.0 {
-                return None;
-            }
-            let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
-                extendModeX: D2D1_EXTEND_MODE_CLAMP,
-                extendModeY: D2D1_EXTEND_MODE_CLAMP,
-                interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
-            };
-            let brush = dc.CreateBitmapBrush(bmp, Some(&props), None).ok()?;
-            let s = self.scale.max(0.5);
-            let kx = mw / size.width as f32 / s;
-            let ky = mh / size.height as f32 / s;
-            let ox = (win.left - self.mon.left) as f32 / s;
-            let oy = (win.top - self.mon.top) as f32 / s;
-            brush.SetTransform(&(windows_numerics::Matrix3x2 { M11: kx, M12: 0.0, M21: 0.0, M22: ky, M31: 0.0, M32: 0.0 }
-                * windows_numerics::Matrix3x2::translation(-ox, -oy)));
-            Some(brush)
-        }
     }
 }

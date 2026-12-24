@@ -24,7 +24,7 @@ pub struct SystemStats {
 }
 
 pub struct SysMon {
-    inner: Mutex<SysMonInner>,
+    inner: std::sync::Arc<Mutex<SysMonInner>>,
 }
 
 struct SysMonInner {
@@ -35,7 +35,6 @@ struct SysMonInner {
     gpu_ready: bool,
     /// When a GPU reading was last asked for (the GPU readers unload after a minute).
     gpu_asked: Instant,
-    nvml: Option<nvml_wrapper::Nvml>,
     disk_label: Option<String>,
     disk_used: Option<u64>,
     disk_total: Option<u64>,
@@ -54,14 +53,13 @@ const STATS_STREAM_MS: u64 = 2000;
 impl SysMon {
     pub fn new() -> Self {
         Self {
-            inner: Mutex::new(SysMonInner {
+            inner: std::sync::Arc::new(Mutex::new(SysMonInner {
                 sys: System::new(),
                 last_cpu: Instant::now(),
                 last_slow: Instant::now() - Duration::from_secs(30),
                 disks: Disks::new_with_refreshed_list(),
                 gpu_ready: false,
                 gpu_asked: Instant::now(),
-                nvml: None,
                 disk_label: None,
                 disk_used: None,
                 disk_total: None,
@@ -72,7 +70,7 @@ impl SysMon {
                 gpu_util: None,
                 #[cfg(windows)]
                 vram_usage: None,
-            }),
+            })),
         }
     }
 
@@ -104,11 +102,20 @@ impl SysMon {
             return;
         }
         inner.gpu_ready = true;
-        inner.nvml = nvml_wrapper::Nvml::init().ok();
+        // lets go of them by itself, whether or not anything else is read afterwards
+        let mine = self.inner.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(5));
+            let mut inner = mine.lock();
+            Self::release_gpu(&mut inner);
+            if !inner.gpu_ready {
+                return;
+            }
+        });
         // The "GPU Engine(*)" counters make Windows keep a value for every engine of every
         // process (tens of MB, refreshed constantly). Only open them when the NVIDIA
         // library can't tell us the load and video memory.
-        let nvml_works = inner.nvml.as_ref().and_then(nvml_stats).is_some_and(|n| n.1.is_some() && n.2.is_some());
+        let nvml_works = nvidia().is_some_and(|n| n.1.is_some() && n.2.is_some());
         // The load: only the 3D engines (far fewer entries than every engine), summed per
         // graphics chip. Always read, because on a laptop the NVIDIA card often sleeps
         // at 0% while the built-in graphics do the work.
@@ -128,12 +135,11 @@ impl SysMon {
         let _ = nvml_works;
     }
 
-    /// Lets go of the GPU readers (NVIDIA's library, the GPU counters: ~25 MB) when nothing
-    /// has shown a GPU reading for a minute.
+    /// Lets go of the GPU readers (Windows' GPU counters) when nothing
+    /// has shown a GPU reading for ten seconds.
     fn release_gpu(inner: &mut SysMonInner) {
-        if inner.gpu_ready && inner.gpu_asked.elapsed() > Duration::from_secs(60) {
+        if inner.gpu_ready && inner.gpu_asked.elapsed() > Duration::from_secs(10) {
             inner.gpu_ready = false;
-            inner.nvml = None;
             #[cfg(windows)]
             {
                 inner.gpu_util = None;
@@ -186,14 +192,12 @@ impl SysMon {
             vram_total = Some(info.1);
         }
 
-        if let Some(nv) = inner.nvml.as_ref() {
-            if let Some(n) = nvml_stats(nv) {
-                gpu_name = n.0.or(gpu_name);
-                gpu_pct = n.1;
-                vram_used = n.2;
-                vram_total = n.3.or(vram_total);
-                gpu_temp_c = n.4;
-            }
+        if let Some(n) = gpu.then(nvidia).flatten() {
+            gpu_name = n.0.or(gpu_name);
+            gpu_pct = n.1;
+            vram_used = n.2;
+            vram_total = n.3.or(vram_total);
+            gpu_temp_c = n.4;
         }
 
         #[cfg(windows)]
@@ -317,9 +321,37 @@ fn battery_stats() -> (Option<f32>, Option<u64>, Option<bool>) {
     (None, None, None)
 }
 
-fn nvml_stats(
-    nv: &nvml_wrapper::Nvml,
-) -> Option<(Option<String>, Option<f32>, Option<u64>, Option<u64>, Option<f32>)> {
+/// The NVIDIA card: name, load, memory used and there, temperature.
+type Nvidia = (Option<String>, Option<f32>, Option<u64>, Option<u64>, Option<f32>);
+
+/// Read by the helper: its library never leaves the program it was loaded in (20 MB).
+/// None on a PC without an NVIDIA card (asked once).
+fn nvidia() -> Option<Nvidia> {
+    #[cfg(windows)]
+    {
+        static NONE_HERE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if NONE_HERE.load(Ordering::SeqCst) {
+            return None;
+        }
+        // (loading it costs nothing here: only whether the file is there is looked at)
+        let there = std::env::var_os("SystemRoot").is_some_and(|r| std::path::Path::new(&r).join("System32").join("nvml.dll").exists());
+        if !there {
+            NONE_HERE.store(true, Ordering::SeqCst);
+            return None;
+        }
+        return crate::helper::ask("gpu", "", 0).flatten().and_then(|s| serde_json::from_str(&s).ok());
+    }
+    #[cfg(not(windows))]
+    nvidia_here()
+}
+
+/// Reads it in this process.
+pub(crate) fn nvidia_here() -> Option<Nvidia> {
+    static NVML: std::sync::OnceLock<Option<nvml_wrapper::Nvml>> = std::sync::OnceLock::new();
+    NVML.get_or_init(|| nvml_wrapper::Nvml::init().ok()).as_ref().and_then(nvml_stats)
+}
+
+fn nvml_stats(nv: &nvml_wrapper::Nvml) -> Option<Nvidia> {
     use nvml_wrapper::enum_wrappers::device::TemperatureSensor;
     let count = nv.device_count().ok()?;
     let mut best = None;
