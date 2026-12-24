@@ -1792,7 +1792,7 @@ impl Bar {
         };
         // clear glass: what is behind shows as it is, with enough tint for its white writing
         let thick = self.clear.thick(super::clear::ISLAND);
-        let tint = |k: f32| if crate::native_hub::ui::bright() { rgba(8, 28, 76, (0.52 + 0.14 * thick) * k) } else { rgba(0, 40, 112, (0.24 + 0.42 * thick) * k) };
+        let tint = |k: f32| if crate::native_hub::ui::bright() { rgba(8, 28, 76, thick * k) } else { rgba(0, 40, 112, thick * k) };
         let g = &self.gfx;
         let dark = |a: f32| rgba(14, 14, 19, a);
         unsafe {

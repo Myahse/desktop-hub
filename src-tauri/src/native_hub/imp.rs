@@ -455,7 +455,7 @@ impl Hub {
                     None
                 }
                 WM_TIMER if wparam.0 == super::ui::TIMER_BEHIND => {
-                    if super::ui::look_behind(self.hwnd) {
+                    if self.back.look(self.hwnd, &self.gfx, &self.images) {
                         self.render();
                     }
                     Some(LRESULT(0))

@@ -1,6 +1,7 @@
 // The curved rim of a piece of glass, bending what is behind it (see lens.rs).
 // After a change: fxc /T ps_4_0 /E bend /O3 /Fo lens.cso lens.hlsl
 //                 fxc /T vs_4_0 /E whole /O3 /Fo lens_whole.cso lens.hlsl
+//                 fxc /T ps_4_0 /E seen /O3 /Fo lens_seen.cso lens.hlsl
 Texture2D wall : register(t0);   // or the live picture of a window
 SamplerState smooth : register(s0);
 
@@ -25,6 +26,19 @@ float raised(float4 of[16], float x) {
 // One triangle over all of the piece.
 float4 whole(uint i : SV_VertexID) : SV_POSITION {
     return float4(i == 1 ? 3 : -1, i == 2 ? -3 : 1, 0, 1);
+}
+
+// How bright it is behind the whole piece, as one pixel: on average, and its square (for how
+// much that varies from place to place).
+float4 seen(float4 pos : SV_POSITION) : SV_Target {
+    float3 sum = 0;
+    [loop] for (uint i = 0; i < 288; i++) {
+        float2 here = (float2(i % 24, i / 24) + 0.5) / float2(24, 12) * size;
+        float4 c = wall.SampleLevel(smooth, (here - at) * per, 0);
+        float l = dot(c.rgb, float3(0.3, 0.59, 0.11));
+        sum += float3(l, l * l, c.a);
+    }
+    return float4(sum.xy, 0, sum.z) / 288;
 }
 
 float4 bend(float4 pos : SV_POSITION) : SV_Target {

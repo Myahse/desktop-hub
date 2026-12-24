@@ -85,9 +85,12 @@ static BRIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 thread_local! {
     /// What is being painted now stands on white glass (each window has its own thread).
     static WHITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Another window lies behind this thread's one: the glass is thicker, as what shows
-    /// through may be of any colour and the writing has to read on it.
+    /// Another window lies behind this thread's one: the glass goes by how bright that is,
+    /// not by the wallpaper.
     static THICK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How bright it is behind it then, how much that varies, and whether dark writing suits it.
+    static SEEN: std::cell::Cell<Option<(f32, f32)>> = const { std::cell::Cell::new(None) };
+    static PALE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// How round the window being painted is.
     static ROUND: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
     /// The pieces of glass of the page being painted, and whether what comes next bends the
@@ -105,12 +108,42 @@ pub struct Back {
     sheet: Sheet,
     shown: Option<(Vec<Rim>, Vec<Place>, (u32, u32))>,
     watch: Watch,
+    /// Something looks different behind it since its brightness was last looked at.
+    stale: bool,
 }
 
 impl Back {
     pub fn new(gfx: &Gfx, hwnd: windows::Win32::Foundation::HWND) -> windows::core::Result<Self> {
         let layer = Layer::new(gfx, hwnd)?;
-        Ok(Self { sheet: Sheet { on: layer.root.clone(), surface: None }, layer, shown: None, watch: Watch::default() })
+        Ok(Self { sheet: Sheet { on: layer.root.clone(), surface: None }, layer, shown: None, watch: Watch::default(), stale: true })
+    }
+
+    /// On TIMER_BEHIND: is there another window behind it now, or a brighter or darker one?
+    /// True if it has to paint again.
+    pub fn look(&mut self, hwnd: windows::Win32::Foundation::HWND, gfx: &Gfx, images: &Images) -> bool {
+        let changed = look_behind(hwnd);
+        if !THICK.get() {
+            self.stale = true;
+            return changed;
+        }
+        let mut win = windows::Win32::Foundation::RECT::default();
+        if !self.stale || unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut win) }.is_err() {
+            return changed;
+        }
+        let live: Vec<_> = self.watch.pieces((win.left, win.top)).into_iter().map(|l| (l.1, l.2)).collect();
+        let (Some(lens), Some((_, places, size))) = (images.wall.as_ref().and_then(|w| w.lens.as_ref()), &self.shown) else { return changed };
+        if !BEHIND.with_borrow(|b| self.watch.pieces((win.left, win.top)).iter().any(|l| b.iter().any(|w| w.0 == l.0))) {
+            // (its picture is still on its way)
+            return changed;
+        }
+        let Ok(now) = lens.bright(gfx, [0.0, 0.0, size.0 as f32, size.1 as f32], places[0], &live) else { return changed };
+        self.stale = false;
+        if !differs(SEEN.get(), now) {
+            return changed;
+        }
+        SEEN.set(Some(now));
+        PALE.set(pale_over(now.0, PALE.get()));
+        true
     }
 
     /// Bends the wallpaper behind the pieces of glass last painted. `to`: where the window is
@@ -166,6 +199,7 @@ impl Back {
         }
         if lens.draw(gfx, &mut self.sheet, size, &rims, None, place, &live, light_at(&win, &m)).is_ok() {
             self.shown = Some((rims, places, size));
+            self.stale = true;
             let _ = unsafe { gfx.raw().1.Commit() };
         }
     }
@@ -221,11 +255,55 @@ pub const TIMER_BEHIND: usize = 77;
 
 /// Is there another window behind `hwnd` now? True if that changed (it has to paint again).
 /// Only where windows are is looked at, never what they show.
-pub fn look_behind(hwnd: windows::Win32::Foundation::HWND) -> bool {
+fn look_behind(hwnd: windows::Win32::Foundation::HWND) -> bool {
     let (thick, now) = if glass() { covered(hwnd) } else { (false, Vec::new()) };
     let same = BEHIND.with_borrow(|b| *b == now);
+    if !thick {
+        SEEN.set(None);
+    } else if SEEN.get().is_none() {
+        PALE.set(!now.first().is_some_and(|w| says_dark(w.0)));
+    }
     BEHIND.set(now);
     THICK.replace(thick) != thick || !same
+}
+
+/// Does this window call itself a dark one, or are apps dark on this PC? A guess, until its
+/// picture is there (or where there is none to be had).
+pub fn says_dark(hwnd: isize) -> bool {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+    let mut dark = 0u32;
+    let _ = unsafe { DwmGetWindowAttribute(windows::Win32::Foundation::HWND(hwnd as *mut _), DWMWA_USE_IMMERSIVE_DARK_MODE, &mut dark as *mut _ as *mut _, 4) };
+    let mut light = 1u32;
+    let mut size = 4u32;
+    unsafe {
+        use windows::core::w;
+        use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+        let _ = RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), w!("AppsUseLightTheme"), RRF_RT_REG_DWORD, None, Some(&mut light as *mut _ as _), Some(&mut size));
+    }
+    dark != 0 || light == 0
+}
+
+/// Is `now` another brightness than `was`, enough for the glass to change? (A film flickers.)
+pub fn differs(was: Option<(f32, f32)>, now: (f32, f32)) -> bool {
+    was.is_none_or(|w| (w.0 - now.0).abs() > 0.05 || (w.1 - now.1).abs() > 0.05)
+}
+
+/// Dark writing over something this bright? In between, it stays as it `was`.
+pub fn pale_over(mean: f32, was: bool) -> bool {
+    if was { mean > 0.4 } else { mean > 0.5 }
+}
+
+/// How much tint (white under dark writing, `pale`; else dark blue) writing needs to read
+/// over what is `seen` (how bright, how much that varies): none where it reads as it is.
+pub fn tint_for(seen: Option<(f32, f32)>, pale: bool) -> f32 {
+    let Some((mean, varies)) = seen else { return 0.5 };
+    if pale {
+        let dark = (mean - 0.6 * varies).clamp(0.0, 0.99);
+        ((0.62 - dark) / (1.0 - dark)).clamp(0.0, 0.7)
+    } else {
+        let light = (mean + 0.6 * varies).clamp(0.01, 1.0);
+        (1.0 - 0.3 / light).clamp(0.0, 0.7)
+    }
 }
 
 /// The app windows behind `hwnd` (where they are), and whether they fill much of it.
@@ -676,10 +754,11 @@ impl<'a> Ui<'a> {
     /// What a window stands on: `solid`, or frosted glass: milky white over a bright
     /// wallpaper, a breath of blue over a dark one, with a hairline of light around it.
     pub fn ground(&self, r: D2D_RECT_F, solid: C) {
-        if glass() && BRIGHT.load(std::sync::atomic::Ordering::Relaxed) {
+        if glass() && if THICK.get() { PALE.get() } else { bright() } {
             WHITE.set(true);
             self.bend(r, ROUND.get(), 32.0);
-            let more = if THICK.get() { 0.46 } else { 0.0 };
+            // (what is there already does for a tenth)
+            let more = if THICK.get() { tint_for(SEEN.get(), true).max(0.4) - 0.1 } else { 0.0 };
             if let Some(b) = self.gfx.gradient((r.left, r.top), (r.right, r.bottom), &[(0.0, rgba(255, 255, 255, 0.2 + more)), (0.5, rgba(255, 255, 255, 0.05 + more)), (1.0, rgba(255, 255, 255, 0.12 + more))]) {
                 unsafe { self.dc.FillRectangle(&r, &b) };
             }
@@ -697,8 +776,8 @@ impl<'a> Ui<'a> {
         // (what stands on it has pictures behind it, not the wallpaper)
         BENDS.set(false);
         self.fill(r, 0.0, if THICK.get() {
-            (8, 20, 52, 0.66)
-        } else if BRIGHT.load(std::sync::atomic::Ordering::Relaxed) {
+            (8, 20, 52, tint_for(SEEN.get(), false).max(0.4))
+        } else if bright() {
             // (its writing is white: a bright wallpaper needs more under it)
             (8, 28, 76, 0.5)
         } else {
@@ -1176,6 +1255,18 @@ impl<'a> Ui<'a> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+
+    #[test]
+    fn glass_is_only_as_thick_as_its_writing_needs() {
+        use super::{differs, pale_over, tint_for};
+        // a dark app: white writing, nothing over it; a white page: dark writing, nothing either
+        assert!(!pale_over(0.12, true) && tint_for(Some((0.12, 0.1)), false) == 0.0);
+        assert!(pale_over(0.93, false) && tint_for(Some((0.93, 0.15)), true) == 0.0);
+        // half and half: some, and it doesn't jump to and fro
+        assert!(pale_over(0.45, true) && !pale_over(0.45, false));
+        assert!(tint_for(Some((0.45, 0.3)), true) > 0.3 && tint_for(Some((0.45, 0.3)), false) > 0.3);
+        assert!(!differs(Some((0.5, 0.1)), (0.52, 0.12)) && differs(Some((0.5, 0.1)), (0.6, 0.1)) && differs(None, (0.5, 0.1)));
+    }
 
     #[test]
     fn old_pictures_go_first() {

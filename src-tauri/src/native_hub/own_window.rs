@@ -688,7 +688,7 @@ impl App {
                     return None;
                 }
                 WM_TIMER if wparam.0 == TIMER_FRAME => {}
-                WM_TIMER if wparam.0 == crate::native_hub::ui::TIMER_BEHIND && crate::native_hub::ui::look_behind(self.hwnd) => {}
+                WM_TIMER if wparam.0 == crate::native_hub::ui::TIMER_BEHIND && self.back.look(self.hwnd, &self.gfx, &self.images) => {}
                 _ => return None,
             }
         }

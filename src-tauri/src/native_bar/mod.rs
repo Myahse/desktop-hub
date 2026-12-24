@@ -1328,7 +1328,7 @@ mod imp {
             }
             self.auto_hide = self.prefs.auto_hide;
             self.m = metrics(&self.prefs.size);
-            self.th = if self.prefs.theme == "glass" { clear_glass(crate::native_hub::ui::bright()) } else { theme(&self.prefs.theme) };
+            self.th = if self.prefs.theme == "glass" { clear_glass(self.clear.pale(clear::BAR)) } else { theme(&self.prefs.theme) };
             let c = self.prefs.chips;
             let bits = (if c.system { chips::BIT_SYSTEM } else { 0 })
                 | (if c.volume { chips::BIT_VOLUME } else { 0 })
@@ -2108,7 +2108,7 @@ mod imp {
                 time_long,
                 date_long,
                 local: local_hms(),
-                theme: self.th,
+                theme: if self.th.glass { clear_glass(self.clear.pale(clear::PANEL)) } else { self.th },
                 shelf: shelf_rows,
                 preview: preview_data,
                 stats: self.stats.clone(),
@@ -2713,10 +2713,10 @@ mod imp {
                 _ => {}
             };
             // The tube: theme-coloured glass, a bright upper rim, a faint lower one.
-            // Clear glass: a sheet of tint only where a window lies behind it.
+            // Clear glass: a sheet of tint only where the writing needs it.
             let thick = if th.glass { self.clear.thick(clear::BAR) } else { 0.0 };
             if thick > 0.0 {
-                if let Some(b) = g.solid(if th.light { rgba(255, 255, 255, 0.5 * thick) } else { rgba(8, 20, 52, 0.6 * thick) }) {
+                if let Some(b) = g.solid(if th.light { rgba(255, 255, 255, thick) } else { rgba(8, 20, 52, thick) }) {
                     fill(&b.into());
                 }
             }

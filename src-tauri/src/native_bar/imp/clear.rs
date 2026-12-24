@@ -23,11 +23,20 @@ type Shown = (isize, Vec<Rim>, Vec<Place>, (u32, u32), Option<Waves>);
 struct Piece {
     /// The app windows behind it, the nearest first.
     behind: Vec<(isize, [i32; 4])>,
-    /// More tint where a window lies behind, so that the writing reads on it: now, and what
-    /// it glides to.
+    /// Its tint: now, and what it glides to. Over a window, only as much as the writing needs
+    /// to read on what is there.
     thick: f32,
     thick_to: f32,
     shown: Option<Shown>,
+    /// Where it is: its window on the screen, and the piece in it.
+    area: Option<(RECT, [f32; 4])>,
+    /// Over a window: how bright that is and how much that varies, and whether dark writing
+    /// suits it.
+    seen: Option<(f32, f32)>,
+    pale: bool,
+    covered: bool,
+    /// Something looks different behind it since then.
+    stale: bool,
 }
 
 #[derive(Default)]
@@ -39,6 +48,8 @@ pub(super) struct Clear {
     /// Windows are looked at every frame until then.
     until: Option<Instant>,
     dragged: bool,
+    /// When the brightness behind was last looked at.
+    gauged: Option<Instant>,
 }
 
 impl Clear {
@@ -46,11 +57,69 @@ impl Clear {
         self.pieces[which].thick
     }
 
+    /// Dark writing on this piece, or white?
+    pub(super) fn pale(&self, which: usize) -> bool {
+        let p = &self.pieces[which];
+        if p.covered { p.pale } else { ui::bright() }
+    }
+
+    /// Looks how bright it is behind the pieces that have a window there: a few times a
+    /// second at most, and only when something changed. `first`: only those not yet looked at.
+    fn gauge(&mut self, gfx: &Gfx, mon: &RECT, first: bool) -> bool {
+        let soon = self.gauged.is_some_and(|t| t.elapsed() < Duration::from_millis(250));
+        let mut changed = false;
+        for i in 0..self.pieces.len() {
+            let p = &self.pieces[i];
+            if !p.covered || (p.seen.is_some() && (first || soon || !p.stale)) {
+                continue;
+            }
+            let Some((win, area)) = p.area else { continue };
+            let at = (win.left, win.top);
+            let Some((lens, place)) = self.wall.as_ref().and_then(|w| Some((w.lens.as_ref()?, w.place(mon, at)?))) else { continue };
+            let live: Vec<_> = self.watch.pieces(at).into_iter().filter(|l| l.0 == crate::native_desk::window() || p.behind.iter().any(|b| b.0 == l.0)).collect();
+            if !live.iter().any(|l| p.behind.iter().any(|b| b.0 == l.0)) {
+                // (its picture is still on its way)
+                continue;
+            }
+            let live: Vec<_> = live.into_iter().map(|l| (l.1, l.2)).collect();
+            // (the island reaches up over the screen's edge)
+            let area = [area[0], area[1].max(0.0), area[2], (area[3] + area[1].min(0.0)).max(1.0)];
+            let Ok(now) = lens.bright(gfx, area, place, &live) else { continue };
+            self.gauged = Some(Instant::now());
+            let p = &mut self.pieces[i];
+            p.stale = false;
+            if ui::differs(p.seen, now) {
+                p.seen = Some(now);
+                p.pale = ui::pale_over(now.0, p.pale);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// The tint each piece needs now.
+    fn aim(&mut self) {
+        for (i, p) in self.pieces.iter_mut().enumerate() {
+            let need = |pale| ui::tint_for(p.seen, pale);
+            p.thick_to = match (i, p.covered) {
+                (ISLAND, true) => need(false).max(0.2),
+                (ISLAND, false) => if ui::bright() { 0.52 } else { 0.24 },
+                // (a page's own writing would run through the panel's)
+                (PANEL, true) => need(p.pale).max(0.5),
+                (PANEL, false) => if ui::bright() { 0.22 } else { 0.26 },
+                // (the bar's own sheen does for some of it)
+                (_, true) => if p.pale { (need(true) - 0.2).max(0.0) } else { need(false) },
+                (_, false) => 0.0,
+            };
+        }
+    }
+
     /// Draws the bent edges of one piece (seen at the next commit). `win`: where its window is
     /// on the screen; `fresh`: something behind looks different now.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw(&mut self, gfx: &Gfx, which: usize, layer: &mut Layer, hwnd: HWND, mon: &RECT, win: RECT, rim: Rim, waves: Option<Waves>, fresh: bool) -> bool {
         let at = (win.left, win.top);
+        self.pieces[which].area = Some((win, rim.r));
         if self.wall.as_ref().and_then(|w| w.lens.as_ref().and(w.place(mon, at))).is_none() {
             // (a colour, tiles…: nothing to bend, and nothing of the last one stays)
             self.none(which, layer);
@@ -74,6 +143,7 @@ impl Clear {
             return false;
         }
         piece.shown = Some(now);
+        piece.stale = true;
         true
     }
 
@@ -161,10 +231,6 @@ impl Bar {
             }
             changed = true;
         }
-        if bar && self.th.light != ui::bright() {
-            self.th = clear_glass(ui::bright());
-            changed = true;
-        }
         let quiet = self.fullscreen || crate::game_mode::active() || SUSPEND.load(Ordering::SeqCst);
         let windows = [
             (bar && self.visible).then_some(self.hwnd),
@@ -172,7 +238,12 @@ impl Bar {
             self.popover.as_ref().filter(|p| bar && p.closing.is_none()).map(|p| p.hwnd),
         ];
         let mut want: Vec<(isize, RECT)> = Vec::new();
-        for (piece, hwnd) in self.clear.pieces.iter_mut().zip(windows) {
+        let leaving = self.popover.as_ref().is_some_and(|p| p.closing.is_some());
+        for (i, (piece, hwnd)) in self.clear.pieces.iter_mut().zip(windows).enumerate() {
+            if i == PANEL && leaving {
+                // (it goes as it was)
+                continue;
+            }
             let (thick, behind) = hwnd.map(ui::covered).unwrap_or_default();
             let mut r = RECT::default();
             if let Some(h) = hwnd.filter(|h| !quiet && unsafe { GetWindowRect(*h, &mut r) }.is_ok()) {
@@ -185,13 +256,31 @@ impl Bar {
                     }
                 }
             }
-            let to = if thick { 1.0 } else { 0.0 };
-            changed |= piece.behind != behind || piece.thick_to != to;
-            (piece.behind, piece.thick_to) = (behind, to);
+            changed |= piece.behind != behind || piece.covered != thick;
+            if !thick {
+                piece.seen = None;
+            } else if piece.seen.is_none() {
+                piece.pale = !behind.first().is_some_and(|w| ui::says_dark(w.0));
+            }
+            (piece.behind, piece.covered) = (behind, thick);
+        }
+        changed |= self.clear.watch.follow(&self.gfx, self.hwnd, &want);
+        changed | self.glass_suits(false)
+    }
+
+    /// The writing and the tint that suit what is behind each piece. True if that changed.
+    fn glass_suits(&mut self, first: bool) -> bool {
+        let mut changed = self.clear.gauge(&self.gfx, &self.mon, first);
+        self.clear.aim();
+        if self.th.glass && self.th.light != self.clear.pale(BAR) {
+            self.th = clear_glass(self.clear.pale(BAR));
+            // (its writing at once, too)
+            self.content_drawn = None;
+            changed = true;
         }
         // (it glides there)
-        self.moving |= self.clear.pieces.iter().any(|p| p.thick != p.thick_to);
-        changed | self.clear.watch.follow(&self.gfx, self.hwnd, &want)
+        self.moving |= changed || self.clear.pieces.iter().any(|p| p.thick != p.thick_to);
+        changed
     }
 
     /// Draws the bent edges again, and nothing else.
@@ -249,6 +338,7 @@ impl Bar {
             let fresh = self.glass_look();
             self.glass_again(fresh);
         } else if self.clear.watch.waiting() && self.clear.watch.look(&self.gfx) {
+            self.glass_suits(true);
             self.glass_again(true);
         }
     }

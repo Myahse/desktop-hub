@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::DirectComposition::{IDCompositionSurfaceFactory};
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
 
 /// What the shader is told (`Piece` in lens.hlsl).
@@ -65,6 +65,9 @@ pub struct Lens {
     wall: ID3D11ShaderResourceView,
     whole: ID3D11VertexShader,
     bend: ID3D11PixelShader,
+    seen: ID3D11PixelShader,
+    /// One pixel, and its copy that can be read: how bright it is behind a piece.
+    dot: (ID3D11Texture2D, ID3D11Texture2D),
     told: ID3D11Buffer,
     smooth: ID3D11SamplerState,
     /// The same, with nothing outside of the picture (windows end somewhere).
@@ -116,6 +119,26 @@ impl Lens {
             device.CreateShaderResourceView(&t, None, Some(&mut view))?;
             device.CreateVertexShader(include_bytes!("lens_whole.cso"), None, Some(&mut whole))?;
             device.CreatePixelShader(include_bytes!("lens.cso"), None, Some(&mut bend))?;
+            let mut seen = None;
+            device.CreatePixelShader(include_bytes!("lens_seen.cso"), None, Some(&mut seen))?;
+            let one = |usage, bind: i32, cpu: i32| -> Result<ID3D11Texture2D> {
+                let desc = D3D11_TEXTURE2D_DESC {
+                    Width: 1,
+                    Height: 1,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Usage: usage,
+                    BindFlags: bind as u32,
+                    CPUAccessFlags: cpu as u32,
+                    ..Default::default()
+                };
+                let mut t = None;
+                device.CreateTexture2D(&desc, None, Some(&mut t))?;
+                some(t)
+            };
+            let dot = (one(D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET.0, 0)?, one(D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0)?);
             let desc = D3D11_BUFFER_DESC { ByteWidth: std::mem::size_of::<Piece>() as u32, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
             device.CreateBuffer(&desc, None, Some(&mut told))?;
             let desc = D3D11_SAMPLER_DESC {
@@ -151,6 +174,8 @@ impl Lens {
                 wall: some(view)?,
                 whole: some(whole)?,
                 bend: some(bend)?,
+                seen: some(seen)?,
+                dot,
                 told: some(told)?,
                 smooth: some(smooth)?,
                 ends: some(ends)?,
@@ -184,6 +209,62 @@ impl Lens {
             lock.Leave();
             done
         }
+    }
+
+    /// How bright it is behind `area` (left, top, width, height in the glass window), and how
+    /// much that varies: 0 to 1. Worked out on the graphics card; only these two numbers
+    /// leave it.
+    pub fn bright(&self, gfx: &Gfx, area: [f32; 4], wall: Place, live: &[(ID3D11ShaderResourceView, Place)]) -> Result<(f32, f32)> {
+        let lock: ID2D1Multithread = gfx.factory.cast()?;
+        unsafe {
+            lock.Enter();
+            let got = self.gauge(area, wall, live);
+            self.cx.ClearState();
+            lock.Leave();
+            got
+        }
+    }
+
+    unsafe fn gauge(&self, area: [f32; 4], wall: Place, live: &[(ID3D11ShaderResourceView, Place)]) -> Result<(f32, f32)> {
+        let cx = &self.cx;
+        let mut target = None;
+        self.device.CreateRenderTargetView(&self.dot.0, None, Some(&mut target))?;
+        let target: ID3D11RenderTargetView = some(target)?;
+        cx.ClearRenderTargetView(&target, &[0.0; 4]);
+        cx.OMSetRenderTargets(Some(&[Some(target)]), None);
+        cx.OMSetBlendState(&self.over, None, u32::MAX);
+        cx.RSSetState(None);
+        cx.IASetInputLayout(None);
+        cx.GSSetShader(None, None);
+        cx.RSSetViewports(Some(&[D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: 1.0, Height: 1.0, MinDepth: 0.0, MaxDepth: 1.0 }]));
+        cx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        cx.VSSetShader(&self.whole, None);
+        cx.PSSetShader(&self.seen, None);
+        cx.PSSetConstantBuffers(0, Some(&[Some(self.told.clone())]));
+        let [x, y, w, h] = area;
+        for i in 0..=live.len() {
+            let (view, place) = if i == 0 { (&self.wall, &wall) } else { (&live[i - 1].0, &live[i - 1].1) };
+            let p = Piece {
+                size: [w, h],
+                radius: 0.0,
+                deep: 0.0,
+                at: [place.at.0 - x, place.at.1 - y],
+                per: [1.0 / place.size.0, 1.0 / place.size.1],
+                light: [0.0; 2],
+                corner: [0.0; 2],
+                waves: Waves::NONE,
+            };
+            cx.UpdateSubresource(&self.told, 0, None, &p as *const Piece as _, 0, 0);
+            cx.PSSetShaderResources(0, Some(&[Some(view.clone())]));
+            cx.PSSetSamplers(0, Some(&[Some(if i == 0 { &self.smooth } else { &self.ends }.clone())]));
+            cx.Draw(3, 0);
+        }
+        cx.CopyResource(&self.dot.1, &self.dot.0);
+        let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+        cx.Map(&self.dot.1, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+        let [mean, square] = *(map.pData as *const [f32; 2]);
+        cx.Unmap(&self.dot.1, 0);
+        Ok((mean.clamp(0.0, 1.0), (square - mean * mean).max(0.0).sqrt()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -251,6 +332,7 @@ mod tests {
         assert_eq!((std::mem::offset_of!(Piece, at), std::mem::offset_of!(Piece, light)), (16, 32));
         assert_eq!(&include_bytes!("lens.cso")[..4], b"DXBC");
         assert_eq!(&include_bytes!("lens_whole.cso")[..4], b"DXBC");
+        assert_eq!(&include_bytes!("lens_seen.cso")[..4], b"DXBC");
     }
 
     #[test]

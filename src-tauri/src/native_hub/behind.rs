@@ -1,6 +1,7 @@
 //! What is behind the glass, live: Windows hands over the picture of a window (the desktop
 //! with its icons and widgets, the app right behind) on the graphics card, where the lens
-//! bends it. It never leaves there: nothing is kept, looked at or sent.
+//! bends it. It never leaves there, and nothing is kept or sent: all
+//! that is asked about it is how bright it is on the whole, so that the writing reads on it.
 
 use super::lens::{Lens, Place, Rim};
 use crate::native_bar::gfx::Gfx;

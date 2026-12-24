@@ -182,7 +182,7 @@ pub struct Ctx<'a> {
     pub start: &'a [StartGroup],
     /// The wallpaper, small and blurred, for frosted glass cards (covers the monitor).
     pub wall: Option<&'a ID2D1Bitmap1>,
-    /// Clear glass: how much a window lies behind it (0..1).
+    /// Clear glass: how strong its tint is (0..1).
     pub thick: f32,
     /// What the taskbar settings card shows.
     pub settings: Option<SettingsView>,
@@ -641,8 +641,8 @@ impl Popover {
             }
             // clear Glass theme: barely tinted, what is behind shows through
             let tint = match (self.th.glass, self.th.light) {
-                (true, true) => rgba(255, 255, 255, 0.22 + 0.4 * thick),
-                (true, false) => rgba(8, 20, 52, 0.26 + 0.42 * thick),
+                (true, true) => rgba(255, 255, 255, thick),
+                (true, false) => rgba(8, 20, 52, thick),
                 (_, light) => rgba(m.0, m.1, m.2, if glass.is_none() { m.3 } else if light { 0.55 } else { 0.5 }),
             };
             if let Some(b) = gfx.solid(tint) {
