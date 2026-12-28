@@ -59,6 +59,12 @@ pub struct Store {
     /// the last day he said good morning
     #[serde(default)]
     pub greeted: i64,
+    /// he may look at the app in front and its title, and ask about it (curious.rs)
+    #[serde(default = "yes")]
+    pub curious: bool,
+    /// he has said what he sees for that
+    #[serde(default)]
+    pub curious_told: bool,
     /// what he calls you
     #[serde(default)]
     pub name: String,
@@ -66,7 +72,7 @@ pub struct Store {
 
 impl Default for Store {
     fn default() -> Self {
-        Store { notes: Vec::new(), next_id: 1, watch: false, talk: false, leave: Default::default(), helps: true, greeted: 0, name: String::new() }
+        Store { notes: Vec::new(), next_id: 1, watch: false, talk: false, leave: Default::default(), helps: true, greeted: 0, curious: true, curious_told: false, name: String::new() }
     }
 }
 

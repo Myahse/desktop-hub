@@ -378,7 +378,7 @@ fn windows() -> Vec<Win> {
     v
 }
 
-fn exe(h: HWND) -> String {
+pub fn exe(h: HWND) -> String {
     use windows::Win32::System::Threading::*;
     let mut pid = 0;
     let mut buf = [0u16; 512];

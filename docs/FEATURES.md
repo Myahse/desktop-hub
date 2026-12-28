@@ -177,6 +177,17 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 
 - **Low-memory warning** in the island: when free RAM stays under 3 GB (a tenth of the RAM on smaller PCs), it says how much is left and which app uses the most; click it to free some. At most every 15 minutes, never over a full-screen app.
 
+## New in 0.3.30
+
+- **Momo is curious about you**: when you have been at something for a while, he may ask one short
+  question about it ("Who gets to read "Letter to Dad"?"), and come back to your answer another day.
+  He only sees the app and its window title, never what is in it or what you type. He leaves out
+  private windows, mail, chats, websites he doesn't know, and titles about money, health, love or the
+  law. Not during calls, games or films, and less often when you don't answer. Say "stop asking", or
+  right-click him, and he stops.
+- **He is somebody**: his own character shapes how he talks. He has tastes, moods and opinions, and may
+  disagree with you. Ask him "what are you like?" or "what do you like?".
+
 ## New in 0.3.29
 
 - **A simpler chat**: the big dark bubble is gone. Click Momo and one small light pill opens beside

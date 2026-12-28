@@ -198,6 +198,9 @@ pub fn ask(history: Vec<(String, String)>, island: bool) {
         if let Some(t) = crate::helps::quick(&asked) {
             return say(Said::Reply(t, island));
         }
+        if let Some(t) = crate::curious::quick(&asked) {
+            return say(Said::Reply(t, island));
+        }
         if let Some(t) = crate::order::taught(&asked, fr) {
             return say(Said::Reply(t, island));
         }
@@ -285,7 +288,7 @@ fn one(asked: &str, island: bool) -> Step {
         Step::Done
     };
     let fr = talk::french(asked);
-    if let Some(t) = crate::banter::about_told(asked, fr) {
+    if let Some(t) = crate::banter::about_told(asked, fr).or_else(|| crate::curious::asked(asked, fr, island)).or_else(|| crate::banter::about_self(asked, fr)) {
         say(Said::Reply(t, island));
         return Step::Talk;
     }
@@ -353,6 +356,13 @@ fn one(asked: &str, island: bool) -> Step {
         crate::order::understood(asked, None);
         return act(d, crate::tasks::in_french(asked));
     }
+    // what you say to a question of his about what you do
+    if !crate::curious::an_order(asked) {
+        if let Some(t) = crate::curious::answered(asked).or_else(|| crate::curious::talking().then(|| crate::banter::answer(asked, fr, island)).flatten()) {
+            say(Said::Reply(t, island));
+            return Step::Talk;
+        }
+    }
     // his own model reads the sentence
     let Some(r) = mind::read(asked) else {
         say(Said::Reply("\u{1F43E}".into(), island));
@@ -418,7 +428,12 @@ fn one(asked: &str, island: bool) -> Step {
         // ("don't delete it", whatever he took it for)
         _ if refused => (talk::which("", asked, fr), None),
         // in the middle of a talk he goes on with it
+        "howareyou" if r.sure > 0.8 && asked.split_whitespace().count() <= 5 && crate::banter::how_he_feels(fr).is_some() => (crate::banter::how_he_feels(fr).unwrap_or_default().into(), None),
         "howareyou" | "love" | "bored" if crate::banter::going() => give_up(),
+        "insult" => {
+            crate::banter::feels("cross");
+            talk::chat("insult", asked, fr).unwrap_or_else(&give_up)
+        }
         "sad" if crate::writer::ready() => give_up(),
         // ("my cat died" is no note, "tell me a story" no joke, "I'm moving soon" no goodbye)
         w if crate::writer::ready() && talk::rather_talk(w, asked) => give_up(),

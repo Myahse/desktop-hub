@@ -32,6 +32,9 @@ struct Told {
     /// he asked how it went
     #[serde(default)]
     asked: bool,
+    /// what you were doing when he asked (curious.rs: "code", "write"...)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    about: Option<String>,
 }
 
 /// `%APPDATA%\MomoPet\told.json`, this computer only.
@@ -65,7 +68,250 @@ fn about_you(text: &str) -> bool {
         && !text.contains('?')
         && has(&["i", "im", "my", "we", "our", "je", "j", "mon", "ma", "mes", "on", "nous", "notre"])
         && !knows::question(text)
-        && !has(&["password", "passcode", "pin", "code", "card", "iban", "account", "ssn", "mdp", "passe", "carte", "compte", "secret", "you", "tu", "toi"])
+        && !has(SECRET)
+        && !has(&["code", "you", "tu", "toi"])
+}
+
+const SECRET: &[&str] = &["password", "passcode", "pin", "card", "iban", "account", "ssn", "mdp", "passe", "carte", "compte", "secret"];
+
+/// What you said to a question of his about what you do.
+pub fn keep_about(text: &str, about: &str) {
+    let low = plain(text);
+    let w: Vec<&str> = low.split_whitespace().collect();
+    if !(2..=40).contains(&w.len()) || text.contains('?') || w.iter().any(|x| SECRET.contains(x) || x.len() > 3 && x.chars().all(|c| c.is_ascii_digit()) && (x.len() > 5 || w.contains(&"code"))) {
+        return;
+    }
+    // ("I don't know", "not much": nothing to come back to)
+    const EMPTY: &[&str] = &["know", "much", "nothing", "sure", "really", "hello", "thanks", "thank", "momo", "good", "fine", "well", "okay", "maybe", "special", "idea", "care", "sais", "rien", "bonjour", "salut", "merci", "peut", "etre", "bien", "beaucoup", "trop", "vraiment", "aucune", "idee", "just", "juste", "with", "avec", "some", "that", "this", "cela", "comme", "stuff", "trucs", "truc", "chose", "choses", "things", "thing", "your", "what", "dont", "don"];
+    if !w.iter().any(|x| x.len() >= 4 && !EMPTY.contains(x)) {
+        return;
+    }
+    let mut v = told();
+    v.retain(|t| plain(&t.text) != low);
+    v.push(Told { day: notes::fmt(notes::now())[..10].into(), text: text.trim().chars().take(200).collect(), asked: false, about: Some(about.into()) });
+    save_told(&v);
+}
+
+/// What you told him about this kind of work on another day, not long ago.
+pub fn told_about(about: &str) -> Option<String> {
+    let today = notes::now().div_euclid(1440);
+    told().iter().rev().find(|t| t.about.as_deref() == Some(about) && notes::parse(&format!("{} 00:00", t.day)).is_some_and(|d| (1..=14).contains(&(today - d.div_euclid(1440))))).filter(|t| !t.asked).map(|t| t.text.clone())
+}
+
+/// He came back to it: once is enough.
+pub fn asked_again(text: &str) {
+    let mut v = told();
+    for t in v.iter_mut().filter(|t| t.text == text) {
+        t.asked = true;
+    }
+    save_told(&v);
+}
+
+// ------------------------------------------------------------------ who he is
+
+static SOUL: Mutex<Option<crate::pet::Soul>> = Mutex::new(None);
+
+/// What happened to him lately, and when.
+static MOOD: Mutex<Option<(&'static str, Instant)>> = Mutex::new(None);
+
+pub fn set_soul(s: &crate::pet::Soul) {
+    if let Ok(mut x) = SOUL.lock() {
+        *x = Some(s.clone());
+    }
+}
+
+pub fn soul() -> crate::pet::Soul {
+    SOUL.lock().ok().and_then(|s| s.clone()).unwrap_or_default()
+}
+
+/// "happy" (you stroked him), "cross" (you were rude, or poked him).
+pub fn feels(m: &'static str) {
+    if let Ok(mut x) = MOOD.lock() {
+        *x = Some((m, Instant::now()));
+    }
+}
+
+fn mood() -> &'static str {
+    if let Some((m, _)) = MOOD.lock().ok().and_then(|m| *m).filter(|m| m.1.elapsed() < Duration::from_secs(15 * 60)) {
+        return m;
+    }
+    if !(7..23).contains(&(notes::now().rem_euclid(1440) / 60)) { "sleepy" } else { "fine" }
+}
+
+/// His traits, the strongest first.
+fn traits(s: &crate::pet::Soul) -> [&'static str; 5] {
+    let mut v = [("curious", s.curious), ("playful", s.playful), ("shy", s.shy), ("lazy", s.lazy), ("cuddly", s.cuddly)];
+    v.sort_by(|a, b| b.1.total_cmp(&a.1));
+    v.map(|x| x.0)
+}
+
+/// What he is most of all.
+pub fn most(s: &crate::pet::Soul) -> &'static str {
+    traits(s)[0]
+}
+
+/// What he likes and can't stand: his own, and always the same.
+fn tastes(s: &crate::pet::Soul, fr: bool) -> [&'static str; 3] {
+    let pick = |v: &[[&'static str; 2]], x: f32| v[(x * 997.0) as usize % v.len()][fr as usize];
+    [
+        pick(&[["the sound of rain", "le bruit de la pluie"], ["warm laptops", "les ordis bien chauds"], ["the top edge of a big window", "le bord d'une grande fenêtre"], ["snow", "la neige"]], s.curious),
+        pick(&[["slow piano music", "le piano tout doux"], ["loud guitars", "les grosses guitares"], ["songs with a good bass", "les chansons avec une bonne basse"], ["old film music", "les vieilles musiques de films"]], s.playful),
+        pick(&[["alarm clocks", "les réveils"], ["pop-up ads", "les pubs qui surgissent"], ["forty open tabs", "quarante onglets ouverts"], ["being carried by the tail", "qu'on me porte par la queue"]], s.lazy),
+    ]
+}
+
+/// "What are you like?", "what do you like?": his own words, no model needed.
+pub fn about_self(text: &str, fr: bool) -> Option<String> {
+    let low = plain(text);
+    let low = low.split_whitespace().collect::<Vec<_>>().join(" ");
+    let like = matches!(&*low, "what do you like" | "what are your favourite things" | "what are your favorite things" | "what do you love" | "what do you hate" | "qu est ce que tu aimes" | "tu aimes quoi" | "qu est ce que tu detestes" | "tu detestes quoi");
+    let who = matches!(&*low, "what are you like" | "what is your personality" | "what s your personality" | "whats your personality" | "describe yourself" | "do you have a personality" | "tell me about yourself" | "tu es comment" | "comment tu es" | "c est quoi ta personnalite" | "decris toi" | "parle moi de toi" | "tu as une personnalite");
+    if !like && !who {
+        return None;
+    }
+    let s = soul();
+    let [love, music, hate] = tastes(&s, fr);
+    let [a, b, ..] = traits(&s);
+    let w = |x: &str| match (x, fr) {
+        ("curious", false) => "nosy",
+        ("curious", true) => "curieux",
+        ("playful", false) => "a bit of a joker",
+        ("playful", true) => "un peu farceur",
+        ("shy", false) => "shy at first",
+        ("shy", true) => "timide au début",
+        ("lazy", false) => "proud of my naps",
+        ("lazy", true) => "fier de mes siestes",
+        (_, false) => "a cuddler",
+        (_, true) => "très câlin",
+    };
+    let likes = if fr { format!("J'aime le bambou, {love} et {music}. Je déteste {hate}.") } else { format!("I love bamboo, {love} and {music}. I can't stand {hate}.") };
+    Some(if like {
+        likes + if fr { " Et toi ?" } else { " You?" }
+    } else if fr {
+        format!("Je suis {}, et {}. {likes}", w(a), w(b))
+    } else {
+        format!("I'm {}, and {}. {likes}", w(a), w(b))
+    })
+}
+
+/// How he is right now, when it isn't just "fine".
+pub fn how_he_feels(fr: bool) -> Option<&'static str> {
+    Some(match (mood(), fr) {
+        ("happy", false) => "Very happy! Somebody stroked my head. And you?",
+        ("happy", true) => "Très content ! On m'a caressé la tête. Et toi ?",
+        ("cross", false) => "Still a little cross, to be honest. But I'm over it soon. You?",
+        ("cross", true) => "Encore un peu fâché, pour être honnête. Mais ça passe. Et toi ?",
+        ("sleepy", false) => "Sleepy. One of my eyes is already closed. And you?",
+        ("sleepy", true) => "J'ai sommeil. J'ai déjà un œil fermé. Et toi ?",
+        _ => return None,
+    })
+}
+
+/// How he talks, shown to his model as a talk with somebody else (it copies a tone better than
+/// it follows a rule). Never said as they stand: `parrots`.
+fn shots(fr: bool) -> [(&'static str, &'static str); 6] {
+    if fr {
+        [
+            ("je repeins ma cuisine en jaune", "En jaune ? Courageux. Moi j'aurais mis du orange, mais je ne suis pas neutre. Tu fais ça tout seul ?"),
+            ("les épinards c'est bon", "Pas d'accord du tout. Mais je veux bien te laisser ma part."),
+            ("j'ai raté mon bus ce matin", "Aïe. Et il pleuvait en plus, je parie. Tu es arrivé très en retard ?"),
+            ("je fais quoi de mon dimanche ?", "Rien, et avec talent. Sinon une promenade au bord de l'eau, et tu me racontes les canards."),
+            ("je tricote une écharpe", "Pour moi ? Non ? Dommage. Elle est de quelle couleur ?"),
+            ("je stresse pour mon permis", "Normal, ça compte pour toi. Respire un coup avant de démarrer, tu connais déjà la route. C'est quand ?"),
+        ]
+    } else {
+        [
+            ("I'm painting my kitchen yellow", "Yellow? Brave. I'd have picked orange, but I'm not neutral. Are you doing it all alone?"),
+            ("spinach is delicious", "I disagree, strongly. But you can have my share."),
+            ("I missed my bus this morning", "Ouch. And I bet it was raining too. Were you very late?"),
+            ("what should I do on Sunday?", "Nothing, and do it well. Or walk by the water and tell me about the ducks."),
+            ("I'm knitting a scarf", "For me? No? Pity. What colour is it?"),
+            ("I'm nervous about my driving test", "Of course you are, it matters to you. Take one slow breath before you start, you already know the road. When is it?"),
+        ]
+    }
+}
+
+/// You answered a question of his about what you do: what he thinks of it, and one more question.
+/// (By itself, without the talk before it: a small model mixes them up.)
+pub fn reacts(question: &str, answer: &str) -> Option<String> {
+    if !writer::ready() {
+        return None;
+    }
+    let fr = crate::talk::french(&format!("{answer} {question}"));
+    let form = |q: &str, a: &str| if fr { format!("Momo : {q}\nAmi : {a}") } else { format!("Momo: {q}\nFriend: {a}") };
+    let shots: Vec<(String, String)> = REACTS[fr as usize].iter().map(|(q, a, r)| (form(q, a), r.to_string())).collect();
+    let shots: Vec<(&str, &str)> = shots.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let system = if fr {
+        "Tu es Momo, un petit panda roux curieux. Un ami r\u{e9}pond \u{e0} ta question. R\u{e9}agis \u{e0} sa r\u{e9}ponse : une phrase courte et personnelle, puis une petite question pr\u{e9}cise sur ce qu'il vient de dire. En fran\u{e7}ais, en tutoyant."
+    } else {
+        "You are Momo, a small curious red panda. A friend answers your question. React to the answer: one short personal sentence, then one small, precise question about what they just said."
+    };
+    let s = clean(&writer::think(system, &shots, &form(question, answer), 50, 0.5).ok()?, 3)?;
+    if parrots(&s) || plain(&s).contains(plain(question).trim()) {
+        return None;
+    }
+    if let Ok(mut l) = LAST.lock() {
+        *l = Some(Instant::now());
+    }
+    Some(s)
+}
+
+const REACTS: [[(&str, &str, &str); 5]; 2] = [
+    [
+        ("What are you making?", "a poster for the school play", "A poster! I'd put the title in huge letters. What is the play about?"),
+        ("How is \"Report\" coming along?", "badly, my boss wants it tonight", "Tonight? That's mean. How many pages are left?"),
+        ("What are you building?", "a small robot arm", "An arm! It could scratch my back. What will it pick up first?"),
+        ("What are you counting?", "how much paint I need", "I'd buy one pot too many, just in case. Which colour did you choose?"),
+        ("Did you win?", "no I lost three times", "Three times and you still smile, I hope. Who beat you?"),
+    ],
+    [
+        ("Tu fabriques quoi ?", "une affiche pour la pi\u{e8}ce de l'\u{e9}cole", "Une affiche ! Moi je mettrais le titre en \u{e9}norme. Elle parle de quoi, la pi\u{e8}ce ?"),
+        ("\u{c7}a avance, \u{ab} Rapport \u{bb} ?", "mal, mon chef le veut ce soir", "Ce soir ? Pas sympa, ton chef. Il te reste combien de pages ?"),
+        ("Tu construis quoi ?", "un petit bras robot", "Un bras ! Il pourrait me gratter le dos. Il va attraper quoi en premier ?"),
+        ("Tu comptes quoi ?", "la peinture qu'il me faut", "Moi je prendrais un pot de trop, au cas o\u{f9}. Tu as choisi quelle couleur ?"),
+        ("Tu as gagn\u{e9} ?", "non j'ai perdu trois fois", "Trois fois, et tu souris encore, j'esp\u{e8}re. C'est qui, ton adversaire ?"),
+    ],
+];
+
+/// He says an example instead of an answer.
+fn parrots(s: &str) -> bool {
+    let low = plain(s);
+    let low = low.split_whitespace().collect::<Vec<_>>().join(" ");
+    [false, true].iter().flat_map(|f| shots(*f)).map(|x| x.1).chain(REACTS.iter().flatten().map(|x| x.2)).any(|a| {
+        a.split_inclusive(['.', '?', '!']).map(plain).map(|p| p.split_whitespace().collect::<Vec<_>>().join(" ")).any(|p| p.split(' ').count() >= 4 && low.contains(&p))
+    })
+}
+
+/// For his model: who he is, in a few lines.
+fn character() -> String {
+    let s = soul();
+    let [love, music, hate] = tastes(&s, false);
+    let say = |x: &str| match x {
+        "curious" => "nosy: you wonder about people and things",
+        "playful" => "cheeky: you tease a little, never meanly",
+        "shy" => "shy: soft-spoken, you warm up slowly",
+        "lazy" => "lazy and proud of it: you compare things to naps",
+        _ => "affectionate: you like being close to the user",
+    };
+    let [a, b, .., e] = traits(&s);
+    let not = match e {
+        "curious" => "not nosy",
+        "playful" => "not a joker",
+        "shy" => "not shy at all",
+        "lazy" => "never lazy",
+        _ => "not one for hugs",
+    };
+    let now = match mood() {
+        "happy" => " If they ask how you feel: in a very good mood, the user just stroked you.",
+        "cross" => " If they ask how you feel: a little cross with them, in a funny way.",
+        "sleepy" => " If they ask how you feel: sleepy.",
+        _ => "",
+    };
+    format!(
+        "You have your own character and keep to it: you are {}; also {}; {not}. You love bamboo, {love} and {music}; you can't stand {hate}. You have opinions and say them: agree or disagree in your own words, do not flatter, do not sound like an assistant, never offer help or tips nobody asked for.{now} You are honest, and kind when it matters. ",
+        say(a),
+        say(b)
+    )
 }
 
 fn keep(text: &str) {
@@ -73,10 +319,11 @@ fn keep(text: &str) {
         return;
     }
     let mut v = told();
-    if v.iter().any(|t| plain(&t.text) == plain(text)) {
+    let cut: String = text.trim().chars().take(200).collect();
+    if v.iter().any(|t| plain(&t.text) == plain(&cut)) {
         return;
     }
-    v.push(Told { day: notes::fmt(notes::now())[..10].into(), text: text.trim().chars().take(200).collect(), asked: false });
+    v.push(Told { day: notes::fmt(notes::now())[..10].into(), text: text.trim().chars().take(200).collect(), asked: false, about: None });
     save_told(&v);
 }
 
@@ -340,6 +587,19 @@ pub fn loss(text: &str, fr: bool) -> Option<String> {
     })
 }
 
+/// Is this about the PC and what he can do on it? (Else his tools would only get in the way.)
+fn about_tools(text: &str) -> bool {
+    let low = plain(text);
+    request(text)
+        || low.split(' ').any(|w| {
+            matches!(
+                w,
+                "pc" | "computer" | "laptop" | "windows" | "file" | "files" | "folder" | "folders" | "picture" | "pictures" | "photo" | "photos" | "image" | "video" | "word" | "app" | "apps" | "screen" | "wifi" | "bluetooth" | "download" | "downloads" | "desktop" | "reminder" | "reminders" | "text" | "page" | "volume" | "internet" | "ordi" | "ordinateur" | "fichier" | "fichiers" | "dossier" | "dossiers" | "images" | "appli" | "applis" | "ecran" | "bureau" | "rappel" | "rappels" | "texte"
+            )
+        })
+        || [" can you ", " you can ", " able to ", " tu peux ", " peux tu ", " tu sais faire "].iter().any(|s| format!(" {low} ").contains(s))
+}
+
 fn who_he_is(fr: bool, short: bool, personal: bool) -> String {
     let (name, soon) = {
         let s = crate::brain::store();
@@ -350,15 +610,16 @@ fn who_he_is(fr: bool, short: bool, personal: bool) -> String {
     };
     let now = chrono_now();
     let mut p = String::from(
-        "You are Momo, a small red panda, a boy, who lives on the user's Windows desktop; you say \"I\" about yourself, also in stories. You are warm, curious, a little playful, and honest. You like bamboo, naps and walking on windows. \
-You are having a spoken-style chat: answer what was just said, remember what was said before, and keep the talk going naturally; ask a short question back only when it fits, not every time. ",
+        "You are Momo, a small red panda, a boy, who lives on the user's Windows desktop; you say \"I\" about yourself, also in stories. ",
     );
+    p += &character();
+    p += "You are having a spoken-style chat: answer what was just said, remember what was said before, and keep the talk going naturally; ask a short question back only when it fits, not every time. ";
     p += if short { "Use one short sentence. " } else { "Use 1 or 2 short sentences, as in a small chat bubble; more only when they ask for a story, a list or an explanation. " };
     p += "Plain text only: no lists, no headings, no stage directions. \
 Never claim that you did something on the PC, that you see the screen, or that you remember something that is not in this chat. If you don't know, say so. When they feel low, be kind and give no advice they didn't ask for, and never say that you have no feelings or are only a program unless they ask what you are. Never make up news, prices, links or numbers. For health, law or money, say a professional knows better.\n";
     // (they tell you about their life: his tools would only get in the way)
     p += if personal {
-        "They are telling you about their own life: show interest in that, and do not talk about computers, files or what you can or cannot do.\n"
+        "This is a talk between friends, about them, you or the world: show interest in that, and do not talk about computers, files or what you can or cannot do. If they ask what to do or what you think, give one idea of your own.\n"
     } else {
         "Offer nothing that is not in this list. \
 What you really can do when the user orders it in plain words: move, copy, rename, zip, find and tidy files; cut the background out of a picture (\"cut out cat.jpg\", or drop the picture on you), enhance a picture (light, colours, sharpness), make a picture or video smaller, read the text in a picture; reminders, alarms and timers; volume, music, screenshots, Wi-Fi, Bluetooth, brightness, dark mode; open and close apps and games; tell the weather; read, fix, restructure, shorten or translate the text they are writing, also in Word (\"fix my writing\"); sum up a page (\"sum up this page\"); a study timer (\"let's study\"); check what slows the PC. \
@@ -527,15 +788,23 @@ fn say(asked: &str, _fr: bool, short: bool, extra: &str) -> Option<String> {
             _ => turns.push((you, text.trim().into())),
         }
     }
-    // (you changed languages: small models go on in the old one)
-    if turns.iter().rev().skip(1).take(3).any(|t| t.1.split(' ').count() > 2 && crate::talk::french(&t.1) != fr) {
+    // (you changed languages, or his orders are in English: small models go on in the other one)
+    if fr || turns.iter().rev().skip(1).take(3).any(|t| t.1.split(' ').count() > 2 && crate::talk::french(&t.1) != fr) {
         if let Some(l) = turns.last_mut() {
             l.1 += if fr { "\n(R\u{e9}ponds en fran\u{e7}ais.)" } else { "\n(Reply in English.)" };
         }
     }
     let most = if short { 45 } else { 90 };
-    let raw = writer::talk(&(who_he_is(fr, short, about_you(asked) || !extra.is_empty()) + " " + extra + if fr { " R\u{e9}ponds toujours en fran\u{e7}ais, en tutoyant." } else { " Always answer in English, whatever language was used before." }), &turns, most).ok()?;
-    let mut s = clean(&raw, if short { 2 } else { 4 })?;
+    let friends = !about_tools(asked) || !extra.is_empty();
+    let system = who_he_is(fr, short, friends) + " " + extra + if fr { " R\u{e9}ponds toujours en fran\u{e7}ais, en tutoyant." } else { " Always answer in English, whatever language was used before." };
+    let mut all: Vec<(bool, String)> = if friends { shots(fr).iter().flat_map(|(a, b)| [(true, a.to_string()), (false, b.to_string())]).collect() } else { vec![] };
+    let examples = all.len();
+    all.extend(turns.iter().cloned());
+    let mut words = clean(&writer::talk(&system, &all, most).ok()?, if short { 2 } else { 4 });
+    if words.as_ref().is_none_or(|s| parrots(s)) && examples > 0 {
+        words = clean(&writer::talk(&system, &all[examples..], most).ok()?, if short { 2 } else { 4 });
+    }
+    let mut s = words?;
     // the same words as last time are no answer
     if turns.iter().rev().filter(|t| !t.0).take(2).any(|t| plain(&t.1) == plain(&s)) {
         return None;
@@ -572,6 +841,12 @@ mod tests {
         assert_eq!(clean("Version 3.5 is out. One. Two. Three. Four.", 2).unwrap(), "Version 3.5 is out. One.");
         assert_eq!(clean("Ça va bien ! Et toi ?", 4).unwrap(), "Ça va bien ! Et toi ?");
         assert!(clean(" \u{1F43E} ", 4).is_none());
+    }
+
+    #[test]
+    fn his_examples_are_no_answers() {
+        assert!(parrots("Hmm. I'd have picked orange, but I'm not neutral.") && parrots("Pas d'accord du tout."));
+        assert!(!parrots("Orange? I like it. When is it done?"));
     }
 
     #[test]

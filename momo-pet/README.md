@@ -117,6 +117,14 @@ sentence into several orders, knows "again" and "same for ...", and keeps the wo
 - **From words to hands** (`src/banter.rs`: `wants`, `go_on`): when no rule knows your sentence, the model picks one word
   from a fixed list (FIX, STRUCTURE, READ, ENHANCE...) and the code does that; it never acts by itself. "Do it" goes on
   with what was just said. `src/enhance.rs` is the picture enhancer: plain sums on the pixels, no model.
+- **Curious about you** (`src/curious.rs`): every 5 seconds he looks at which app is in front and at its window title,
+  nothing else. Private windows, chats, mail, unknown sites and titles about money, health, love or the law are left out
+  (`PRIVATE`, `see`). After 12 minutes at one thing (or when a film or game is over) he may ask one question, in a calm
+  moment and never during a call; each one you leave alone doubles the wait. Your answer goes into `told.json` and he
+  comes back to it another day, once. Titles stay in memory, except the ones he says aloud in the chat (`chat.json`).
+  "Stop asking" or the right-click menu ends it.
+- **His character** (`character`, `tastes`, `shots` in `src/banter.rs`): the traits rolled once for `soul.json` also
+  shape how he talks, what he likes and can't stand; being stroked, poked or insulted changes his mood for 15 minutes.
 - **Little games** (`games` in `src/brain.rs`): hiding behind the taskbar (`Pet::below`, the canvas is cut at the
   floor), drawings on the desktop (`Doodle` in `src/flight.rs`), sulking (scene `sulk`).
 - **Files in his hands** (`src/paws.rs`, `crafts.rs`, cards in `glass.rs`): drop files on him, a ring of

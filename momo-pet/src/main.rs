@@ -22,6 +22,7 @@ mod flight;
 mod fx;
 mod glass;
 mod hands;
+mod curious;
 mod helps;
 mod knows;
 mod letter;
@@ -158,7 +159,7 @@ fn title_of(h: HWND) -> String {
     String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
 
-fn menu(hwnd: HWND, opens_folders: bool, watching: bool, talking: bool, dressed: bool, helps: bool, studying: bool) -> u32 {
+fn menu(hwnd: HWND, opens_folders: bool, watching: bool, talking: bool, dressed: bool, helps: bool, curious: bool, studying: bool) -> u32 {
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return 0 };
         let _ = AppendMenuW(m, MF_STRING, 20, w!("Talk to Momo..."));
@@ -170,6 +171,7 @@ fn menu(hwnd: HWND, opens_folders: bool, watching: bool, talking: bool, dressed:
         let _ = AppendMenuW(m, MF_STRING | if watching { MF_CHECKED } else { MF_UNCHECKED }, 22, w!("Momo reads my screen && messages"));
         let _ = AppendMenuW(m, MF_STRING | if talking { MF_CHECKED } else { MF_UNCHECKED }, 24, w!("Momo talks out loud"));
         let _ = AppendMenuW(m, MF_STRING | if helps { MF_CHECKED } else { MF_UNCHECKED }, 26, w!("Momo helps by himself"));
+        let _ = AppendMenuW(m, MF_STRING | if curious { MF_CHECKED } else { MF_UNCHECKED }, 30, w!("Momo asks what I'm doing"));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(m, MF_STRING, 1, w!("Wave"));
         let _ = AppendMenuW(m, MF_STRING, 2, w!("Jump"));
@@ -505,6 +507,13 @@ fn selftest() {
         for q in std::env::args().skip_while(|a| a != "--brain").skip(1) {
             let m = mind::read(&q);
             let kind = m.map(|m| format!("{} {:.2}", m.want, m.sure)).unwrap_or_default();
+            // ("doing:winword|Letter.docx - Word": he asks about that)
+            if let Some((exe, title)) = q.strip_prefix("doing:").and_then(|d| d.split_once('|')) {
+                let t = curious::pretend(exe, title, std::env::var_os("MOMO_FR").is_some()).unwrap_or_else(|| "(not his business)".into());
+                println!("{q}\n   [asks] {t}");
+                talk.push(("assistant".into(), t));
+                continue;
+            }
             // (MOMO_TALK: one talk, instead of a new one each time)
             if std::env::var_os("MOMO_TALK").is_none() {
                 talk.clear();
@@ -684,6 +693,8 @@ fn main() {
         let mut memory = memory::Memory::new();
         let mut last_due = Instant::now();
         let mut petted = momo.soul.pets;
+        let mut looked = Instant::now();
+        banter::set_soul(&momo.soul);
         let mut helped = Instant::now();
         // his own island notes come back as "notify" from widget_desktop: don't jump at those
         let mut quiet_until = Instant::now();
@@ -779,6 +790,7 @@ fn main() {
                         } else if down_at.is_some() {
                             // a click: open (or close) the chat bubble
                             if momo.fed_up() {
+                                banter::feels("cross");
                                 // clicked again and again: off he goes
                                 voice::hush();
                                 chat.hide();
@@ -797,11 +809,11 @@ fn main() {
                     }
                     Input::Menu => {
                         // (read first: the notebook must be free again for what you choose)
-                        let (watch, talk, helps) = {
+                        let (watch, talk, helps, curious) = {
                             let st = brain::store();
-                            (st.watch, st.talk, st.helps)
+                            (st.watch, st.talk, st.helps, st.curious)
                         };
-                        match menu(hwnd, momo.soul.opens_folders, watch, talk, wearing, helps, study.as_ref().is_some_and(|s| s.running())) {
+                        match menu(hwnd, momo.soul.opens_folders, watch, talk, wearing, helps, curious, study.as_ref().is_some_and(|s| s.running())) {
                         24 => {
                             let on = {
                                 let mut st = brain::store();
@@ -832,6 +844,13 @@ fn main() {
                             } else {
                                 "Okay, I'll wait until you ask me."
                             });
+                        }
+                        30 => {
+                            let (on, fr) = (!brain::store().curious, tasks::in_french(chat.last_said()));
+                            if let Some(t) = curious::asked(if on { "ask me questions" } else { "stop asking" }, fr, false) {
+                                chat.show((momo.x, momo.y), height, false);
+                                chat.tell(&t);
+                            }
                         }
                         20 => {
                             chat.show((momo.x, momo.y), height, true);
@@ -1038,6 +1057,16 @@ fn main() {
             }
             brain::IDLE_SECS.store(user_idle() as u32, std::sync::atomic::Ordering::Relaxed);
             brain::BUSY.store(gaming || s.video, std::sync::atomic::Ordering::Relaxed);
+            // the app you are in and its title (switched off: not even that)
+            if looked.elapsed() > Duration::from_secs(5) {
+                looked = Instant::now();
+                let f = GetForegroundWindow();
+                let class = class_of(f);
+                let ours = class.starts_with("Momo") || class.starts_with("DesktopHub") || matches!(&*class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "");
+                if !ours && brain::store().curious {
+                    curious::look(&pc::exe(f), &title_of(f), gaming && eyes::fullscreen(f), user_idle());
+                }
+            }
             // his errand: the next bit of it, and what he says when it's done
             if let Some((e, island)) = &mut errand {
                 if let Some(o) = e.tick(&mut momo, &mut fx, wa, height) {
@@ -1072,6 +1101,14 @@ fn main() {
                     _ if t.starts_with("offer:") => want_letter = letter::asked(&t[6..]).map(|w| (w, true)),
                     Some(p) => give = Some((p.split('|').map(PathBuf::from).collect(), None)),
                     // (as you do it: with the bubble open, and the keyboard in it)
+                    // (he asks about "exe|title", as if you had been at it for a while)
+                    None if t.starts_with("doing:") => {
+                        if let Some(q) = t[6..].split_once('|').and_then(|(e, n)| curious::pretend(e, n, false)) {
+                            chat.show((momo.x, momo.y), height, false);
+                            chat.reply(&q);
+                            momo.command("remind", None);
+                        }
+                    }
                     None if t.starts_with("show:") => {
                         chat.show((momo.x, momo.y), height, false);
                         chat.send(&t[5..]);
@@ -1334,11 +1371,12 @@ fn main() {
             if helped.elapsed() > Duration::from_secs(20) {
                 helped = Instant::now();
                 let calm = !chat.open && !chat.waiting && !s.video && s.typing < 0.3 && user_idle() < 60.0 && errand.is_none() && held.is_none() && study.is_none() && letter.is_none() && !momo.is_held() && !tasks::waiting() && !care::waiting() && !eyes::fullscreen(GetForegroundWindow());
-                if let Some(t) = calm.then(|| helps::news(tasks::in_french(chat.last_said()))).flatten() {
+                let fr = tasks::in_french(chat.last_said());
+                if let Some(t) = calm.then(|| helps::news(fr).or_else(|| curious::news(fr))).flatten() {
                     chat.show((momo.x, momo.y), height, false);
                     chat.reply(&t);
                     spoke = Some(Instant::now());
-                    momo.command(if helps::waiting() { "remind" } else { "wave" }, None);
+                    momo.command(if helps::waiting() || curious::waiting() { "remind" } else { "wave" }, None);
                     if brain::store().talk {
                         voice::say(aloud(&t));
                     }
@@ -1347,6 +1385,8 @@ fn main() {
             // stroked: little stars around his head
             if momo.soul.pets != petted {
                 petted = momo.soul.pets;
+                banter::set_soul(&momo.soul);
+                banter::feels("happy");
                 fx.burst(&["spark", "star", "heart"], spot.head, 7);
             }
             if chat.follow((momo.x, momo.y), height) {
