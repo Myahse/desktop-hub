@@ -21,6 +21,8 @@ mod life;
 mod memory;
 mod mind;
 mod notes;
+mod order;
+mod pc;
 mod pet;
 mod senses;
 mod talk;
@@ -386,14 +388,21 @@ fn selftest() {
             let m = mind::read(&q);
             let kind = m.map(|m| format!("{} {:.2}", m.want, m.sure)).unwrap_or_default();
             brain::ask(vec![("user".into(), q.clone())], false);
-            let r = match rx.recv_timeout(Duration::from_secs(20)) {
-                Ok(brain::Said::Reply(r, _)) => r,
-                Ok(brain::Said::Job(j, _)) => format!("GOES {:?} {:?} -> {:?} {:?}", j.act, j.what, j.to, j.name),
-                _ => "?".into(),
-            };
-            std::thread::sleep(Duration::from_millis(30));
-            while rx.try_recv().is_ok() {}
-            tasks::BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+            // (all he says about it; on a make-believe home the errands are really done)
+            let mut r = String::new();
+            while let Ok(x) = rx.recv_timeout(Duration::from_millis(if r.is_empty() { 20_000 } else { 1200 })) {
+                match x {
+                    brain::Said::Reply(t, _) => r += &format!("{t} | "),
+                    brain::Said::Job(j, _) => {
+                        r += &format!("GOES {:?} {:?} -> {:?} {:?} | ", j.act, j.what, j.to, j.name);
+                        if std::env::var_os("MOMO_HOME").is_some() {
+                            r += &format!("{} | ", tasks::perform(&j, &mut |_| ()).text);
+                        }
+                        tasks::BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    _ => {}
+                }
+            }
             println!("{q}\n   [{kind}] {}", r.replace('\n', " / "));
         }
         println!("notes:\n{}", brain::store().listing(20));

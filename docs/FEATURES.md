@@ -88,6 +88,8 @@ thrown. Turn him on with the **Shijima** widget → **Let them out**. He hides d
 | Feature | How it works |
 |---|---|
 | **Chat** | Click him and type; he answers in a bubble. The chat is kept between restarts. |
+| **Doing things** | Files, apps, web search, sound, music, brightness, dark mode, timers, sleep and more, also several in one sentence. He asks before anything that can't be taken back. |
+| **Learning** | "When I say cinema, open Netflix". Kept on this PC. |
 | **Notes and reminders** | "Remind me to call Sam tomorrow at 6pm": he notes it and reminds you on time (bubble and island). |
 | **Watching (opt-in)** | Reads new messages, emails and the screen every few minutes for plans and dates, and notes them. Switch it off in his right-click menu. Never reads password fields. |
 | **Memory page** | Right-click → **What I remember…**: edit, finish or delete notes, clear the chat. |
@@ -174,6 +176,23 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 ## New in 0.3.18
 
 - **Low-memory warning** in the island: when free RAM stays under 3 GB (a tenth of the RAM on smaller PCs), it says how much is left and which app uses the most; click it to free some. At most every 15 minutes, never over a full-screen app.
+
+## New in 0.3.26
+
+- **Livelier lyrics**: the words fill the screen as they are sung, the look changes every few
+  lines instead of once a verse, and handwritten words are written in the song's colour before
+  they dry.
+- **Momo can do more**: close an app or the window in front, search the web or YouTube, change
+  the screen's brightness, dark and light mode, empty the Recycle Bin, and put the PC to sleep,
+  restart it or turn it off. Closing, emptying, restarting and turning off only after your yes,
+  and apps still get to ask about unsaved work.
+- **Several things in one sentence**: "create a folder Rome, put notes.txt in it and open
+  Spotify". He does them one after the other, and stops if one goes wrong.
+- **He follows what you say**: "now put it on the desktop", "same for notes.txt", "again",
+  "no, I meant the blue one".
+- **He learns your words**: "when I say cinema, open Netflix". When he didn't get something and
+  you say it another way, he asks if he should remember it. It stays on this PC; "forget what I
+  taught you" clears it.
 
 ## New in 0.3.25
 

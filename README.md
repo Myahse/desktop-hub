@@ -122,7 +122,8 @@ tucks himself away.
 **He has a brain of his own.** A small model made and trained just for him, in English and
 French. It's inside the app: nothing to install, no account, no internet, and nothing you say
 leaves your computer. Click him and say it your way: "put my report on the desktop", "remind
-me to call Sam tomorrow at 6", "timer 10 minutes", "why is my PC slow?".
+me to call Sam tomorrow at 6", "close Word and open Spotify", "why is my PC slow?". He follows up
+("now zip it", "same for notes.txt") and learns your own words ("when I say cinema, open Netflix").
 
 He's an assistant for your PC, not a know-it-all: he understands what to do and small talk, and
 tells you when something is beyond him. How it's made and how to train it yourself:

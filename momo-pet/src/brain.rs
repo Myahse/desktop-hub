@@ -138,61 +138,196 @@ pub fn extract(text: &str) {
     }
 }
 
+/// What came of one thing you said.
+#[derive(PartialEq)]
+enum Step {
+    Done,
+    /// an errand: it goes on by itself
+    Off,
+    /// only talk, or an answer to a question of his
+    Talk,
+    /// he didn't get it
+    Lost,
+}
+
+/// Orders of the same sentence still to do, while he waits for an answer of yours.
+static REST: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Counts what you say: a new order ends an older list of them.
+static TURN: AtomicU32 = AtomicU32::new(0);
+
+fn rest() -> std::sync::MutexGuard<'static, Vec<String>> {
+    REST.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// You said something in the chat bubble: he answers (on a worker thread).
 pub fn ask(history: Vec<(String, String)>, island: bool) {
+    let turn = TURN.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
         let asked = history.iter().rev().find(|(r, _)| r == "user").map(|(_, t)| t.clone()).unwrap_or_default();
-        // his question about the apps in the background
-        if let Some(t) = crate::care::quick(&asked) {
+        let fr = crate::tasks::in_french(&asked) || talk::french(&asked);
+        // an answer to his question comes first, then what is left of the sentence before it
+        let left = std::mem::take(&mut *rest());
+        if crate::care::waiting() || crate::tasks::waiting() {
+            let had = !crate::care::waiting();
+            if let Some(h) = crate::care::quick(&asked).map(crate::tasks::Heard::Say).or_else(|| crate::tasks::quick(&asked)) {
+                let off = matches!(h, crate::tasks::Heard::Go(..));
+                let no = crate::tasks::is_no(&crate::hands::plain(&asked));
+                did(h, island);
+                if had && !no {
+                    run(left, turn, island, off);
+                }
+                return;
+            }
+        }
+        if let Some(t) = crate::order::taught(&asked, fr) {
             return say(Said::Reply(t, island));
         }
-        // "yes", "the second one", "stop", "undo": no need to think
-        if let Some(h) = crate::tasks::quick(&asked) {
-            return did(h, island);
-        }
-        // the sound, a timer, a picture of the screen...
-        if let Some(d) = crate::deeds::read(&asked) {
-            let r = crate::deeds::act(d, crate::tasks::in_french(&asked), &|| say(Said::Smile));
-            if island {
-                // the island shows only the start: a question he put there wasn't seen
-                crate::care::forget();
+        let meant = crate::order::meant(&asked);
+        let v = crate::order::split(&meant);
+        let known = v.len() > 1 || meant != asked;
+        let last = run(v, turn, island, false);
+        match last {
+            Step::Lost => crate::order::missed(&asked),
+            // you said it another way: shall he remember the first one?
+            Step::Done | Step::Off if !known && !island && !crate::tasks::waiting() => {
+                if let Some(old) = crate::order::same_as_missed(&asked) {
+                    if last == Step::Off && !settled(turn) {
+                        return;
+                    }
+                    say(Said::Reply(crate::tasks::asks_to_learn(old, asked, fr), island));
+                }
             }
-            say(Said::Reply(r.text, island));
-            return say(Said::Scene(r.scene));
-        }
-        // his own model reads the sentence
-        let fr = talk::french(&asked);
-        let Some(r) = mind::read(&asked) else { return say(Said::Reply("\u{1F43E}".into(), island)) };
-        let h = crate::tasks::plan(&asked, &r);
-        if !matches!(h, crate::tasks::Heard::NotMine) {
-            return did(h, island);
-        }
-        // the sound, a timer..., said another way
-        if let Some(d) = crate::deeds::from(&r, &asked) {
-            let d = crate::deeds::act(d, fr, &|| say(Said::Smile));
-            if island {
-                crate::care::forget();
-            }
-            say(Said::Reply(d.text, island));
-            return say(Said::Scene(d.scene));
-        }
-        let (text, scene) = match &*r.want {
-            // ("don't delete it", whatever he took it for)
-            _ if talk::refuses(&crate::hands::plain(&asked)) => (talk::which("", &asked, fr), None),
-            _ if r.sure < 0.5 => talk::chat("", &asked, fr).unwrap_or_else(|| (talk::unknown(fr), None)),
-            "remind" | "note" => (talk::keep(&r, fr), None),
-            w @ ("move" | "copy" | "zip" | "unzip" | "rename" | "delete" | "open" | "find" | "new_folder" | "tidy") => (talk::which(w, &asked, fr), None),
-            // (an appointment without a moment is just talk)
-            "plan" if talk::when(&r).is_some() => (talk::keep(&r, fr), None),
-            "notes" => (talk::listing(&asked, fr), None),
-            "note_done" => (talk::done(&r, fr), None),
-            w => talk::chat(w, &asked, fr).unwrap_or_else(|| (talk::unknown(fr), None)),
-        };
-        say(Said::Reply(text, island));
-        if let Some(s) = scene {
-            say(Said::Scene(s));
+            _ => {}
         }
     });
+}
+
+/// Waits for his errand to end. False: it went wrong, or you said something else meanwhile.
+fn settled(turn: u32) -> bool {
+    for _ in 0..3000 {
+        if TURN.load(Ordering::SeqCst) != turn {
+            return false;
+        }
+        if !crate::tasks::BUSY.load(Ordering::SeqCst) {
+            // (his "done" is said first)
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            return crate::tasks::WELL.load(Ordering::SeqCst);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    false
+}
+
+/// One order after the other; it ends at the first that fails, or waits at a question of his.
+fn run(orders: Vec<String>, turn: u32, island: bool, mut off: bool) -> Step {
+    let mut last = Step::Talk;
+    let mut left = std::collections::VecDeque::from(orders);
+    while let Some(o) = left.pop_front() {
+        if off && !settled(turn) {
+            break;
+        }
+        crate::tasks::WELL.store(true, Ordering::SeqCst);
+        last = one(&o, island);
+        off = last == Step::Off;
+        // (what comes after it may need it)
+        if last == Step::Lost || (!off && !crate::tasks::WELL.load(Ordering::SeqCst)) {
+            break;
+        }
+        if crate::tasks::waiting() {
+            if TURN.load(Ordering::SeqCst) == turn {
+                *rest() = left.into();
+            }
+            break;
+        }
+    }
+    last
+}
+
+/// One thing you said.
+fn one(asked: &str, island: bool) -> Step {
+    // his question about the apps in the background
+    if let Some(t) = crate::care::quick(asked) {
+        say(Said::Reply(t, island));
+        return Step::Talk;
+    }
+    // "yes", "the second one", "stop", "undo": no need to think
+    if let Some(h) = crate::tasks::quick(asked) {
+        did(h, island);
+        return Step::Talk;
+    }
+    let act = |d, fr| {
+        let r = crate::deeds::act(d, fr, &|| say(Said::Smile));
+        if island {
+            // the island shows only the start: a question he put there wasn't seen
+            crate::care::forget();
+        }
+        say(Said::Reply(r.text, island));
+        say(Said::Scene(r.scene));
+        Step::Done
+    };
+    // the sound, a timer, a picture of the screen...
+    if let Some(d) = crate::deeds::read(asked) {
+        crate::order::understood(asked, None);
+        return act(d, crate::tasks::in_french(asked));
+    }
+    // his own model reads the sentence
+    let fr = talk::french(asked);
+    let Some(r) = mind::read(asked) else {
+        say(Said::Reply("\u{1F43E}".into(), island));
+        return Step::Talk;
+    };
+    let h = crate::tasks::plan(asked, &r);
+    if !matches!(h, crate::tasks::Heard::NotMine) {
+        crate::order::understood(asked, Some(&r));
+        let off = matches!(h, crate::tasks::Heard::Go(..));
+        did(h, island);
+        return if off { Step::Off } else { Step::Done };
+    }
+    // the sound, a timer..., said another way
+    if let Some(d) = crate::deeds::from(&r, asked) {
+        crate::order::understood(asked, Some(&r));
+        return act(d, fr);
+    }
+    // an app, the web, the PC itself
+    if let Some(p) = crate::pc::from(&r, asked, fr) {
+        crate::order::understood(asked, Some(&r));
+        did(
+            match p {
+                crate::pc::Said::Now(t) => crate::tasks::Heard::Say(t),
+                crate::pc::Said::Ask(p, q) => crate::tasks::asks(p, q, fr),
+            },
+            island,
+        );
+        return Step::Done;
+    }
+    let refused = talk::refuses(&crate::hands::plain(asked));
+    let mut step = Step::Talk;
+    let lost = std::cell::Cell::new(false);
+    let give_up = || {
+        lost.set(true);
+        (talk::unknown(fr), None)
+    };
+    let (text, scene) = match &*r.want {
+        // ("don't delete it", whatever he took it for)
+        _ if refused => (talk::which("", asked, fr), None),
+        _ if r.sure < 0.5 => talk::chat("", asked, fr).unwrap_or_else(&give_up),
+        "remind" | "note" => (talk::keep(&r, fr), None),
+        w @ ("move" | "copy" | "zip" | "unzip" | "rename" | "delete" | "open" | "find" | "new_folder" | "tidy") => {
+            // (you may say it another way next: he can learn it then)
+            step = Step::Lost;
+            (talk::which(w, asked, fr), None)
+        }
+        // (an appointment without a moment is just talk)
+        "plan" if talk::when(&r).is_some() => (talk::keep(&r, fr), None),
+        "notes" => (talk::listing(asked, fr), None),
+        "note_done" => (talk::done(&r, fr), None),
+        w => talk::chat(w, asked, fr).unwrap_or_else(&give_up),
+    };
+    say(Said::Reply(text, island));
+    if let Some(s) = scene {
+        say(Said::Scene(s));
+    }
+    if lost.get() { Step::Lost } else { step }
 }
 
 /// What came of something he was asked to do.

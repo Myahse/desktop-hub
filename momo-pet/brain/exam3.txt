@@ -1,0 +1,88 @@
+close | close [I:spotify]
+close | can you close [I:chrome] please
+close | momo quit [I:discord]
+close | shut [I:the calculator]
+close | I'm done with [I:word], close it
+close | ferme [I:whatsapp]
+close | tu peux fermer [I:steam] ?
+close | quitte [I:photoshop] stp
+close | ferme [I:cette fenêtre]
+close | close [I:this window]
+close | kill [I:notepad]
+web | google [I:how to make pancakes]
+web | search the web for [I:cheap laptops]
+web | look up [I:the eiffel tower]
+web | search [I:funny cats] on youtube
+web | can you google [I:the weather in berlin]
+web | cherche [I:une recette de crêpes] sur internet
+web | cherche [I:des chaussures rouges] sur google
+web | regarde sur youtube [I:comment changer une roue]
+web | fais une recherche sur [I:les volcans]
+web | cherche sur le web [I:hôtel à marseille]
+brighter | make the screen brighter
+brighter | it's too dark, turn up the brightness
+brighter | monte la luminosité
+brighter | l'écran est trop sombre
+dimmer | the screen is too bright
+dimmer | lower the brightness a bit please
+dimmer | baisse un peu la luminosité
+dimmer | dim the screen
+brightness | set the brightness to 60%
+brightness | brightness 30
+brightness | mets la luminosité à 50 %
+shutdown | shut down the computer
+shutdown | can you turn off my pc
+shutdown | éteins l'ordinateur
+shutdown | éteins le pc stp
+restart | restart my computer
+restart | reboot the pc please
+restart | redémarre l'ordi
+restart | tu peux redémarrer le pc
+sleep | put the computer to sleep
+sleep | mets le pc en veille
+sleep | mets l'ordinateur en veille s'il te plaît
+empty_bin | empty the recycle bin
+empty_bin | empty my trash
+empty_bin | vide la corbeille
+empty_bin | tu peux vider la corbeille ?
+dark | turn on dark mode
+dark | passe en mode sombre
+dark | dark mode please
+light | switch to light mode
+light | mets le thème clair
+light | remets le mode clair
+move | put [I:it] on [T:the desktop]
+move | now move [I:it] to [T:documents]
+move | mets-[I:le] sur [T:le bureau]
+move | déplace [I:les] dans [T:images]
+rename | rename [I:it] to [N:summer trip]
+rename | et renomme-[I:le] en [N:facture mars]
+zip | zip [I:them]
+delete | delete [I:it]
+delete | supprime-[I:le]
+open | open [I:it]
+open | ouvre-[I:le]
+copy | copy [I:it] to [T:my documents]
+other | don't close chrome
+other | why did my pc restart last night
+other | close the door
+other | ne vide pas la corbeille
+other | my computer shut down yesterday
+other | turn off the lights
+other | éteins la lumière
+other | don't restart
+other | ferme la porte
+delete | delete [I:old report.docx]
+mute | turn off the sound
+pause | arrête la musique
+desktop | close all windows
+no_timer | stop the timer
+find | find [I:my cv]
+find | cherche [I:la facture edf]
+open | open [I:youtube]
+move | put [I:notes.txt] in [T:it]
+move | put [I:my photos] into [T:that folder]
+move | move [I:report.pdf] [T:there]
+move | mets [I:notes.txt] [T:dedans]
+move | mets [I:mes photos] dans [T:ce dossier]
+copy | copy [I:budget.xlsx] into [T:it]

@@ -72,6 +72,12 @@ enum Pending {
     /// where to?
     Where(Ask),
     Sure(Job),
+    /// what is its new name?
+    Name(Ask),
+    /// something to the PC itself (true: in French)
+    Pc(crate::pc::Pc, bool),
+    /// shall this mean that from now on?
+    Learn(String, String, bool),
 }
 
 static PENDING: Mutex<Option<(Pending, Instant)>> = Mutex::new(None);
@@ -79,6 +85,8 @@ static PENDING: Mutex<Option<(Pending, Instant)>> = Mutex::new(None);
 static DONE: Mutex<Vec<Vec<Undo>>> = Mutex::new(Vec::new());
 /// what he last had in his paws ("now zip it")
 static LAST: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+/// how the last thing he was asked went
+pub static WELL: AtomicBool = AtomicBool::new(true);
 /// he is on an errand
 pub static BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -131,7 +139,7 @@ pub fn is_yes(text: &str) -> bool {
     matches!(l, "yes" | "y" | "ok" | "okay" | "sure" | "go" | "yes please" | "do it" | "oui" | "ouais" | "d'accord" | "vas-y" | "si" | "sí" | "ja" | "نعم")
 }
 
-fn is_no(low: &str) -> bool {
+pub fn is_no(low: &str) -> bool {
     matches!(low, "no" | "nope" | "non" | "cancel" | "no thanks" | "non merci" | "never mind" | "nevermind" | "stop" | "annule" | "laisse" | "laisse tomber" | "dont" | "don t")
 }
 
@@ -159,14 +167,25 @@ pub fn quick(text: &str) -> Option<Heard> {
     let pending = lock(&PENDING).take().filter(|p| p.1.elapsed() < Duration::from_secs(300)).map(|p| p.0);
     if let Some(p) = pending {
         let fr = match &p {
-            Pending::Which(a, ..) | Pending::Where(a) => a.fr,
+            Pending::Which(a, ..) | Pending::Where(a) | Pending::Name(a) => a.fr,
             Pending::Sure(j) => j.fr,
+            Pending::Pc(_, fr) | Pending::Learn(.., fr) => *fr,
         };
         if is_no(&low) {
             return Some(Heard::Say(t(fr, "Okay, I won't touch anything.", "D'accord, je ne touche à rien.")));
         }
         match p {
             Pending::Sure(job) if is_yes(text) => return Some(go(job)),
+            Pending::Pc(p, fr) if is_yes(text) => return Some(Heard::Say(crate::pc::act(p, fr))),
+            Pending::Learn(said, order, fr) if is_yes(text) => {
+                let ok = crate::order::learn(&said, &order);
+                return Some(Heard::Say(if ok { t(fr, "\u{2713} Learned! I'll remember.", "\u{2713} Appris ! Je m'en souviendrai.") } else { t(fr, "I couldn't write that down.", "Je n'ai pas pu le noter.") }));
+            }
+            Pending::Name(mut ask) if !gate(&low) || low.split(' ').count() <= 3 => {
+                let n = text.trim().trim_matches(|c: char| matches!(c, '"' | '\'' | '«' | '»' | '“' | '”' | ' '));
+                ask.name = n.to_string();
+                return Some(resolve(&Hands::new(), ask));
+            }
             Pending::Which(mut ask, said, options) => {
                 if let Some(p) = chosen(&low, &options) {
                     ask.chosen.push((said, p));
@@ -189,6 +208,19 @@ pub fn quick(text: &str) -> Option<Heard> {
     }
     let undo = matches!(low.as_str(), "undo" | "undo it" | "undo that" | "undo this" | "put it back" | "put them back" | "annule" | "annule ca" | "defais ca" | "remets le" | "remets la" | "remets les" | "remets le a sa place");
     undo.then(|| Heard::Say(undo_last(fr)))
+}
+
+/// A question about the PC itself, with its answers.
+pub fn asks(p: crate::pc::Pc, question: String, fr: bool) -> Heard {
+    wait_for(Pending::Pc(p, fr));
+    Heard::Say(question + &t(fr, " (yes / no)", " (oui / non)"))
+}
+
+/// He didn't get `said`, then did get `order`: is it the same?
+pub fn asks_to_learn(said: String, order: String, fr: bool) -> String {
+    let s = t(fr, &format!("I didn't get \"{said}\" before. Next time, shall it mean \"{order}\"? (yes / no)"), &format!("Je n'avais pas compris « {said} ». La prochaine fois, ça veut dire « {order} » ? (oui / non)"));
+    wait_for(Pending::Learn(said, order, fr));
+    s
 }
 
 /// He made this himself (a picture of the screen): "undo" and "zip it" know it.
@@ -293,7 +325,15 @@ pub fn plan(text: &str, r: &Read) -> Heard {
     if (not && !need && r.want != "find") || r.sure < if gate(&low) { 0.45 } else { 0.7 } {
         return Heard::NotMine;
     }
-    let Some(ask) = form(&fill(r, crate::talk::french(text)), &low, last) else { return Heard::NotMine };
+    let Some(mut ask) = form(&fill(r, crate::talk::french(text)), &low, last) else { return Heard::NotMine };
+    // "put my photos in it": the folder he just made or found
+    if matches!(ask.act, Act::Move | Act::Copy) && !ask.items.iter().any(|i| i == "@last") {
+        let into = matches!(&*plain(&r.joined('T')), "it" | "there" | "that folder" | "this folder" | "that" | "dedans" | "la dedans" | "ce dossier" | "interieur");
+        let there = into || ["in it", "into it", "in there", "inside", "dedans", "la dedans"].iter().any(|s| low.ends_with(s));
+        if there && lock(&LAST).first().is_some_and(|p| p.is_dir()) {
+            ask.to = "@last".into();
+        }
+    }
     if BUSY.load(Ordering::SeqCst) {
         return Heard::Say(t(ask.fr, "One thing at a time! I'm still busy with the last one. Say \"stop\" if I should drop it.", "Une chose à la fois ! Je m'occupe encore de la précédente. Dis « stop » si je dois arrêter."));
     }
@@ -462,7 +502,7 @@ fn form(v: &Value, low: &str, last: bool) -> Option<Ask> {
 }
 
 /// Without the words around a name: "in my School folder" is "School".
-fn bare(s: &str) -> String {
+pub fn bare(s: &str) -> String {
     const W: [&str; 29] = [
         "in", "into", "to", "the", "my", "on", "folder", "file", "directory", "a", "dans", "sur", "vers", "le", "la", "les", "mon", "ma", "mes", "l", "dossier", "fichier", "un", "une", "au", "aux", "du", "de", "please",
     ];
@@ -540,10 +580,16 @@ fn resolve(h: &Hands, mut ask: Ask) -> Heard {
         }
     }
     let fr = ask.fr;
-    let no = |e: &str| Heard::Say(t(fr, &format!("I can't do that: {}.", why(e, false)), &format!("Je ne peux pas : {}.", why(e, true))));
-    let missing = |n: &str| Heard::Say(t(fr, &format!("I couldn't find \"{n}\" in your folders. Is that its exact name?"), &format!("Je n'ai pas trouvé « {n} » dans tes dossiers. C'est bien son nom ?")));
+    let no = |e: &str| {
+        WELL.store(false, Ordering::SeqCst);
+        Heard::Say(t(fr, &format!("I can't do that: {}.", why(e, false)), &format!("Je ne peux pas : {}.", why(e, true))))
+    };
+    let missing = |n: &str| {
+        WELL.store(false, Ordering::SeqCst);
+        Heard::Say(t(fr, &format!("I couldn't find \"{n}\" in your folders. Is that its exact name?"), &format!("Je n'ai pas trouvé « {n} » dans tes dossiers. C'est bien son nom ?")))
+    };
     let picked = |said: &str| ask.chosen.iter().find(|c| c.0 == said).map(|c| c.1.clone());
-    let place = |said: &str| match picked(said) {
+    let place = |said: &str| match picked(said).or_else(|| lock(&LAST).first().filter(|p| said == "@last" && p.is_dir()).cloned()) {
         Some(p) => vec![Hit { path: p, score: 100 }],
         None => {
             let v = h.place(said);
@@ -652,7 +698,15 @@ fn resolve(h: &Hands, mut ask: Ask) -> Heard {
         return open(h, &what[0], fr);
     }
     if matches!(ask.act, Act::Rename) && (ask.name.is_empty() || what.len() != 1) {
-        return Heard::Say(t(fr, "What should its new name be? Say it like \"rename notes to groceries\".", "Quel nouveau nom ? Dis-le comme « renomme notes en courses »."));
+        if what.len() == 1 {
+            let s = t(fr, &format!("What should the new name of {} be?", names(&what, false)), &format!("Quel nouveau nom pour {} ?", names(&what, true)));
+            // (that one, not whatever is called so later)
+            ask.items = vec![what[0].to_string_lossy().into_owned()];
+            ask.from.clear();
+            wait_for(Pending::Name(ask));
+            return Heard::Say(s);
+        }
+        return Heard::Say(t(fr, "I can only rename one thing at a time.", "Je ne peux renommer qu'une chose à la fois."));
     }
 
     // where to
@@ -695,6 +749,7 @@ fn resolve(h: &Hands, mut ask: Ask) -> Heard {
             return no("bad name");
         }
     } else if ask.act == Act::NewFolder {
+        wait_for(Pending::Name(ask));
         return Heard::Say(t(fr, "What should the folder be called?", "Comment s'appelle le dossier ?"));
     }
     let job = Job { act: ask.act, what, to, name, make, fr, undo: vec![] };
@@ -769,6 +824,12 @@ pub struct Outcome {
 
 /// The real work (on a worker thread). `progress`: 0..1.
 pub fn perform(job: &Job, progress: &mut dyn FnMut(f32)) -> Outcome {
+    let o = perform_it(job, progress);
+    WELL.store(o.ok, Ordering::SeqCst);
+    o
+}
+
+fn perform_it(job: &Job, progress: &mut dyn FnMut(f32)) -> Outcome {
     let h = Hands::new();
     let fr = job.fr;
     let (mut made, mut undo, mut failed): (Vec<PathBuf>, Vec<Undo>, Option<String>) = (vec![], job.undo.clone(), None);
@@ -1004,6 +1065,7 @@ fn open_app(said: &str, least: u32) -> Option<String> {
     if score < least {
         return None;
     }
+    crate::pc::opened(&name);
     // (testing: nothing really starts)
     if std::env::var_os("MOMO_HOME").is_some() {
         return Some(name);

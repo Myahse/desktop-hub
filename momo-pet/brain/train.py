@@ -127,6 +127,10 @@ if __name__=='__main__':
     steps=int(sys.argv[1]) if len(sys.argv)>1 else 6000; dev='cuda' if torch.cuda.is_available() else 'cpu'; BS=1024 if dev=='cuda' else 256
     if dev=='cpu': torch.set_num_threads(8)
     torch.manual_seed(0); net=Mind().to(dev); print(sum(p.numel() for p in net.parameters())/1e6,'M numbers')
+    old=os.path.expanduser('~/momo-brain/mind.pt')
+    if '--on' in sys.argv and os.path.exists(old): # goes on from the last one (new intents start fresh)
+        d=torch.load(old); mine=net.state_dict()
+        net.load_state_dict({k:v if v.shape==mine[k].shape else mine[k] for k,v in d.items()})
     opt=torch.optim.AdamW(net.parameters(),lr=3e-3,weight_decay=.01); sch=torch.optim.lr_scheduler.OneCycleLR(opt,3e-3,total_steps=steps,pct_start=.08)
     t0=time.time(); st=0
     with Pool(5) as pool:

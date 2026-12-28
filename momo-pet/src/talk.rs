@@ -11,7 +11,7 @@ pub fn french(text: &str) -> bool {
     const F: &[&str] = &[
         "le", "la", "les", "un", "une", "des", "du", "de", "mon", "ma", "mes", "ton", "ta", "tes", "ce", "cette", "ca", "je", "tu", "il", "elle", "on", "nous", "vous", "moi", "toi", "est", "es", "suis", "ai", "as", "et", "ou", "dans", "sur", "pour", "avec", "pas", "ne", "que", "qui", "quoi", "quel", "quelle",
         "comment", "pourquoi", "combien", "oui", "non", "merci", "salut", "coucou", "bonjour", "bonsoir", "bonne", "nuit", "demain", "soir", "jour", "heure", "mets", "ouvre", "lance", "cree", "supprime", "deplace", "copie", "renomme", "trouve", "cherche", "montre", "fais", "rappelle", "note", "retiens", "blague",
-        "musique", "chanson", "son", "fort", "range", "dossier", "fichier", "ordi", "aide", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche", "stp", "svp", "plait", "aime", "triste", "zippe", "suivante", "danse", "verrouille", "ecran", "bureau", "capture", "minuteur", "arrete", "annule", "aimes", "t", "rdv", "font", "fois", "plus", "c", "d", "l", "j", "qu", "n",
+        "musique", "chanson", "son", "fort", "range", "dossier", "fichier", "ordi", "aide", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche", "stp", "svp", "plait", "aime", "triste", "zippe", "suivante", "danse", "ferme", "quitte", "vide", "eteins", "redemarre", "baisse", "monte", "luminosite", "corbeille", "veille", "sombre", "clair", "encore", "pareil", "internet", "puis", "coupe", "verrouille", "ecran", "bureau", "capture", "minuteur", "arrete", "annule", "aimes", "t", "rdv", "font", "fois", "plus", "c", "d", "l", "j", "qu", "n",
     ];
     const E: &[&str] = &[
         "the", "a", "an", "my", "your", "this", "that", "is", "are", "am", "i", "im", "dont", "whats", "don", "you", "it", "he", "she", "we", "they", "me", "to", "in", "into", "on", "of", "for", "with", "and", "or", "not", "what", "who", "where", "when", "why", "how", "do", "does", "can", "could", "please", "thanks", "thank", "hello", "hi",
@@ -35,8 +35,8 @@ fn t(fr: bool, en: &[&str], f: &[&str]) -> String {
 }
 
 pub const CAN: [&str; 2] = [
-    "I can move, copy, rename, zip, unzip, find, open, tidy and bin your files; set timers and reminders; keep notes; change the sound and the music; take a screenshot; and check what slows your PC. Just say it your way: \"put my report on the desktop\", \"remind me to call Sam tomorrow at 6\".",
-    "Je peux déplacer, copier, renommer, zipper, dézipper, trouver, ouvrir, ranger et jeter tes fichiers ; mettre des minuteurs et des rappels ; garder des notes ; régler le son et la musique ; faire une capture d'écran ; et voir ce qui ralentit ton PC. Dis-le à ta façon : « mets mon rapport sur le bureau », « rappelle-moi d'appeler Sam demain à 18h ».",
+    "I can move, copy, rename, zip, unzip, find, open, tidy and bin your files; set timers and reminders; keep notes; change the sound and the music; take a screenshot; close apps, search the web, change the brightness or dark mode, empty the bin, and put the PC to sleep, restart it or turn it off; and check what slows it. Several things at once is fine: \"close Word and open Spotify\". Teach me your own words: \"when I say cinema, open Netflix\". Just say it your way: \"put my report on the desktop\", \"remind me to call Sam tomorrow at 6\".",
+    "Je peux déplacer, copier, renommer, zipper, dézipper, trouver, ouvrir, ranger et jeter tes fichiers ; mettre des minuteurs et des rappels ; garder des notes ; régler le son et la musique ; faire une capture d'écran ; fermer des applis, chercher sur internet, régler la luminosité ou le mode sombre, vider la corbeille, mettre le PC en veille, le redémarrer ou l'éteindre ; et voir ce qui le ralentit. Plusieurs choses à la fois, ça va : « ferme Word et ouvre Spotify ». Apprends-moi tes mots : « quand je dis cinéma, ouvre Netflix ». Dis-le à ta façon : « mets mon rapport sur le bureau », « rappelle-moi d'appeler Sam demain à 18h ».",
 ];
 
 /// The answer to small talk; the second is a little scene of his, if one fits.
@@ -102,11 +102,11 @@ pub fn unknown(fr: bool) -> String {
     t(
         fr,
         &[
-            "That one is beyond my little brain. I'm good at doing things here: files, reminders, timers, music, checking the PC. Say \"what can you do\" to see it all.",
+            "That one is beyond my little brain. I'm good at doing things here: files, reminders, timers, music, checking the PC. Say \"what can you do\" to see it all, or teach me: \"when I say cinema, open Netflix\".",
             "Hmm, I don't know that. But I can do things on your PC: \"open Spotify\", \"tidy my downloads\", \"remind me to call Sam at 6\".",
         ],
         &[
-            "Ça, c'est trop pour mon petit cerveau. Je suis doué pour faire des choses ici : fichiers, rappels, minuteurs, musique, état du PC. Dis « tu sais faire quoi » pour tout voir.",
+            "Ça, c'est trop pour mon petit cerveau. Je suis doué pour faire des choses ici : fichiers, rappels, minuteurs, musique, état du PC. Dis « tu sais faire quoi » pour tout voir, ou apprends-moi : « quand je dis cinéma, ouvre Netflix ».",
             "Hmm, ça je ne sais pas. Mais je peux agir sur ton PC : « ouvre Spotify », « range mes téléchargements », « rappelle-moi d'appeler Sam à 18h ».",
         ],
     )

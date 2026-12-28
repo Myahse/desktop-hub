@@ -299,6 +299,7 @@ mod tests {
     fn it_passes_its_exams() {
         exam(include_str!("../brain/exam.txt"), 97, 92);
         exam(include_str!("../brain/exam2.txt"), 90, 85);
+        exam(include_str!("../brain/exam3.txt"), 95, 90);
     }
 
     fn exam(lines: &str, least: i32, least_words: i32) {

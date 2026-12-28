@@ -111,7 +111,7 @@ struct Verse {
 /// A line stays this long after it was sung.
 const REST_MS: i64 = 6000;
 /// A verse is no longer than this many lines.
-const VERSE: usize = 8;
+const VERSE: usize = 3;
 /// Without words, the title comes again (another way) this often.
 const TITLE_MS: i64 = 16_000;
 
@@ -229,7 +229,7 @@ impl Cut {
 
 /// The look that suits these words, this cover and how loud the music is right now (`heat`:
 /// 0 much quieter than the rest of the song, 1 much louder).
-fn suits(v: &Verse, cut: &Cut, c: &Palette, cover: bool, heat: f32, verse: usize, before: Option<usize>) -> usize {
+fn suits(v: &Verse, cut: &Cut, c: &Palette, cover: bool, heat: f32, verse: usize, before: &[usize]) -> usize {
     let quick = ((v.pace - 1.2) / 2.2).clamp(0.0, 1.0);
     let loud = (heat - 0.5) * 2.0;
     let chorus = if v.again.is_some() { 1.0 } else { 0.0 };
@@ -246,7 +246,8 @@ fn suits(v: &Verse, cut: &Cut, c: &Palette, cover: bool, heat: f32, verse: usize
             // written down quietly, with drawings
             _ => (1.0 - quick) * 0.6 + v.drawn * 0.75 - loud * 0.55,
         };
-        let turn = if before == Some(look) { 1.6 } else { 0.0 };
+        // (what was there last, or just before that, comes back later)
+        let turn = before.iter().rev().zip([1.8, 0.9, 0.45]).filter(|b| *b.0 == look).map(|b| b.1).sum::<f32>();
         fits + 0.7 * dice(cut.seed % 1_000_003 + verse, look + 40) - turn
     };
     (POSTER..=HAND).max_by(|a, b| score(*a).total_cmp(&score(*b))).unwrap_or(POSTER)
@@ -829,7 +830,7 @@ impl Stage {
             let same = v.again.and_then(|a| self.score.verses[..k].iter().position(|o| o.again == Some(a)));
             let look = match same {
                 Some(i) => self.looks[i],
-                None => suits(&v, &self.faces.cut, &self.colours, self.art.is_some(), self.beat.heat(), k, self.looks.last().copied()),
+                None => suits(&v, &self.faces.cut, &self.colours, self.art.is_some(), self.beat.heat(), k, &self.looks),
             };
             self.looks.push(look);
         }
@@ -918,6 +919,11 @@ impl Stage {
     }
 }
 
+/// Half a poster: its rows of letters (when each comes, is it the big one), their sizes and places,
+/// where it leans, (width, height, left, top), the lower half, mirrored.
+type Block = (Vec<(Word, Vec<(i64, i64)>, bool)>, Vec<f32>, Vec<(f32, f32)>, Quad, (f32, f32, f32, f32), bool, bool);
+type Point3 = (f32, f32, f32);
+
 /// Where one letter of a word is, away from its place on the line.
 #[derive(Clone, Copy)]
 struct Loose {
@@ -946,6 +952,34 @@ fn bare(w: &str) -> String {
 }
 
 impl Pen<'_> {
+    /// Looks at what is sung so far, as close as it can: near on the first word, further away
+    /// with every one that comes. `seen`: when a word comes, and all there is to see from then
+    /// (left, top, right, bottom). Returns how things stood before.
+    fn camera(&mut self, seen: &[(i64, [f32; 4])], (wide, tall): (f32, f32), most: f32) -> Matrix3x2 {
+        let was = self.base;
+        let mut at: Option<Point3> = None;
+        for (when, b) in seen {
+            // (it moves a little before the word)
+            let q = ease((self.pos + 150 - when) as f32 / 460.0);
+            if q <= 0.0 && at.is_some() {
+                break;
+            }
+            let near = (self.w * wide / (b[2] - b[0]).max(1.0)).min(self.h * tall / (b[3] - b[1]).max(1.0)).clamp(0.85, most);
+            let to = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0, near);
+            at = Some(at.map_or(to, |a| (a.0 + (to.0 - a.0) * q, a.1 + (to.1 - a.1) * q, a.2 + (to.2 - a.2) * q)));
+        }
+        if let Some((x, y, z)) = at {
+            self.base = Matrix3x2 { M11: z, M12: 0.0, M21: 0.0, M22: z, M31: self.cx - x * z, M32: self.cy - y * z } * was;
+            unsafe { self.dc.SetTransform(&self.base) };
+        }
+        was
+    }
+
+    fn camera_off(&mut self, was: Matrix3x2) {
+        self.base = was;
+        unsafe { self.dc.SetTransform(&was) };
+    }
+
     // ——— basic strokes ———
 
     fn brush(&self, c: Rgb, a: f32) -> Option<ID2D1Brush> {
@@ -1323,6 +1357,32 @@ impl Pen<'_> {
             }
             None => self.air(0),
         }
+        self.poster_words(words, now);
+        // what was there before flies past you
+        let w = &words[now];
+        let first = words.iter().find(|x| x.line == w.line).map_or(w.group, |x| x.group);
+        let pair = (w.group - first) / 2 * 2 + first;
+        if let Some(f) = words.iter().position(|x| x.line == w.line && x.group == pair).filter(|f| *f > 0) {
+            let q = (self.pos - words[f].at) as f32 / 280.0;
+            if (0.0..1.0).contains(&q) && words[f].at - words[f - 1].at < 4000 {
+                let was = self.base;
+                let faded = Gfx::push_opacity(self.dc, self.a, 1.0 - q);
+                let z = 1.0 + 1.5 * q * q;
+                self.base = Matrix3x2 { M11: z, M12: 0.0, M21: 0.0, M22: z, M31: self.cx * (1.0 - z), M32: self.cy * (1.0 - z) } * was;
+                self.poster_words(words, f - 1);
+                self.camera_off(was);
+                if faded {
+                    Gfx::pop_clip(self.dc);
+                }
+            }
+        }
+        self.specks(16, mix(self.c.pale(1), (1.0, 1.0, 1.0), 0.5));
+        self.grain(0.045);
+    }
+
+    /// The words of the poster around `now`, standing in the room.
+    fn poster_words(&mut self, words: &[Sung], now: usize) {
+        let up = 1.0 + 0.018 * self.kick;
         // two groups together, one leaning up, the next down
         let w = &words[now];
         let first = words.iter().find(|x| x.line == w.line).map_or(w.group, |x| x.group);
@@ -1330,6 +1390,7 @@ impl Pen<'_> {
         let last = words.iter().filter(|x| x.line == w.line).map(|x| x.group).max().unwrap_or(pair);
         let two = last > pair;
         let ink = [hsl(self.c.h[0], (self.c.s + 0.1).min(1.0), 0.84), hsl(self.c.h[1], 1.0, 0.6), hsl(self.c.h[2], 1.0, 0.58)];
+        let mut blocks: Vec<Block> = Vec::new();
         for g in [pair, pair + 1] {
             let low = g > pair;
             let of = |g: usize| -> Vec<Sung> { words.iter().filter(|x| x.group == g && x.line == w.line).cloned().collect() };
@@ -1349,9 +1410,9 @@ impl Pen<'_> {
             if part.is_empty() || part[0].at > self.pos {
                 continue;
             }
-            let rows: Vec<(String, Vec<i64>, bool)> = {
+            let rows: Vec<(String, Vec<(i64, i64)>, bool)> = {
                 // (each letter comes with its own word)
-                let row = |v: &[Sung]| (v.iter().map(|x| bare(&x.text).to_uppercase()).collect::<Vec<_>>().join(" "), v.iter().flat_map(|x| (0..bare(&x.text).to_uppercase().chars().count()).map(|k| x.at + 45 * k as i64)).collect::<Vec<i64>>());
+                let row = |v: &[Sung]| (v.iter().map(|x| bare(&x.text).to_uppercase()).collect::<Vec<_>>().join(" "), v.iter().flat_map(|x| (0..bare(&x.text).to_uppercase().chars().count()).map(|k| (x.at + 45 * k as i64, x.at))).collect::<Vec<(i64, i64)>>());
                 let mut r = Vec::new();
                 if big > 0 {
                     let (s, at) = row(&part[..big]);
@@ -1367,7 +1428,7 @@ impl Pen<'_> {
             };
             // the block's size: as wide as it can, no taller than its half
             let (bw, room) = (self.w * if two { 0.62 } else { 0.74 }, self.h * if two { 0.29 } else { 0.58 });
-            let laid: Vec<(Word, Vec<i64>, bool)> = rows.into_iter().map(|(s, at, b)| (self.faces.word(self.gfx, Face::Heavy, &s), at, b)).collect();
+            let laid: Vec<(Word, Vec<(i64, i64)>, bool)> = rows.into_iter().map(|(s, at, b)| (self.faces.word(self.gfx, Face::Heavy, &s), at, b)).collect();
             let hero_em = laid.iter().find(|r| r.2).map_or(100.0, |r| (bw / r.0.wide).min(room / 0.71 * 0.66));
             let ems: Vec<f32> = laid.iter().map(|r| if r.2 { hero_em } else { (hero_em * 0.42).min(bw * 0.86 / r.0.wide).max(12.0) }).collect();
             let gap = hero_em * 0.13;
@@ -1382,20 +1443,68 @@ impl Pen<'_> {
             let mid = if !two { self.cy } else if low { self.cy + self.h * 0.055 + tall / 2.0 + lean.abs() } else { self.cy - self.h * 0.005 - tall / 2.0 - lean.abs() };
             let reach = tall / 2.0 + lean.abs() + near + self.h * 0.03;
             let mid = if reach * 2.0 < self.h { mid.clamp(self.a.top + reach, self.a.bottom - reach) } else { self.cy };
-            let (top, bottom) = (mid - tall / 2.0, mid + tall / 2.0);
             // one end is closer to you
-            let q = if low != mirror { Quad::new([(x0, top + lean - near), (x1, top - lean), (x1, bottom - lean), (x0, bottom + lean + near)]) } else { Quad::new([(x0, top + lean), (x1, top - lean - near), (x1, bottom - lean + near), (x0, bottom + lean)]) };
+            let made = |mid: f32| {
+                let (top, bottom) = (mid - tall / 2.0, mid + tall / 2.0);
+                if low != mirror { Quad::new([(x0, top + lean - near), (x1, top - lean), (x1, bottom - lean), (x0, bottom + lean + near)]) } else { Quad::new([(x0, top + lean), (x1, top - lean - near), (x1, bottom - lean + near), (x0, bottom + lean)]) }
+            };
+            // (the second half never sits on the first, however the two lean)
+            let edge = |q: &Quad, v: f32, x: f32| {
+                let (a, b) = (q.at(0.0, v), q.at(1.0, v));
+                a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0)
+            };
+            let mid = match blocks.first() {
+                Some((_, _, _, above, ..)) => {
+                    let q = made(mid);
+                    let over = [x0, x1].into_iter().map(|x| edge(above, 1.0, x) - edge(&q, 0.0, x)).fold(f32::MIN, f32::max);
+                    mid + (over + self.h * 0.035).max(0.0)
+                }
+                None => mid,
+            };
+            let (top, q) = (mid - tall / 2.0, made(mid));
             let mut y = 0.0;
-            for (i, ((word, at, is_big), em)) in laid.iter().zip(&ems).enumerate() {
-                let line = y + em * 0.71;
-                y = line + gap;
-                let indent = if *is_big { 0.0 } else if i == 0 { bw * 0.02 } else { (bw - word.wide * em) * 0.35 };
+            let rows: Vec<(f32, f32)> = laid
+                .iter()
+                .zip(&ems)
+                .enumerate()
+                .map(|(i, ((word, _, is_big), em))| {
+                    let line = y + em * 0.71;
+                    y = line + gap;
+                    (line, if *is_big { 0.0 } else if i == 0 { bw * 0.02 } else { (bw - word.wide * em) * 0.35 })
+                })
+                .collect();
+            blocks.push((laid, ems, rows, q, (bw, tall, x0, top), low, mirror));
+        }
+        // the camera goes with the words
+        let mut seen: std::collections::BTreeMap<i64, [f32; 4]> = Default::default();
+        for (laid, ems, rows, q, (bw, tall, ..), ..) in &blocks {
+            for (((word, at, _), em), (line, indent)) in laid.iter().zip(ems).zip(rows) {
+                for ((x, l), (_, when)) in word.letters.iter().zip(at) {
+                    let b = seen.entry(*when).or_insert([f32::MAX, f32::MAX, f32::MIN, f32::MIN]);
+                    for (u, v) in [(*x, -0.72), (x + l.wide, -0.72), (*x, 0.0), (x + l.wide, 0.0)] {
+                        let p = q.at((indent + u * em) / bw, (line + v * em) / tall);
+                        *b = [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)];
+                    }
+                }
+            }
+        }
+        let mut all = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        let seen: Vec<(i64, [f32; 4])> = seen
+            .into_iter()
+            .map(|(when, b)| {
+                all = [all[0].min(b[0]), all[1].min(b[1]), all[2].max(b[2]), all[3].max(b[3])];
+                (when, all)
+            })
+            .collect();
+        let was = self.camera(&seen, (0.82, 0.74), 2.5);
+        for (laid, ems, rows, q, (bw, tall, x0, top), low, mirror) in blocks {
+            for (((word, at, is_big), em), (line, indent)) in laid.iter().zip(&ems).zip(&rows) {
                 let pos = self.pos;
                 let show = |k: usize| {
-                    let p = since(pos, at.get(k).copied().unwrap_or(0), 190.0);
+                    let p = since(pos, at.get(k).map_or(0, |a| a.0), 190.0);
                     if p <= 0.0 { 0.0 } else { spring(p) }
                 };
-                if at.first().is_none_or(|a| *a > pos) {
+                if at.first().is_none_or(|a| a.0 > pos) {
                     continue;
                 }
                 let k = up;
@@ -1419,8 +1528,7 @@ impl Pen<'_> {
                 }
             }
         }
-        self.specks(16, mix(self.c.pale(1), (1.0, 1.0, 1.0), 0.5));
-        self.grain(0.045);
+        self.camera_off(was);
     }
 
     // ——— 2: the tunnel ———
@@ -1847,6 +1955,7 @@ impl Pen<'_> {
         let paper = if dark { hsl(self.c.h[0], 0.08, 0.13) } else { mix(self.c.pale(0), (0.945, 0.905, 0.835), 0.9) };
         let ink = if dark { readable(self.c.pale(1), &[paper], 6.0) } else { hsl(self.c.h[0], 0.5, 0.11) };
         let pop = if dark { self.c.pale(2) } else { hsl(self.c.h[0], self.c.s, 0.5) };
+        let bold = readable(if dark { pop } else { hsl(self.c.h[1], self.c.s, 0.45) }, &[paper], 4.0);
         if let Some(b) = self.brush(paper, 1.0) {
             self.fill(self.a, &b);
         }
@@ -1879,10 +1988,10 @@ impl Pen<'_> {
         let widths: Vec<f32> = texts.iter().map(|s| self.wide(Face::Heavy, s)).collect();
         const SPACE: f32 = 0.27;
         let total: f32 = widths.iter().sum::<f32>() + SPACE * (widths.len().max(1) - 1) as f32;
-        let most = self.w * 0.80;
-        let best = self.h * 0.112;
+        let most = self.w * 0.86;
+        let best = self.h * 0.145;
         // one row, or two when it would get small
-        let rows = if total * best > most * 1.75 { 2 } else { 1 };
+        let rows = if total * best > most * 1.35 { 2 } else { 1 };
         let mut cut = widths.len();
         if rows == 2 {
             let mut x = 0.0;
@@ -1890,6 +1999,24 @@ impl Pen<'_> {
         }
         let row_wide = |v: &[f32]| v.iter().sum::<f32>() + SPACE * (v.len().max(1) - 1) as f32;
         let size = best.min(most / row_wide(&widths[..cut]).max(row_wide(&widths[cut..])).max(0.1));
+        // the camera: near on the first words, then all of the line
+        let mut seen = Vec::new();
+        let mut all = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        let mut free = true;
+        for (i, row) in [0..cut, cut..widths.len()].into_iter().enumerate() {
+            let y = self.cy + if rows == 2 { if i == 0 { -size * 0.85 } else { size * 0.85 } } else { 0.0 };
+            let mut x = self.cx - row_wide(&widths[row.clone()]) * size / 2.0;
+            for k in row {
+                let word = bare(&texts[k]);
+                let (over, room) = if emoji(&word).is_some() { (rows == 2 && i == 0 || rows == 1 && k % 2 == 0, size * 1.2 + self.h * 0.22) } else { (true, size * 0.9) };
+                free &= !rings(&word);
+                all = [all[0].min(x - size * 0.5), all[1].min(y - if over { room } else { size * 0.9 }), all[2].max(x + widths[k] * size + size * 0.7), all[3].max(y + if over { size * 0.9 } else { room })];
+                x += (widths[k] + SPACE) * size;
+                // (stars going round it need all the room)
+                seen.push((line[k].at, if free { all } else { self.a_box() }));
+            }
+        }
+        let was = self.camera(&seen, (0.92, 0.86), if rows == 1 { 1.4 } else { 1.7 });
         // strokes of the pen flying off with each word
         let beat = since(self.pos, w.at, 620.0);
         for i in 0..13usize {
@@ -1941,19 +2068,22 @@ impl Pen<'_> {
                     let gone = 1.0 - since(self.pos, s.at + 380, 420.0);
                     let come = ease(since(self.pos, s.at, 220.0));
                     let script = self.wide(Face::Script, &word);
-                    let sz = (size * 2.7).min(self.w * 0.5 / script);
+                    let sz = (size * 2.0).min(self.w * 0.5 / script);
                     let sx = mid.clamp(self.a.left + script * sz / 2.0, self.a.right - script * sz / 2.0);
                     if rows == 1 && drawn.is_none() {
                         let (sm, tint) = (self.h * 0.004, mix(pop, paper, 0.18));
-                        self.soft(sm, None, |p| p.script(&word, sx + size * 0.2, y - size * (1.9 + 0.3 * come), sz, tint, 0.62 * gone * come));
-                        self.script(&word, sx, y + size * (1.45 + 0.2 * come), sz * 0.66, ink, 0.95 * gone * come);
+                        self.soft(sm, None, |p| p.script(&word, sx + size * 0.2, y - size * (1.35 + 0.25 * come), sz, tint, 0.62 * gone * come));
+                        self.script(&word, sx, y + size * (1.2 + 0.15 * come), sz * 0.66, ink, 0.95 * gone * come);
                     }
                 }
-                self.flat(Face::Heavy, &texts[k], mid, y, size, 0.0, 0.16, if dark && key { pop } else { ink }, 1.0, Self::typed(self.pos, s.at, texts[k].chars().count()));
-                if key {
+                // written in colour, then it dries; what has a picture keeps it
+                let c = if key && (dark || drawn.is_some()) { bold } else { mix(bold, ink, since(self.pos, s.at + 380, 420.0)) };
+                self.flat(Face::Heavy, &texts[k], mid, y, size, 0.0, 0.16, c, 1.0, Self::typed(self.pos, s.at, texts[k].chars().count()));
+                if key && line.get(k + 1).is_none_or(|n| self.pos < n.at + 750) {
                     // round it, by hand: twice, never quite the same
                     let q = ease(since(self.pos, s.at + 160, 480.0));
-                    let faint = if is_now { 0.85 } else { 0.32 };
+                    // (until the next word is there)
+                    let faint = 0.85 * line.get(k + 1).map_or(1.0, |n| 1.0 - since(self.pos, n.at + 250, 500.0));
                     for turn in 0..2usize {
                         let n = (60.0 * q) as usize;
                         let wob = |i: usize, z: usize| (dice(k * 7 + turn, i / 12 + z) - 0.5) * 0.05;
@@ -2001,10 +2131,19 @@ impl Pen<'_> {
             }
             at += 1;
         }
-        // where the pen is
-        if (self.t * 2.0) as i32 % 2 == 0 || beat < 1.0 {
+        // where the pen is: broad while it writes
+        let writing = 1.0 - since(self.pos, w.at + 200, 160.0);
+        if writing > 0.0 {
+            let (x, wide, up) = (end.0 + size * 0.05, size * 0.46 * writing, size * 0.40);
+            self.polygon(&[(x + up * 0.16, end.1 - up), (x + up * 0.16 + wide, end.1 - up), (x - up * 0.16 + wide, end.1 + up), (x - up * 0.16, end.1 + up)], bold, 1.0);
+        } else if (self.t * 2.0) as i32 % 2 == 0 || beat < 1.0 {
             self.stroke(&[(end.0 + size * 0.14, end.1 - size * 0.52), (end.0 + size * 0.14, end.1 + size * 0.52)], ink, 0.8, (size * 0.03).max(1.2), false);
         }
+        self.camera_off(was);
+    }
+
+    fn a_box(&self) -> [f32; 4] {
+        [self.a.left, self.a.top, self.a.right, self.a.bottom]
     }
 }
 
@@ -2174,8 +2313,8 @@ mod tests {
         assert_eq!(s.title, ["A", "Song"]);
         let v: Vec<usize> = s.lines.iter().map(|l| l.verse).collect();
         // two lines that come back are the chorus, a verse of their own
-        assert_eq!((v[0], v[1], v[2], v[7], v[8], v[9]), (0, 0, 1, 1, 2, 2), "{v:?}");
-        assert!(s.verses[0].again.is_some() && s.verses[0].again == s.verses[2].again && s.verses[1].again.is_none());
+        assert_eq!((v[0], v[1], v[2], v[7], v[8], v[9]), (0, 0, 1, 2, 3, 3), "{v:?}");
+        assert!(s.verses[0].again.is_some() && s.verses[0].again == s.verses[3].again && s.verses[1].again.is_none());
         // before the words, the title; then the line; and a wipe where the verse changes
         assert_eq!(s.at(0).0, None);
         assert_eq!(s.at(4100).0, Some(0));
@@ -2186,12 +2325,12 @@ mod tests {
         // the chorus looks the same again, the verse between doesn't
         let mut stage = Stage::new();
         stage.song("A Song", "Somebody", Some(&demo()));
-        let looks: Vec<usize> = (0..3).map(|i| stage.look(i)).collect();
-        assert!(looks[0] == looks[2] && looks[0] != looks[1], "{looks:?}");
+        let looks: Vec<usize> = (0..4).map(|i| stage.look(i)).collect();
+        assert!(looks[0] == looks[3] && looks[0] != looks[1] && looks[1] != looks[2] && looks[0] != looks[2], "{looks:?}");
         // and it follows the music
         let c = Palette::default();
         let (calm, wild) = (Verse { pace: 1.0, long: 4.0, line: 5.0, drawn: 0.8, again: None }, Verse { pace: 3.6, long: 4.0, line: 5.0, drawn: 0.0, again: Some(1) });
-        let hand = |v: &Verse, heat: f32| (0..60).filter(|i| suits(v, &Cut { seed: *i, soft: 0.5 }, &c, true, heat, 1, None) == HAND).count();
+        let hand = |v: &Verse, heat: f32| (0..60).filter(|i| suits(v, &Cut { seed: *i, soft: 0.5 }, &c, true, heat, 1, &[]) == HAND).count();
         assert!(hand(&calm, 0.1) > 40 && hand(&wild, 0.9) == 0, "{} {}", hand(&calm, 0.1), hand(&wild, 0.9));
         for i in 0..NAMES.len() {
             assert_eq!(from_key(key(i)), i);

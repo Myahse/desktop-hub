@@ -51,7 +51,13 @@ models do, and says so.
 **How it is made** (`brain/`): `sentences.py` makes up training sentences, `train.py` trains (two small
 GRU layers over pieces of words) and writes `momo.brain`, `exam.txt` is 221 sentences written by hand
 that are never trained on; `cargo test` makes the Rust side pass that same exam. To train it again:
-`pip install torch numpy`, then `python train.py` in `brain/`.
+`pip install torch numpy`, then `python train.py` in `brain/` (`python train.py 2000 --on` goes on from the last training).
+`exam3.txt` holds the newer orders: closing apps, the web, the screen, the PC itself, "put it in there".
+
+**Around the model**: `src/pc.rs` closes apps, searches the web, and does brightness, dark mode, the
+bin, sleep, restart and shutdown (what can't be taken back waits for a yes). `src/order.rs` cuts a
+sentence into several orders, knows "again" and "same for ...", and keeps the words you teach him in
+`%APPDATA%\MomoPet\learned.json`.
 
 - **Talk to him**: click Momo (or right-click > *Talk to Momo...*). A small chat bubble opens above
   him; type, Enter sends, Esc closes. He sits down with his glasses while you talk. Ask him to
