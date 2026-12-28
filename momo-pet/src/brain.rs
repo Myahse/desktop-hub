@@ -15,6 +15,12 @@ use std::time::{Duration, Instant};
 
 /// What the brain tells the window thread.
 pub enum Said {
+    /// he looks at the text in the window in front
+    Letter(crate::letter::Want),
+    /// study mode, on or off
+    Study(crate::study::Ask),
+    /// these files into his paws, for that
+    Paws(Vec<std::path::PathBuf>, crate::crafts::Craft),
     /// he wrote a note by himself (from the screen or a message)
     Noted(Note),
     /// his answer, and the notes it made; true: it was asked from the island (send it there)
@@ -159,12 +165,21 @@ fn rest() -> std::sync::MutexGuard<'static, Vec<String>> {
     REST.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// You said something in the chat bubble: he answers (on a worker thread).
+/// What is left of a longer order is not done any more.
+pub fn drop_rest() {
+    rest().clear();
+}
+
+/// You said something in the chat pill: he answers (on a worker thread).
 pub fn ask(history: Vec<(String, String)>, island: bool) {
     let turn = TURN.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
+        crate::banter::hear(&history);
         let asked = history.iter().rev().find(|(r, _)| r == "user").map(|(_, t)| t.clone()).unwrap_or_default();
         let fr = crate::tasks::in_french(&asked) || talk::french(&asked);
+        if let Some(t) = crate::banter::danger(&asked, fr).or_else(|| crate::banter::loss(&asked, fr)) {
+            return say(Said::Reply(t, false));
+        }
         // an answer to his question comes first, then what is left of the sentence before it
         let left = std::mem::take(&mut *rest());
         if crate::care::waiting() || crate::tasks::waiting() {
@@ -270,6 +285,63 @@ fn one(asked: &str, island: bool) -> Step {
         Step::Done
     };
     let fr = talk::french(asked);
+    if let Some(t) = crate::banter::about_told(asked, fr) {
+        say(Said::Reply(t, island));
+        return Step::Talk;
+    }
+    // what he is good at, what he likes: talk
+    if crate::banter::about_him(asked) {
+        if let Some(t) = crate::banter::how_good(asked, fr).or_else(|| crate::banter::answer(asked, fr, island)) {
+            say(Said::Reply(t, island));
+            return Step::Talk;
+        }
+    }
+    // "draw me a heart", "go and hide"
+    if let Some((t, scene)) = games(asked, fr) {
+        say(Said::Reply(t, island));
+        say(Said::Scene(scene));
+        return Step::Talk;
+    }
+    // time to study
+    if let Some(a) = crate::study::asked(asked) {
+        crate::order::understood(asked, None);
+        say(Said::Reply(match (a, fr) { (crate::study::Ask::Stop, false) => "Okay!", (crate::study::Ask::Stop, true) => "D'accord !", (crate::study::Ask::Break, _) => crate::study::may_rest(fr), (_, false) => "Let's do this!", (_, true) => "On s'y met !" }.into(), island));
+        say(Said::Study(a));
+        return Step::Talk;
+    }
+    // better words for what you write, what matters in what you read
+    if let Some(w) = crate::letter::asked(asked) {
+        // (a text in a picture you gave him is his paws' work)
+        let held = if w == crate::letter::Want::See { crate::crafts::asked(asked).and_then(Result::ok) } else { None };
+        if let Some((files, c)) = held {
+            say(Said::Paws(files, c));
+            return Step::Talk;
+        }
+        crate::order::understood(asked, None);
+        match crate::letter::named(asked) {
+            Err(app) => {
+                say(Said::Reply(if fr { format!("{app} n'est pas ouvert. Ouvre ton texte et redemande-moi !") } else { format!("{app} isn't open. Open your text and ask me again!") }, island));
+                return Step::Talk;
+            }
+            Ok(h) => crate::letter::ELSEWHERE.store(h.unwrap_or(0), Ordering::SeqCst),
+        }
+        crate::banter::next(if w == crate::letter::Want::See { if fr { "corrige mon texte" } else { "fix my writing" } } else { asked });
+        say(Said::Reply(if fr { "Je regarde !" } else { "Let me look!" }.into(), island));
+        say(Said::Letter(w));
+        return Step::Talk;
+    }
+    // a picture, a film or a scan to work on
+    if let Some(r) = crate::crafts::asked(asked) {
+        crate::order::understood(asked, None);
+        match r {
+            Ok((files, c)) => {
+                say(Said::Reply(if fr { "Donne-moi ça !" } else { "Give me that!" }.into(), island));
+                say(Said::Paws(files, c));
+            }
+            Err(t) => say(Said::Reply(t, island)),
+        }
+        return Step::Talk;
+    }
     // an alarm, what comes back every day; what he knows, or works out by himself
     if let Some(t) = talk::rings(asked, fr).or_else(|| how(asked, fr)).or_else(|| crate::knows::answer(asked, fr)) {
         crate::order::understood(asked, None);
@@ -316,10 +388,24 @@ fn one(asked: &str, island: bool) -> Step {
         );
         return Step::Done;
     }
+    // not an order: just talk
+    let small = matches!(&*r.want, "howareyou" | "love" | "insult" | "bored" | "sad" | "thanks" | "hello" | "bye" | "night" | "joke" | "who" | "can" | "time" | "date" | "weather" | "plan" | "none" | "");
     let refused = talk::refuses(&crate::hands::plain(asked));
+    // something he can do, in words he doesn't know: his model picks it out, and he does it
+    if !refused && (small || r.sure < 0.6) {
+        if let Some(o) = crate::banter::wants(asked, fr) {
+            crate::order::understood(asked, Some(&r));
+            return one(&o, island);
+        }
+    }
     let mut step = Step::Talk;
     let lost = std::cell::Cell::new(false);
     let give_up = || {
+        if let Some(t) = crate::banter::answer(asked, fr, island) {
+            // (an order he didn't get may come again in other words)
+            lost.set(!small && !crate::knows::question(asked));
+            return (t, None);
+        }
         lost.set(true);
         // a question about the world: the web knows, if you like
         let web = crate::knows::question(asked) && !crate::knows::yours(asked);
@@ -331,6 +417,14 @@ fn one(asked: &str, island: bool) -> Step {
     let (text, scene) = match &*r.want {
         // ("don't delete it", whatever he took it for)
         _ if refused => (talk::which("", asked, fr), None),
+        // in the middle of a talk he goes on with it
+        "howareyou" | "love" | "bored" if crate::banter::going() => give_up(),
+        "sad" if crate::writer::ready() => give_up(),
+        // ("my cat died" is no note, "tell me a story" no joke, "I'm moving soon" no goodbye)
+        w if crate::writer::ready() && talk::rather_talk(w, asked) => give_up(),
+        "hello" if !island => crate::banter::hello(asked, fr).map(|t| (t, None)).or_else(|| talk::chat("hello", asked, fr)).unwrap_or_else(&give_up),
+        // ("what would you do?" isn't "what can you do?")
+        "can" if crate::banter::going() && !crate::hands::plain(asked).split(' ').any(|w| matches!(w, "can" | "able" | "help" | "abilities" | "features" | "sais" | "peux" | "capable" | "aide" | "aider")) => give_up(),
         _ if r.sure < 0.5 => talk::chat("", asked, fr).unwrap_or_else(&give_up),
         "remind" | "note" => (talk::keep(&r, fr), None),
         w @ ("move" | "copy" | "zip" | "unzip" | "rename" | "delete" | "open" | "find" | "new_folder" | "tidy") => {
@@ -353,6 +447,41 @@ fn one(asked: &str, island: bool) -> Step {
         say(Said::Scene(s));
     }
     if lost.get() { Step::Lost } else { step }
+}
+
+/// Little games: he draws on the desktop, or hides behind the taskbar.
+fn games(asked: &str, fr: bool) -> Option<(String, &'static str)> {
+    let low = crate::hands::plain(asked);
+    let w: Vec<&str> = low.split_whitespace().collect();
+    let has = |v: &[&str]| v.iter().any(|x| w.contains(x));
+    let is = |v: &[&str]| v.iter().any(|x| low.trim() == *x);
+    if w.len() > 9 {
+        return None;
+    }
+    if is(&["hide", "go hide", "go and hide", "hide yourself", "hide and seek", "let s play hide and seek", "play hide and seek", "cache toi", "va te cacher", "cache cache", "on joue a cache cache", "joue a cache cache"]) {
+        return Some((if fr { "Tu ne me trouveras jamais !" } else { "You'll never find me!" }.into(), "hide"));
+    }
+    if has(&["draw", "doodle", "dessine", "dessiner"]) && !has(&["up", "attention", "conclusion"]) {
+        let scene = [
+            (&["heart", "hearts", "coeur", "coeurs"][..], "draw_heart"),
+            (&["star", "stars", "etoile", "etoiles"], "draw_star"),
+            (&["flower", "flowers", "fleur", "fleurs"], "draw_flower"),
+            (&["sun", "soleil"], "draw_sun"),
+            (&["house", "home", "maison"], "draw_house"),
+        ]
+        .iter()
+        .find(|s| has(s.0))
+        .map(|s| s.1);
+        let any = has(&["something", "anything", "doodle", "quelque"]) || w.len() == 1 || is(&["draw for me", "draw me", "draw me a picture", "draw a picture", "can you draw", "dessine moi un dessin", "tu sais dessiner"]);
+        return Some(match scene.or(any.then_some("draw_any")) {
+            Some(s) => (if fr { "Regarde ! \u{1F43E}" } else { "Watch! \u{1F43E}" }.into(), s),
+            None => {
+                crate::banter::next(if fr { "dessine moi un coeur" } else { "draw me a heart" });
+                (if fr { "\u{c7}a, je ne sais pas le dessiner. Un c\u{153}ur, une \u{e9}toile, une fleur, un soleil ou une maison, oui ! Un c\u{153}ur ?" } else { "That one I can't draw. A heart, a star, a flower, a sun or a house I can! A heart?" }.into(), "")
+            }
+        });
+    }
+    None
 }
 
 /// "How do I take a screenshot?": something he can do himself, then he offers.
@@ -391,6 +520,10 @@ fn did(h: crate::tasks::Heard, island: bool) {
         crate::tasks::Heard::Go(job, t) => {
             say(Said::Reply(t, island));
             say(Said::Job(job, island));
+        }
+        crate::tasks::Heard::Paws(p, c, fr) => {
+            say(Said::Reply(if fr { "Donne-moi ça ! \u{1F43E}" } else { "Give me that! \u{1F43E}" }.into(), island));
+            say(Said::Paws(vec![p], c));
         }
         crate::tasks::Heard::Order(o) => {
             one(&o, island);

@@ -24,6 +24,12 @@ pub struct Place {
 }
 
 impl Canvas {
+    /// Nothing is left from this row down.
+    pub fn cut(&mut self, y: f32) {
+        let from = (y.max(0.0) as usize).min(self.h) * self.w;
+        self.px[from..].fill(0);
+    }
+
     pub fn new(w: usize, h: usize) -> Self {
         Canvas { w, h, px: vec![0; w * h] }
     }

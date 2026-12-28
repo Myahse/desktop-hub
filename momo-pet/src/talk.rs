@@ -78,7 +78,7 @@ pub fn chat(want: &str, text: &str, fr: bool) -> Option<(String, Option<&'static
         "time" => (if fr { format!("Il est {hm}.") } else { format!("It's {hm}.") }, Some("hour")),
         "date" => (day_line(now, fr), None),
         "love" => (t(fr, &["Aww! \u{1F9E1} You're my favourite human.", "Stop it, I'm turning even redder!", "That goes straight to my tail. Thank you!"], &["Oh ! \u{1F9E1} Tu es mon humain préféré.", "Arrête, je deviens encore plus roux !", "Ça me va droit à la queue. Merci !"]), None),
-        "insult" => (t(fr, &["Ouch. I'm still learning. Tell me how you'd like it done?", "Noted, and forgiven. \u{1F43E}"], &["Aïe. J'apprends encore. Dis-moi comment tu voudrais que je fasse ?", "C'est noté, et pardonné. \u{1F43E}"]), None),
+        "insult" => (t(fr, &["Rude. \u{1F43E} Tell me what went wrong, and I'll do it better.", "Hmph! \u{1F43E} Fine. How would you like it done?"], &["Pas gentil. \u{1F43E} Dis-moi ce qui n'allait pas, je ferai mieux.", "Hmpf ! \u{1F43E} Bon. Tu voudrais que je fasse comment ?"]), Some("sulk")),
         "sad" => (
             t(
                 fr,
@@ -280,6 +280,14 @@ fn bare(x: &str) -> &str {
 
 /// He didn't get it: no made-up answer.
 pub fn unknown(fr: bool) -> String {
+    if !crate::writer::ready() {
+        return if fr {
+            "Hmm, ça je ne sais pas. Dis « apprends à parler » et je télécharge un plus grand cerveau (1,2 Go, il reste sur ce PC) : on pourra vraiment discuter. Sinon, je peux agir ici : « ouvre Spotify », « rappelle-moi d'appeler Sam à 18h »."
+        } else {
+            "Hmm, I don't know that. Say \"learn to talk\" and I'll fetch a bigger brain (1.2 GB, it stays on this PC), so we can really chat. Or let me do things here: \"open Spotify\", \"remind me to call Sam at 6\"."
+        }
+        .into();
+    }
     t(
         fr,
         &[
@@ -291,6 +299,23 @@ pub fn unknown(fr: bool) -> String {
             "Hmm, ça je ne sais pas. Mais je peux agir sur ton PC : « ouvre Spotify », « range mes téléchargements », « rappelle-moi d'appeler Sam à 18h ».",
         ],
     )
+}
+
+/// Taken for something he has a ready line for, but you are telling him something.
+pub fn rather_talk(want: &str, text: &str) -> bool {
+    let low = plain(text);
+    let w: Vec<&str> = low.split(' ').collect();
+    let has = |v: &[&str]| w.iter().any(|x| v.contains(x));
+    // ("une bonne note en maths" is from school)
+    let school = ["bonne note", "mauvaise note", "sale note", "une note en", "eu une note", "good grade"].iter().any(|s| low.contains(s));
+    match want {
+        "note" | "remind" if school => true,
+        "note" | "remind" => has(&["died", "dead", "sad", "tired", "sick", "exhausted", "lonely", "heartbroken", "mort", "morte", "decede", "triste", "malade", "epuise", "fatigue", "fatiguee"]) && !has(&["note", "remind", "remember", "rappelle", "retiens", "souviens", "oublie", "forget"]),
+        "joke" => has(&["story", "stories", "histoire", "conte", "poem", "poeme"]),
+        "bye" | "night" | "thanks" | "hello" => w.len() > 3 && !has(&["bye", "goodbye", "night", "later", "see", "talk", "care", "thanks", "thank", "merci", "revoir", "nuit", "ciao", "plus", "salut", "hello", "hi", "hey", "bonjour", "coucou", "morning", "bonsoir"]) && !low.contains("a bientot"),
+        "notes" => crate::banter::going() && has(&["ask", "asked", "said", "say", "told", "talking", "dit", "demande", "parlait", "parle"]) && !has(&["note", "notes", "reminder", "reminders", "rappel", "rappels"]),
+        _ => false,
+    }
 }
 
 /// "Don't...": he leaves it.

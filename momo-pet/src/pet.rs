@@ -305,6 +305,8 @@ pub struct Pet {
     // hiding
     sink: f32,
     sink_to: f32,
+    pokes: u8,
+    poked: f32,
     next_peek: f32,
     /// where he creeps to, inside (behind) the folder
     inside_x: f32,
@@ -388,6 +390,8 @@ impl Pet {
             pass_through: None,
             sink: 0.0,
             sink_to: 0.0,
+            pokes: 0,
+            poked: -9.0,
             next_peek: 0.0,
             inside_x: x,
             asleep: false,
@@ -561,8 +565,8 @@ impl Pet {
                 return;
             }
             "hide_in" => {
-                if let Some(g) = self.on.filter(|g| g.id > 0) {
-                    let secs = 12.0 + self.rand() * 25.0 + self.soul.shy * 15.0;
+                if let Some(g) = self.on.filter(|g| g.id >= 0) {
+                    let secs = if g.id == 0 { 9.0 + self.rand() * 12.0 } else { 12.0 + self.rand() * 25.0 + self.soul.shy * 15.0 };
                     self.mode = Mode::Hide { id: g.id, until: self.clock + secs };
                     self.sink_to = self.body + 8.0 * self.unit;
                     self.next_peek = self.clock + 2.0 + self.rand() * 3.0;
@@ -820,6 +824,8 @@ impl Pet {
         let kind = self.on.map(|g| g.kind).unwrap_or_default();
         match why {
             Why::Hide if kind == Spot::Folder => self.plan(vec![once("sniff"), once("pounce_ready"), once("hide_in")]),
+            // behind the taskbar
+            Why::Hide if kind == Spot::Floor => self.plan(vec![once("look_around"), once("pounce_ready"), once("hide_in")]),
             Why::Hide => self.plan(vec![once("look_around")]),
             Why::Dance => {
                 self.plan(vec![once("happy"), once("dance"), once("play"), once("dance")]);
@@ -988,6 +994,11 @@ impl Pet {
             self.plan(vec![once("look_around"), once("sniff"), for_("watch", 1.5)]);
             return;
         }
+        // or down behind the taskbar, with only his ears showing
+        if g.id == 0 && self.chance(0.015 + 0.04 * s.shy + 0.03 * s.playful) {
+            self.arrive(Why::Hide, w);
+            return;
+        }
         let r = self.rand();
         if r < p_hide {
             if let Some(f) = self.pick(&folders) {
@@ -1091,13 +1102,20 @@ impl Pet {
         if let Some(want) = self.want.take() {
             if want == "hide" && self.on_ground() {
                 let folders: Vec<Ground> = w.ledges.iter().filter(|l| l.kind == Spot::Folder).copied().collect();
-                if let Some(f) = self.pick(&folders) {
+                let taskbar = folders.is_empty() || self.chance(0.4);
+                if let Some(f) = self.pick(&folders).filter(|_| !taskbar) {
                     self.set_goal(f.id, f.mid(), Why::Hide);
                     if !self.pursue(w) {
                         self.plan(vec![once("look_around")]);
                     }
+                } else if self.on.is_some_and(|g| g.id == 0) {
+                    self.goal = None;
+                    self.arrive(Why::Hide, w);
                 } else {
-                    self.plan(vec![once("look_around"), once("sit_down"), for_("sit", 1.0), once("stand_up")]);
+                    self.set_goal(0, self.x.clamp(w.floor.x0 + 40.0 * k, w.floor.x1 - 40.0 * k), Why::Hide);
+                    if !self.pursue(w) {
+                        self.plan(vec![once("look_around")]);
+                    }
                 }
             }
         }
@@ -1421,6 +1439,11 @@ impl Pet {
         }
     }
 
+    /// What he stands on.
+    pub fn on_what(&self) -> Option<isize> {
+        self.on.map(|g| g.id)
+    }
+
     pub fn errand_there(&self) -> bool {
         self.there
     }
@@ -1455,6 +1478,19 @@ impl Pet {
         if let Mode::Hide { id, .. } = self.mode {
             self.mode = Mode::Hide { id, until: self.clock };
         }
+    }
+
+    /// Every click on him counts, whatever else it does. True: clicked again and again, enough!
+    /// Off he goes, and sulks.
+    pub fn fed_up(&mut self) -> bool {
+        self.pokes = if self.clock - self.poked < 1.2 { self.pokes + 1 } else { 1 };
+        self.poked = self.clock;
+        if self.pokes < 5 || self.busy || !self.on.is_some_and(|g| g.id >= 0) {
+            return false;
+        }
+        self.pokes = 0;
+        self.plan(vec![once("surprised"), once("hide_in")]);
+        true
     }
 
     /// a click without dragging: wakes him, finds him, tickles him, or he hops
@@ -1535,9 +1571,14 @@ impl Pet {
     /// the window he is tucked in behind, if any
     pub fn behind(&self) -> Option<isize> {
         match self.mode {
-            Mode::Hide { id, .. } if self.sink > 0.5 => Some(id),
+            Mode::Hide { id, .. } if self.sink > 0.5 && id != 0 => Some(id),
             _ => None,
         }
+    }
+
+    /// behind the taskbar: what is under this line can't be seen
+    pub fn below(&self) -> Option<f32> {
+        self.on.filter(|g| g.id == 0 && self.hiding()).map(|g| g.y)
     }
 
     pub fn drag(&mut self, anims: &[Anim], cursor: (f32, f32)) {
@@ -1913,7 +1954,7 @@ impl Pet {
     fn update_hide(&mut self, w: &World, dt: f32, id: isize, until: f32) {
         let k = self.k;
         let full = self.body + 8.0 * self.unit;
-        let peek = self.body * 0.62;
+        let peek = self.body * if id == 0 { 0.34 } else { 0.62 };
         let (cx, cy) = w.cursor;
         let deep = self.sink > full - 1.0 && self.sink_to >= full;
         if self.clock >= until {

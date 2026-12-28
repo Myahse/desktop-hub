@@ -350,7 +350,7 @@ unsafe fn grab(h: HWND) -> Option<(u32, u32, Vec<u8>)> {
     Some((dw as u32, dh as u32, px))
 }
 
-fn ocr(w: u32, h: u32, px: Vec<u8>) -> Option<String> {
+pub fn ocr(w: u32, h: u32, px: Vec<u8>) -> Option<String> {
     use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
     use windows::Media::Ocr::OcrEngine;
     use windows::Storage::Streams::DataWriter;

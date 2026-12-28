@@ -1,10 +1,13 @@
-//! The song's words, drawn five ways, in the colours of its cover and moving with its beat:
+//! The song's words, drawn in many ways, in the colours of its cover and moving with its beat:
 //! a slanted 3D poster over the cover, a tunnel of shrinking words, two flat colours with a
 //! line that swings, words packed into a turning block, and a clean line with things drawn
 //! by hand around it. The style changes every few lines, or stays on the one you locked.
 //!
 //! Letters are outlines here (points), so they can be bent, slanted and given depth. All of it
 //! follows from where the song is: nothing is kept from one frame to the next but the beat.
+
+mod more;
+mod motion;
 
 use crate::lyrics::Lyrics;
 use crate::native_bar::gfx::{rect, Gfx};
@@ -14,12 +17,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 use windows::core::{implement, BOOL, HSTRING};
 use windows::Win32::Graphics::Direct2D::Common::*;
-use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap1, ID2D1Brush, ID2D1DeviceContext, ID2D1PathGeometry1, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_INTERPOLATION_MODE_LINEAR};
+use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap1, ID2D1Brush, ID2D1DeviceContext, ID2D1PathGeometry1, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_LINEAR};
 use windows::Win32::Graphics::DirectWrite::*;
 use windows_numerics::{Matrix3x2, Vector2};
 
-pub const NAMES: [&str; 6] = ["Follow the song", "Poster", "Tunnel", "Split colour", "Shape", "Handwritten"];
-const KEYS: [&str; 6] = ["auto", "poster", "tunnel", "split", "shape", "hand"];
+pub const NAMES: [&str; 16] = ["Follow the song", "Poster", "Tunnel", "Split colour", "Shape", "Handwritten", "Neon", "Record", "Waves", "Comic", "Film", "Lights", "Ball", "Marker", "Dots", "Keyboard"];
+const KEYS: [&str; 16] = ["auto", "poster", "tunnel", "split", "shape", "hand", "neon", "record", "waves", "comic", "film", "lights", "ball", "marker", "dots", "keyboard"];
 /// 0: they take turns; else the one you locked.
 static CHOICE: AtomicUsize = AtomicUsize::new(0);
 
@@ -73,6 +76,16 @@ const TUNNEL: usize = 2;
 const SPLIT: usize = 3;
 const SHAPE: usize = 4;
 const HAND: usize = 5;
+const NEON: usize = 6;
+const RECORD: usize = 7;
+const WAVES: usize = 8;
+const COMIC: usize = 9;
+const FILM: usize = 10;
+const LIGHTS: usize = 11;
+const BALL: usize = 12;
+const MARKER: usize = 13;
+const DOTS: usize = 14;
+const KEYBOARD: usize = 15;
 
 // ——— when each word is sung ———
 
@@ -247,6 +260,26 @@ fn suits(v: &Verse, cut: &Cut, c: &Palette, cover: bool, heat: f32, verse: usize
             SPLIT => c.l * 0.55 + (v.long - 3.8) * 0.22 + 0.15 - loud * 0.1,
             // built up, word on word
             SHAPE => quick * 0.45 + (1.0 - c.l) * 0.35 + loud * 0.35 + (v.line - 5.0).clamp(-2.0, 3.0) * 0.06,
+            // a sign at night: few words, a dark cover
+            NEON => (1.0 - c.l) * 0.5 + (6.0 - v.line).clamp(-3.0, 3.0) * 0.08 + 0.2,
+            // round and round: steady songs, with their cover
+            RECORD => (if cover { 0.45 } else { 0.0 }) + (1.0 - (quick - 0.4).abs() * 1.6) * 0.35 + chorus * 0.1,
+            // swimming: soft, not too slow
+            WAVES => (1.0 - quick) * 0.45 + 0.3 - loud.abs() * 0.25,
+            // loud and bright, short words
+            COMIC => c.l * 0.4 + loud * 0.6 + quick * 0.4 + (4.4 - v.long) * 0.15,
+            // slow and quiet, with a cover to look at
+            FILM => (1.0 - quick) * 0.7 - loud * 0.45 + if cover { 0.15 } else { -0.2 },
+            // electric: quick, with a beat
+            LIGHTS => quick * 0.6 + loud * 0.45 + (1.0 - c.l) * 0.15,
+            // turning: groups of short words, a chorus
+            BALL => 0.30 + chorus * 0.3 + loud * 0.25 + (5.0 - v.long) * 0.10,
+            // a page to read: long lines, not too loud
+            MARKER => c.l * 0.35 + (v.line - 5.0).clamp(-3.0, 4.0) * 0.10 + 0.25 - loud * 0.25,
+            // word after word, with a beat
+            DOTS => quick * 0.4 + 0.30 + loud * 0.2 + c.l * 0.1,
+            // typed: quick words at night
+            KEYBOARD => quick * 0.45 + (1.0 - c.l) * 0.35 + (v.long - 3.8) * 0.12,
             // written down quietly, with drawings
             _ => (1.0 - quick) * 0.6 + v.drawn * 0.75 - loud * 0.55,
         };
@@ -254,7 +287,7 @@ fn suits(v: &Verse, cut: &Cut, c: &Palette, cover: bool, heat: f32, verse: usize
         let turn = before.iter().rev().zip([1.8, 0.9, 0.45]).filter(|b| *b.0 == look).map(|b| b.1).sum::<f32>();
         fits + 0.7 * dice(cut.seed % 1_000_003 + verse, look + 40) - turn
     };
-    (POSTER..=HAND).filter(|l| *l != taken).max_by(|a, b| score(*a).total_cmp(&score(*b))).unwrap_or(POSTER)
+    (POSTER..=KEYBOARD).filter(|l| *l != taken).max_by(|a, b| score(*a).total_cmp(&score(*b))).unwrap_or(POSTER)
 }
 
 impl Score {
@@ -887,7 +920,7 @@ impl Stage {
             style = if u < 0.5 { from } else { to };
         }
         let on = line.or_else(|| self.score.lines.iter().rposition(|l| l.at <= pos)).unwrap_or(0);
-        self.bright = style == SPLIT || (style == HAND && !by_night(on));
+        self.bright = matches!(style, SPLIT | COMIC | MARKER) || (style == HAND && !by_night(on));
         let title = self.score.title_line(pos);
         let cut = self.faces.cut;
         let mut base = Matrix3x2::identity();
@@ -935,6 +968,16 @@ impl Stage {
                 TUNNEL => p.tunnel(words, now),
                 SPLIT => p.split(words, now),
                 SHAPE => p.shape(words, now),
+                NEON => p.neon(words, now),
+                RECORD => p.record(words, now, self.art.as_ref()),
+                WAVES => p.waves(words, now),
+                COMIC => p.comic(words, now),
+                FILM => p.film(words, now, self.art.as_ref()),
+                LIGHTS => p.lights(words, now),
+                BALL => p.ball(words, now),
+                MARKER => p.marker(words, now),
+                DOTS => p.dots(words, now),
+                KEYBOARD => p.keyboard(words, now),
                 _ => p.hand(words, now),
             }
             pos - words[now].at < 650
@@ -1017,6 +1060,9 @@ impl Pen<'_> {
     // ——— basic strokes ———
 
     fn brush(&self, c: Rgb, a: f32) -> Option<ID2D1Brush> {
+        // (nearly equal colours share a brush: some change with every frame)
+        let near = |v: f32| (v * 96.0).round() / 96.0;
+        let c = (near(c.0), near(c.1), near(c.2));
         self.gfx.solid(col(c, a)).map(|b| b.into())
     }
 
@@ -1325,15 +1371,32 @@ impl Pen<'_> {
     fn byline(&mut self, artist: &str, style: usize) {
         let dark = self.dark_ink(style, 0);
         let size = (self.h * 0.034).clamp(11.0, 26.0).round();
+        let wide = self.gfx.text_width(artist, size, 700).min(self.w * 0.9);
+        self.plate(style, rect(self.cx - wide / 2.0 - size * 0.8, self.a.bottom - size * 3.0, wide + size * 1.6, size * 1.8));
         if let Some(b) = self.brush(if dark { self.c.deep(0) } else { (1.0, 1.0, 1.0) }, 0.82) {
             self.gfx.draw_text(self.dc, artist, rect(self.a.left, self.a.bottom - size * 2.9, self.w, size * 1.6), size, 700, true, &b);
+        }
+    }
+
+    /// A box behind small writing, in the looks that are full up to their edges.
+    fn plate(&self, style: usize, r: D2D_RECT_F) {
+        let (paper, a, ink) = match style {
+            COMIC => ((1.0, 1.0, 1.0), 1.0, Some((0.055, 0.045, 0.075))),
+            LIGHTS | KEYBOARD | DOTS | RECORD => (self.c.deep(0), 0.94, None),
+            _ => return,
+        };
+        if let Some(b) = self.brush(paper, a) {
+            self.fill(r, &b);
+        }
+        if let Some(b) = ink.and_then(|c| self.brush(c, 1.0)) {
+            unsafe { self.dc.DrawRectangle(&r, &b, (self.h * 0.006).max(1.5), None) };
         }
     }
 
     /// Dark letters or light ones, at the edges of this style?
     fn dark_ink(&self, style: usize, line: usize) -> bool {
         match style {
-            SPLIT => true,
+            SPLIT | COMIC | MARKER => true,
             HAND => !by_night(line),
             _ => false,
         }
@@ -1349,13 +1412,16 @@ impl Pen<'_> {
         let (x, y) = (self.a.left + size * (0.95 + 0.2 * (min * 1.3).sin()), self.a.top + size * (0.65 + 0.14 * (min * 0.9).cos()));
         let hm = now.format("%H:%M").to_string();
         let w = self.gfx.text_width(&hm, size, 700);
+        let small = (size * 0.42).max(10.0).round();
+        let day = now.format("%a %-d %b").to_string();
+        let all = w + size * 0.32 + self.gfx.text_width(&day, small, 600);
+        self.plate(style, rect(x - size * 0.35, y, all + size * 0.7, size * 1.36));
         // (over a picture, a little shade)
         for (d, c, a) in [(1.0, (0.0, 0.0, 0.0), if style == POSTER { 0.4 } else { 0.0 }), (0.0, ink, 0.9)] {
             if a > 0.0 {
                 if let Some(b) = self.brush(c, a) {
                     self.gfx.draw_text(self.dc, &hm, rect(x + d, y + d, w + 8.0, size * 1.3), size, 700, false, &b);
-                    let small = (size * 0.42).max(10.0).round();
-                    self.gfx.draw_text(self.dc, &now.format("%a %-d %b").to_string(), rect(x + d + w + size * 0.32, y + d + size * 0.1, 200.0, size * 1.3), small, 600, false, &b);
+                    self.gfx.draw_text(self.dc, &day, rect(x + d + w + size * 0.32, y + d + size * 0.1, 200.0, size * 1.3), small, 600, false, &b);
                 }
             }
         }
@@ -2438,7 +2504,8 @@ mod tests {
             stage.cover(&mut gfx, "x", Some(b));
         }
         println!("{:?}", stage.colours);
-        let (w, h) = (960u32, 540u32);
+        // (LYRIC_TALL: a narrow, tall window)
+        let (w, h) = if std::env::var_os("LYRIC_TALL").is_some() { (440u32, 850u32) } else { (960, 540) };
         // LYRIC_FILM=<file.mp4>: the whole made-up song as a film (needs ffmpeg)
         if let Ok(film) = std::env::var("LYRIC_FILM") {
             use std::io::Write;
@@ -2461,12 +2528,15 @@ mod tests {
             return;
         }
         let mut times: Vec<(usize, i64)> = Vec::new();
-        for style in 1..=5 {
+        // LYRIC_ONLY=6,7: only those
+        let only: Vec<usize> = std::env::var("LYRIC_ONLY").map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
+        for style in 1..NAMES.len() {
             times.extend([2500, 4900, 6500, 10_350, 12_950, 15_700, 26_600, 28_900].map(|t| (style, t)));
         }
         times.extend([1500, 5000, 5500, 6900, 7700, 8900, 9900, 11_900, 13_300, 14_000, 14_700, 16_900, 17_700, 19_600, 20_600, 23_300, 23_900, 29_900, 31_500, 32_400].map(|t| (SPLIT, t)));
         times.extend([4600, 5300, 6000, 12_500, 26_100, 26_300, 26_900, 27_500].map(|t| (POSTER, t)));
         times.extend([-200, -100, 0, 100, 200].map(|t| (0, 16_000 + t)));
+        times.retain(|t| only.is_empty() || only.contains(&t.0));
         for (i, (style, pos)) in times.iter().enumerate() {
             stage.clock = Some(*pos as f32 / 1000.0);
             let t0 = Instant::now();

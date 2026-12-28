@@ -1,42 +1,23 @@
-//! The chat bubble: click Momo and a little dark bubble opens above him. Type, press Enter,
-//! he answers (with the local model, brain.rs). Esc or a click on Momo closes it.
-//! Reminders also show up here (without taking the keyboard from what you are doing).
+//! The chat: click Momo and a little pill opens next to him. Type, press Enter, and what he
+//! says comes in the same place; type again and it is your line again. Esc or a click on Momo
+//! closes it, and it goes by itself once you work on something else. Up and Down go back
+//! through the talk. Reminders come here too (without taking the keyboard from what you do).
+//!
+//! The pill is glass (glass.rs). What you type goes into an ordinary Windows text box that
+//! can't be seen, so marking, pasting, undo and every keyboard work as everywhere.
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
-use windows::core::{w, PCWSTR};
+use crate::glass::{pill_size, Glass, Pill};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+use windows::core::w;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-const BG: (u8, u8, u8) = (30, 27, 34);
-const FIELD: (u8, u8, u8) = (44, 40, 50);
-const TEXT: (u8, u8, u8) = (236, 232, 240);
-const DIM: (u8, u8, u8) = (160, 150, 170);
-/// Momo's fur
-const ACCENT: (u8, u8, u8) = (232, 120, 64);
-
-static BG_BRUSH: AtomicIsize = AtomicIsize::new(0);
-static FIELD_BRUSH: AtomicIsize = AtomicIsize::new(0);
-static INPUT_HWND: AtomicIsize = AtomicIsize::new(0);
-static TITLE_FONT: AtomicIsize = AtomicIsize::new(0);
-static HINT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-/// the "hold to talk" button, in client pixels: left, top, right, bottom
-static MIC: [AtomicI32; 4] = [AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0)];
-static MIC_FONT: AtomicIsize = AtomicIsize::new(0);
-/// the mic button is held down
-static MIC_HELD: AtomicBool = AtomicBool::new(false);
-/// Answers to click, when he asks something: what stands on it, and where it is.
-static CHOICES: std::sync::Mutex<Vec<(String, RECT)>> = std::sync::Mutex::new(Vec::new());
-static PICKED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-
-fn choice_at(x: i32, y: i32) -> Option<String> {
-    let c = CHOICES.lock().ok()?;
-    c.iter().find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|c| c.0.clone())
-}
+const MIC: char = '\u{E720}';
+const SEND: char = '\u{E74A}';
 
 /// A question of his is open (buttons only then: not under a list, nor under old talk).
 fn asking() -> bool {
@@ -58,500 +39,505 @@ fn answers(text: &str) -> Vec<String> {
     if n >= 2 { (1..=n).map(|n| n.to_string()).collect() } else { vec![] }
 }
 
-const READY: &str = "Enter to send \u{00B7} hold the mic to talk";
-
-fn mic_rect() -> RECT {
-    RECT { left: MIC[0].load(Ordering::Relaxed), top: MIC[1].load(Ordering::Relaxed), right: MIC[2].load(Ordering::Relaxed), bottom: MIC[3].load(Ordering::Relaxed) }
-}
-
-fn set_hint_now(hwnd: HWND, h: &str) {
-    if let Ok(mut s) = HINT.lock() {
-        *s = h.to_string();
+/// His question without the answers that stand on the buttons.
+fn bare(text: &str) -> &str {
+    let t = text.trim_end();
+    match t.rfind('(') {
+        Some(i) if t[i..].starts_with("(yes / ") || t[i..].starts_with("(oui / ") => t[..i].trim_end(),
+        _ => t,
     }
-    unsafe {
-        let _ = InvalidateRect(Some(hwnd), None, true);
-    }
-}
-
-fn rgb(c: (u8, u8, u8)) -> COLORREF {
-    COLORREF(c.0 as u32 | (c.1 as u32) << 8 | (c.2 as u32) << 16)
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    match msg {
-        WM_CTLCOLOREDIT => {
-            let dc = HDC(wp.0 as _);
-            SetTextColor(dc, rgb(TEXT));
-            SetBkColor(dc, rgb(FIELD));
-            LRESULT(FIELD_BRUSH.load(Ordering::Relaxed))
-        }
-        WM_CTLCOLORSTATIC => {
-            // the read-only conversation
-            let dc = HDC(wp.0 as _);
-            SetTextColor(dc, rgb(TEXT));
-            SetBkColor(dc, rgb(BG));
-            LRESULT(BG_BRUSH.load(Ordering::Relaxed))
-        }
-        WM_ERASEBKGND => {
-            let mut r = RECT::default();
-            let _ = GetClientRect(hwnd, &mut r);
-            FillRect(HDC(wp.0 as _), &r, HBRUSH(BG_BRUSH.load(Ordering::Relaxed) as _));
-            LRESULT(1)
-        }
-        WM_PAINT => {
-            let mut ps = PAINTSTRUCT::default();
-            let dc = BeginPaint(hwnd, &mut ps);
-            let mut r = RECT::default();
-            let _ = GetClientRect(hwnd, &mut r);
-            let dpi = GetDpiForWindow(hwnd) as i32;
-            let s = |v: i32| v * dpi / 96;
-            SetBkMode(dc, TRANSPARENT);
-            let old = SelectObject(dc, HGDIOBJ(TITLE_FONT.load(Ordering::Relaxed) as _));
-            SetTextColor(dc, rgb(ACCENT));
-            let mut t = wide("Momo");
-            let mut tr = RECT { left: s(12), top: s(8), right: r.right - s(12), bottom: s(30) };
-            DrawTextW(dc, &mut t[..4], &mut tr, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            SetTextColor(dc, rgb(DIM));
-            let hint = HINT.lock().map(|h| h.clone()).unwrap_or_default();
-            let mut h: Vec<u16> = hint.encode_utf16().collect();
-            DrawTextW(dc, &mut h, &mut tr, DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-            SelectObject(dc, old);
-            // hold to talk: a round button, warm while listening
-            let m = mic_rect();
-            if m.right > m.left {
-                let on = MIC_HELD.load(Ordering::Relaxed) || crate::voice::LISTENING.load(Ordering::Relaxed);
-                let fill = if on { ACCENT } else { FIELD };
-                let b = CreateSolidBrush(rgb(fill));
-                let p = CreatePen(PS_SOLID, 1, rgb(fill));
-                let ob = SelectObject(dc, b.into());
-                let op = SelectObject(dc, p.into());
-                let _ = Ellipse(dc, m.left, m.top, m.right, m.bottom);
-                SelectObject(dc, ob);
-                SelectObject(dc, op);
-                let _ = DeleteObject(b.into());
-                let _ = DeleteObject(p.into());
-                let of = SelectObject(dc, HGDIOBJ(MIC_FONT.load(Ordering::Relaxed) as _));
-                SetTextColor(dc, rgb(if on { (255, 255, 255) } else { TEXT }));
-                let mut g: Vec<u16> = vec![0xE720]; // the microphone in Windows' icon font
-                let mut mr = m;
-                DrawTextW(dc, &mut g, &mut mr, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-                SelectObject(dc, of);
-            }
-            let round = 14 * GetDpiForSystem() as i32 / 96;
-            for (label, r) in CHOICES.lock().map(|c| c.clone()).unwrap_or_default() {
-                // yes stands out, the others are like the input
-                let (fill, ink) = if matches!(label.as_str(), "Yes" | "Oui") { (ACCENT, BG) } else { (FIELD, TEXT) };
-                let b = CreateSolidBrush(rgb(fill));
-                let p = CreatePen(PS_SOLID, 1, rgb(fill));
-                let (ob, op) = (SelectObject(dc, b.into()), SelectObject(dc, p.into()));
-                let _ = RoundRect(dc, r.left, r.top, r.right, r.bottom, round, round);
-                SelectObject(dc, ob);
-                SelectObject(dc, op);
-                let _ = DeleteObject(b.into());
-                let _ = DeleteObject(p.into());
-                let of = SelectObject(dc, HGDIOBJ(TITLE_FONT.load(Ordering::Relaxed) as _));
-                SetTextColor(dc, rgb(ink));
-                let mut t: Vec<u16> = label.encode_utf16().collect();
-                let mut tr = r;
-                DrawTextW(dc, &mut t, &mut tr, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-                SelectObject(dc, of);
-            }
-            let _ = EndPaint(hwnd, &ps);
-            LRESULT(0)
-        }
-        // (a click on an answer leaves the keyboard where you are working)
-        WM_MOUSEACTIVATE => {
-            let mut p = POINT::default();
-            let _ = GetCursorPos(&mut p);
-            let _ = ScreenToClient(hwnd, &mut p);
-            LRESULT(if choice_at(p.x, p.y).is_some() { MA_NOACTIVATE } else { MA_ACTIVATE } as isize)
-        }
-        WM_LBUTTONDOWN if choice_at((lp.0 & 0xffff) as i16 as i32, ((lp.0 >> 16) & 0xffff) as i16 as i32).is_some() => {
-            if let Ok(mut p) = PICKED.lock() {
-                *p = choice_at((lp.0 & 0xffff) as i16 as i32, ((lp.0 >> 16) & 0xffff) as i16 as i32);
-            }
-            LRESULT(0)
-        }
-        WM_LBUTTONDOWN if {
-            let (x, y) = ((lp.0 & 0xffff) as i16 as i32, ((lp.0 >> 16) & 0xffff) as i16 as i32);
-            let m = mic_rect();
-            x >= m.left && x < m.right && y >= m.top && y < m.bottom
-        } =>
-        {
-            // hold to talk: the microphone opens while the button is held
-            let _ = SetCapture(hwnd);
-            MIC_HELD.store(true, Ordering::Relaxed);
-            crate::voice::listen(true);
-            set_hint_now(hwnd, "listening\u{2026} let go when you're done");
-            LRESULT(0)
-        }
-        WM_LBUTTONUP | WM_CAPTURECHANGED if MIC_HELD.load(Ordering::Relaxed) => {
-            MIC_HELD.store(false, Ordering::Relaxed);
-            if msg == WM_LBUTTONUP {
-                let _ = ReleaseCapture();
-            }
-            crate::voice::listen(false);
-            set_hint_now(hwnd, "hmm, let me see\u{2026}");
-            LRESULT(0)
-        }
-        WM_SETCURSOR => {
-            let mut p = POINT::default();
-            let _ = GetCursorPos(&mut p);
-            let _ = ScreenToClient(hwnd, &mut p);
-            let m = mic_rect();
-            if (wp.0 as isize) == hwnd.0 as isize && choice_at(p.x, p.y).is_some() {
-                let _ = SetCursor(LoadCursorW(None, IDC_HAND).ok());
-                return LRESULT(1);
-            }
-            if (wp.0 as isize) == hwnd.0 as isize && p.x >= m.left && p.x < m.right && p.y >= m.top && p.y < m.bottom {
-                let _ = SetCursor(LoadCursorW(None, IDC_HAND).ok());
-                return LRESULT(1);
-            }
-            DefWindowProcW(hwnd, msg, wp, lp)
-        }
-        WM_LBUTTONDOWN => {
-            // drag the bubble by its title strip: give the keyboard to the input
-            let i = INPUT_HWND.load(Ordering::Relaxed);
-            if i != 0 {
-                let _ = SetFocus(Some(HWND(i as _)));
-            }
-            LRESULT(0)
-        }
-        WM_CLOSE => {
-            let _ = ShowWindow(hwnd, SW_HIDE);
-            LRESULT(0)
-        }
-        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    if msg == WM_CLOSE {
+        return LRESULT(0);
     }
+    DefWindowProcW(hwnd, msg, wp, lp)
+}
+
+/// What is in the pill.
+#[derive(Clone, PartialEq)]
+enum Now {
+    /// your line
+    Yours,
+    /// what he says
+    His(String),
+    /// he listens while you hold the button
+    Ears,
+    Thinks,
 }
 
 pub struct Chat {
+    /// the text box's window: it has the keyboard, and can't be seen
     pub hwnd: HWND,
-    log: HWND,
     input: HWND,
     pub open: bool,
     /// (role, text) for the model: "user" / "assistant"
     pub history: Vec<(String, String)>,
-    shown: String,
     pub waiting: bool,
-    size: (i32, i32),
-    at: (i32, i32),
+    now: Now,
+    /// what was said (yours?), for going back
+    talk: Vec<(bool, String)>,
+    back: usize,
+    pill: Option<Glass>,
+    old: Vec<Glass>,
+    /// on his left
+    left: bool,
+    hint: String,
+    held: bool,
+    picked: Option<String>,
+    choices: Vec<String>,
+    /// how long nobody has looked at it
+    since: Instant,
+    typed_at: Instant,
+    mark: (usize, usize),
+    /// the text cursor is at the start of what is marked
+    first: bool,
+    /// the round button is kept down with the mouse
+    mouse: bool,
+    /// what stood in your line when he began to speak: it waits until you go on with it
+    draft: String,
+    /// his open question, as it was shown
+    question: String,
+    said_at: Instant,
+    /// (every frame, for the time you are away)
+    seen_at: Instant,
+    place: (i32, i32, i32, i32),
 }
 
 impl Chat {
     pub fn new() -> Chat {
         unsafe {
-            BG_BRUSH.store(CreateSolidBrush(rgb(BG)).0 as isize, Ordering::Relaxed);
-            FIELD_BRUSH.store(CreateSolidBrush(rgb(FIELD)).0 as isize, Ordering::Relaxed);
             let hinst: HINSTANCE = GetModuleHandleW(None).unwrap().into();
             let class = w!("MomoChat");
-            let wc = WNDCLASSW {
-                lpfnWndProc: Some(proc_),
-                hInstance: hinst,
-                lpszClassName: class,
-                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-                ..Default::default()
-            };
-            RegisterClassW(&wc);
-            let dpi = GetDpiForSystem() as i32;
-            let s = |v: i32| v * dpi / 96;
-            let size = (s(340), s(300));
-            let hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, class, w!("Momo"), WS_POPUP | WS_CLIPCHILDREN, 0, 0, size.0, size.1, None, None, Some(hinst), None).unwrap();
-            // rounded corners and a soft border (Windows 11)
-            let round = DWMWCP_ROUND;
-            let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, 4);
-            let border = rgb(ACCENT);
-            let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border as *const _ as _, 4);
-            let dark: i32 = 1;
-            let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
-
-            let font = |px: i32, weight: i32| {
-                CreateFontW(-s(px), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH.0 as u32, w!("Segoe UI"))
-            };
-            let body = font(14, 400);
-            TITLE_FONT.store(font(14, 700).0 as isize, Ordering::Relaxed);
-            let log = CreateWindowExW(
-                WINDOW_EX_STYLE(0),
-                w!("EDIT"),
-                w!(""),
-                WS_CHILD | WS_VISIBLE | WS_VSCROLL | WINDOW_STYLE((ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32),
-                s(12),
-                s(34),
-                size.0 - s(18),
-                size.1 - s(34) - s(52),
-                Some(hwnd),
-                None,
-                Some(hinst),
-                None,
-            )
-            .unwrap();
-            let input = CreateWindowExW(
-                WINDOW_EX_STYLE(0),
-                w!("EDIT"),
-                w!(""),
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
-                s(12),
-                size.1 - s(42),
-                size.0 - s(24) - s(36),
-                s(28),
-                Some(hwnd),
-                None,
-                Some(hinst),
-                None,
-            )
-            .unwrap();
-            // dark scroll bar
-            let _ = windows::Win32::UI::Controls::SetWindowTheme(log, w!("DarkMode_Explorer"), PCWSTR::null());
-            for h in [log, input] {
-                SendMessageW(h, WM_SETFONT, Some(WPARAM(body.0 as usize)), Some(LPARAM(1)));
-                // a little room inside the text boxes
-                SendMessageW(h, 0x00D3 /* EM_SETMARGINS */, Some(WPARAM(3)), Some(LPARAM(((s(6) << 16) | s(6)) as isize)));
-            }
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc_), hInstance: hinst, lpszClassName: class, ..Default::default() });
+            let hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED, class, w!("Momo"), WS_POPUP, 0, 0, 200, 30, None, None, Some(hinst), None).unwrap();
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA);
+            let input = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32), 0, 0, 200, 30, Some(hwnd), None, Some(hinst), None).unwrap();
             SendMessageW(input, 0x00C5 /* EM_LIMITTEXT */, Some(WPARAM(600)), None);
-            INPUT_HWND.store(input.0 as isize, Ordering::Relaxed);
-            let (ml, mt) = (size.0 - s(12) - s(30), size.1 - s(43));
-            for (i, v) in [ml, mt, ml + s(30), mt + s(30)].into_iter().enumerate() {
-                MIC[i].store(v, Ordering::Relaxed);
-            }
-            MIC_FONT.store(
-                CreateFontW(-s(15), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH.0 as u32, w!("Segoe MDL2 Assets")).0 as isize,
-                Ordering::Relaxed,
-            );
-            let mut chat = Chat { hwnd, log, input, open: false, history: load_history(), shown: String::new(), waiting: false, size, at: (i32::MIN, 0) };
-            // the last few lines of your talk, so the bubble picks up where you left it
-            let recent: Vec<(String, String)> = chat.history.iter().rev().take(6).rev().cloned().collect();
-            for (role, text) in recent {
-                chat.add(if role == "user" { "You:" } else { "Momo:" }, &text);
-            }
-            chat
+            let history = load_history();
+            let talk = history.iter().rev().take(20).rev().map(|(r, t)| (r == "user", t.clone())).collect();
+            let t = Instant::now();
+            Chat { hwnd, input, open: false, history, waiting: false, now: Now::Yours, talk, back: 0, pill: None, old: vec![], left: true, hint: String::new(), held: false, picked: None, choices: vec![], since: t, typed_at: t, mark: (0, 0), first: false, mouse: false, draft: String::new(), question: String::new(), said_at: t, seen_at: t, place: (0, 0, 0, 0) }
         }
     }
 
-    /// The line under the bubble: the setup's progress, or back to the usual hint ("").
-    pub fn progress(&self, h: &str) {
-        if !h.is_empty() && HINT.lock().is_ok_and(|s| *s == h) {
-            return;
-        }
-        if h.is_empty() {
-            self.set_hint(if self.waiting { "thinking\u{2026}" } else { READY });
-        } else {
-            self.set_hint(h);
-        }
+    fn fr(&self) -> bool {
+        crate::tasks::in_french(self.last_said())
     }
 
-    fn set_hint(&self, h: &str) {
-        if let Ok(mut s) = HINT.lock() {
-            *s = h.to_string();
-        }
-        unsafe {
-            let _ = InvalidateRect(Some(self.hwnd), None, true);
-        }
-    }
-
-    /// Puts these answers under the talk (none: they go away).
-    fn choices(&self, all: Vec<String>) {
-        let dpi = unsafe { GetDpiForSystem() } as i32;
-        let s = |v: i32| v * dpi / 96;
-        let row = if all.is_empty() { 0 } else { s(38) };
-        let (n, gap) = (all.len().max(1) as i32, s(8));
-        let w = (self.size.0 - s(24) - gap * (n - 1)) / n;
-        let top = self.size.1 - s(50) - s(32);
-        if let Ok(mut c) = CHOICES.lock() {
-            if c.is_empty() && all.is_empty() {
-                return;
-            }
-            *c = all
-                .into_iter()
-                .enumerate()
-                .map(|(i, l)| {
-                    let x = s(12) + i as i32 * (w + gap);
-                    (l, RECT { left: x, top, right: x + w, bottom: top + s(30) })
-                })
-                .collect();
-        }
-        unsafe {
-            let _ = SetWindowPos(self.log, None, 0, 0, self.size.0 - s(18), self.size.1 - s(34) - s(52) - row, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-            let _ = InvalidateRect(Some(self.hwnd), None, true);
+    /// How far a job is ("": it is over).
+    pub fn progress(&mut self, h: &str) {
+        if self.hint != h {
+            self.hint = h.into();
         }
     }
 
     /// The answer you clicked.
-    pub fn picked(&self) -> Option<String> {
-        PICKED.lock().ok()?.take()
+    pub fn picked(&mut self) -> Option<String> {
+        self.picked.take()
     }
 
-    /// Talking with the shortcut held down, as with the mic button.
-    pub fn hold(&self, on: bool) {
-        if MIC_HELD.swap(on, Ordering::Relaxed) != on {
+    /// Talking with the shortcut held down, as with the round button.
+    pub fn hold(&mut self, on: bool) {
+        if std::mem::replace(&mut self.held, on) != on {
             crate::voice::listen(on);
-            self.set_hint(if on { "listening\u{2026} let go when you're done" } else { "hmm, let me see\u{2026}" });
-        }
-    }
-
-    fn refresh(&self) {
-        let t = wide(&self.shown);
-        unsafe {
-            let _ = SetWindowTextW(self.log, PCWSTR(t.as_ptr()));
-            // scroll to the end
-            let n = self.shown.encode_utf16().count();
-            SendMessageW(self.log, 0x00B1 /* EM_SETSEL */, Some(WPARAM(n)), Some(LPARAM(n as isize)));
-            SendMessageW(self.log, 0x00B7 /* EM_SCROLLCARET */, None, None);
-        }
-    }
-
-    fn add(&mut self, who: &str, text: &str) {
-        if !self.shown.is_empty() {
-            self.shown.push_str("\r\n\r\n");
-        }
-        self.choices(if who == "Momo:" && asking() { answers(text) } else { vec![] });
-        let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-        self.shown.push_str(&format!("{who}  {text}"));
-        // keep the bubble's text short
-        if self.shown.len() > 12000 {
-            let cut = self.shown.len() - 9000;
-            let cut = (cut..self.shown.len()).find(|i| self.shown.is_char_boundary(*i)).unwrap_or(0);
-            self.shown.drain(..cut);
-        }
-        self.refresh();
-    }
-
-    /// Opens the bubble above Momo (feet at `feet`, `height` tall). `focus`: take the keyboard.
-    pub fn show(&mut self, feet: (f32, f32), height: f32, focus: bool) {
-        if self.shown.is_empty() {
-            let greet = if crate::brain::watching() {
-                "Hi! I'm here. Tell me what to do, or what to remember (\"notes\" shows it all). I can carry your files too: \"move report.pdf to Documents\", \"zip the folder School\"."
-            } else {
-                "Hi! I'm here. Tell me what to do, or what to remember. I can carry your files too: \"move report.pdf to Documents\", \"zip the folder School\"."
-            };
-            self.add("Momo:", greet);
-        }
-        self.open = true;
-        crate::brain::CHAT_OPEN.store(true, Ordering::Relaxed);
-        self.set_hint(if self.waiting { "thinking\u{2026}" } else { READY });
-        self.follow(feet, height);
-        unsafe {
-            if focus {
-                let _ = ShowWindow(self.hwnd, SW_SHOW);
-                let _ = SetForegroundWindow(self.hwnd);
-                let _ = SetFocus(Some(self.input));
-            } else {
-                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            self.since = Instant::now();
+            if on {
+                self.now = Now::Ears;
+            } else if self.now == Now::Ears {
+                // (else he has already said why he can't hear you)
+                self.now = Now::Thinks;
             }
         }
-        // (what was added while it was away: a hidden box doesn't scroll)
-        self.refresh();
+    }
+
+    fn typed(&self) -> String {
+        let mut b = [0u16; 700];
+        let n = unsafe { GetWindowTextW(self.input, &mut b) };
+        String::from_utf16_lossy(&b[..n.max(0) as usize])
+    }
+
+    fn has_keys(&self) -> bool {
+        unsafe { GetForegroundWindow() == self.hwnd }
+    }
+
+    fn take_keys(&self) {
+        unsafe {
+            let _ = SetForegroundWindow(self.hwnd);
+            let _ = SetFocus(Some(self.input));
+        }
+    }
+
+    fn add(&mut self, yours: bool, text: &str) {
+        let text = text.replace("\r\n", "\n");
+        self.choices = if !yours && asking() { answers(&text) } else { vec![] };
+        self.talk.push((yours, text.clone()));
+        if self.talk.len() > 60 {
+            self.talk.drain(..20);
+        }
+        self.back = 0;
+        self.since = Instant::now();
+        self.said_at = self.since;
+        if !yours {
+            self.draft = self.typed();
+            self.question = if self.choices.is_empty() { String::new() } else { text.clone() };
+            self.now = Now::His(text);
+        }
+    }
+
+    /// Something he says by himself: next to a question that is still open, or to what he said
+    /// a moment ago, not instead of it.
+    fn add_to(&mut self, text: &str) {
+        let before = match &self.now {
+            Now::His(t) if self.open && self.back <= 1 && self.said_at.elapsed() < Duration::from_secs(8) && !t.contains(text) => Some(t.clone()),
+            _ => None,
+        };
+        let open = (asking() && !self.choices.is_empty()).then(|| (self.question.clone(), self.choices.clone()));
+        self.add(false, text);
+        match (open, before) {
+            (Some((q, c)), _) if self.choices.is_empty() || self.question == q => {
+                self.choices = c;
+                self.question = if q.contains(text) { q } else { format!("{text}\n{q}") };
+                self.now = Now::His(self.question.clone());
+            }
+            (None, Some(t)) if self.choices.is_empty() => self.now = Now::His(format!("{t}\n{text}")),
+            _ => {}
+        }
+    }
+
+    /// Opens the pill next to Momo (feet at `feet`, `height` tall). `focus`: take the keyboard.
+    pub fn show(&mut self, feet: (f32, f32), height: f32, focus: bool) {
+        if focus && !self.open && !self.waiting && !asking() {
+            self.now = Now::Yours;
+            if self.talk.is_empty() {
+                let fr = self.fr();
+                self.add(false, if fr { "Salut ! Écris ici, ou garde le bouton rond appuyé pour me parler." } else { "Hi! Type here, or hold the round button to talk." });
+            }
+        }
+        self.open = true;
+        self.since = Instant::now();
+        crate::brain::CHAT_OPEN.store(true, Ordering::Relaxed);
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+        }
+        if focus {
+            self.take_keys();
+        }
+        self.follow(feet, height);
     }
 
     pub fn hide(&mut self) {
         self.open = false;
+        self.mouse = false;
+        // (never a microphone that stays on with nothing to see)
+        if std::mem::take(&mut self.held) {
+            crate::voice::listen(false);
+            self.now = Now::Yours;
+        }
         crate::brain::CHAT_OPEN.store(false, Ordering::Relaxed);
+        if let Some(mut g) = self.pill.take() {
+            g.leave();
+            self.old.push(g);
+        }
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
     }
 
-    /// keeps the bubble just above Momo (or below him near the top of the screen)
-    pub fn follow(&mut self, feet: (f32, f32), height: f32) {
-        if !self.open {
-            return;
+    /// Gone at once (a game fills the screen).
+    pub fn vanish(&mut self) {
+        self.hide();
+        self.old.clear();
+    }
+
+    fn picture(&mut self, keys: bool) -> Pill {
+        let typed = self.typed();
+        if typed.is_empty() {
+            self.draft.clear();
+            if self.now == Now::Yours && !self.question.is_empty() && asking() {
+                // you wiped your answer: his question is still there
+                self.now = Now::His(self.question.clone());
+            }
+        } else if typed != self.draft && matches!(self.now, Now::His(_)) {
+            // you started to type: it is your line again
+            self.now = Now::Yours;
+            self.back = 0;
         }
-        unsafe {
+        // (what you write while he thinks can be seen, and waits)
+        let ahead = self.now == Now::Thinks && self.waiting && !typed.is_empty() && typed != self.draft;
+        let blink = keys && self.typed_at.elapsed().as_millis() % 1060 < 530;
+        let mut p = Pill { sign: MIC, lit: self.held || crate::voice::LISTENING.load(Ordering::Relaxed), ..Default::default() };
+        let fr = self.fr();
+        match &self.now {
+            Now::Ears => {
+                p.words = if fr { "Je t'écoute…" } else { "I'm listening…" }.into();
+                p.quiet = true;
+            }
+            Now::Thinks if !ahead => {
+                p.dots = Some((self.since.elapsed().as_millis() / 260 % 3) as u8);
+                p.words = self.hint.clone();
+            }
+            Now::His(t) => {
+                let shown = self.back.checked_sub(1).and_then(|b| self.talk.iter().rev().nth(b));
+                match shown {
+                    Some((yours, t)) if self.back > 1 => p.words = if *yours { format!("{}: {t}", if fr { "Toi" } else { "You" }) } else { t.clone() },
+                    _ => {
+                        p.words = if self.choices.is_empty() { t.clone() } else { bare(t).to_string() };
+                        p.choices = self.choices.clone();
+                        if !self.hint.is_empty() {
+                            p.words.push_str(&format!("  {}", self.hint));
+                        }
+                    }
+                }
+            }
+            Now::Yours if typed.is_empty() => {
+                p.words = if fr { "Parle à Momo…" } else { "Talk to Momo…" }.into();
+                p.quiet = true;
+                p.caret = blink;
+            }
+            Now::Yours | Now::Thinks => {
+                // (Windows counts in halves of letters for some signs)
+                let (mut a, mut b) = (0u32, 0u32);
+                unsafe { SendMessageW(self.input, 0x00B0 /* EM_GETSEL */, Some(WPARAM(&mut a as *mut u32 as usize)), Some(LPARAM(&mut b as *mut u32 as isize))) };
+                let units: Vec<u16> = typed.encode_utf16().collect();
+                let n = |u: u32| String::from_utf16_lossy(&units[..(u as usize).min(units.len())]).chars().count();
+                let (a, b) = (n(a), n(b));
+                // (the end that moved is where the cursor is)
+                if (a, b) != self.mark {
+                    self.first = a != b && if b == self.mark.1 { true } else if a == self.mark.0 { false } else { self.first };
+                    self.mark = (a, b);
+                    self.typed_at = Instant::now();
+                }
+                let (from, to) = if self.first { (b, a) } else { (a, b) };
+                p.words = typed;
+                p.typing = Some((from, to));
+                p.caret = blink;
+                p.sign = SEND;
+                p.lit = !ahead;
+            }
+        }
+        p
+    }
+
+    /// Every frame: next to Momo, on the side with room, and what you do in it.
+    /// True: it went away by itself.
+    pub fn follow(&mut self, feet: (f32, f32), height: f32) -> bool {
+        self.old.retain_mut(|g| {
+            g.tick();
+            !g.gone()
+        });
+        if !self.open {
+            return false;
+        }
+        let keys = self.has_keys();
+        if let Some(g) = &mut self.pill {
+            let did = g.tick();
+            let mic = g.pressed.as_deref() == Some("sign");
+            let body = g.pressed.as_deref() == Some("body");
+            // (from where the mouse went down to where it is: that part is marked)
+            let at = (body || did.as_deref() == Some("body")).then(|| (g.letter(g.from), g.letter(g.point)));
+            let long = g.long();
+            let typed = self.typed();
+            let yours = self.now == Now::Yours && !typed.is_empty();
+            // kept down on the microphone: you talk
+            if mic && !self.mouse && !yours && !self.waiting {
+                self.mouse = true;
+                self.hold(true);
+            } else if self.mouse && !mic {
+                self.mouse = false;
+                self.hold(false);
+            }
+            if let Some((a, b)) = at.filter(|_| yours) {
+                let u = |n: usize| typed.chars().take(n).map(char::len_utf16).sum::<usize>();
+                let (a, b) = (u(a), u(b));
+                if body && !keys {
+                    self.take_keys();
+                }
+                self.first = b < a;
+                unsafe { SendMessageW(self.input, 0x00B1 /* EM_SETSEL */, Some(WPARAM(a.min(b))), Some(LPARAM(a.max(b) as isize))) };
+            }
+            match did.as_deref() {
+                Some("sign") if yours => unsafe {
+                    let _ = PostMessageW(Some(self.input), WM_KEYDOWN, WPARAM(VK_RETURN.0 as usize), LPARAM(0));
+                },
+                Some("body") => {
+                    // (a long text stays, to scroll in: typing makes it your line)
+                    if matches!(self.now, Now::His(_)) && self.choices.is_empty() && !long {
+                        self.now = Now::Yours;
+                        self.back = 0;
+                    }
+                    self.take_keys();
+                }
+                Some(c) => {
+                    if let Some(t) = c.strip_prefix('c').and_then(|i| i.parse::<usize>().ok()).and_then(|i| self.choices.get(i)) {
+                        self.picked = Some(t.clone());
+                    }
+                }
+                None => {}
+            }
+        }
+        // you went back to your work, and had the time to read it
+        let busy = keys || self.waiting || self.held || !self.hint.is_empty() || matches!(self.now, Now::Thinks | Now::Ears) || asking();
+        // (away from the PC, you can't have read it: that time doesn't count)
+        let gone = std::mem::replace(&mut self.seen_at, Instant::now()).elapsed();
+        if crate::brain::IDLE_SECS.load(Ordering::Relaxed) > 4 {
+            self.since = (self.since + gone).min(Instant::now());
+        }
+        if self.now == Now::Thinks && !self.waiting && self.since.elapsed() > Duration::from_secs(20) {
+            self.now = Now::Yours; // (his ears never answered)
+        }
+        let long = match &self.now {
+            Now::His(t) if t.starts_with('\u{23F0}') => 60_000,
+            Now::His(t) => 9_000 + 70 * t.chars().count() as u64,
+            _ => 6_000,
+        };
+        if busy {
+            self.since = if matches!(self.now, Now::Thinks) { self.since } else { Instant::now() };
+        } else if self.since.elapsed() > Duration::from_millis(long) {
+            self.hide();
+            return true;
+        }
+        let p = self.picture(keys);
+        let (w, h) = match &self.pill {
+            Some(g) if g.shows(&p) => (g.w, g.h),
+            _ => pill_size(&p),
+        };
+        let (x, y) = unsafe {
             let mon = MonitorFromPoint(POINT { x: feet.0 as i32, y: feet.1.max(0.0) as i32 }, MONITOR_DEFAULTTONEAREST);
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             let _ = GetMonitorInfoW(mon, &mut mi);
             let wa = mi.rcWork;
-            let gap = (height * 0.15) as i32;
-            let mut y = feet.1 as i32 - height as i32 - gap - self.size.1;
-            if y < wa.top {
-                y = feet.1 as i32 + gap;
+            let gap = (height * 0.62) as i32;
+            let (l, r) = (feet.0 as i32 - gap - w, feet.0 as i32 + gap);
+            if self.left && l < wa.left + 6 || !self.left && r + w > wa.right - 6 {
+                self.left = !self.left && l >= wa.left + 6;
             }
-            let y = y.clamp(wa.top, (wa.bottom - self.size.1).max(wa.top));
-            let x = (feet.0 as i32 - self.size.0 / 2).clamp(wa.left, (wa.right - self.size.0).max(wa.left));
-            if self.at.0 == i32::MIN || (x - self.at.0).abs() > 2 || (y - self.at.1).abs() > 2 {
-                self.at = (x, y);
-                let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+            // one line stands at his cheek; more lines grow upwards
+            let one = (40.0 * windows::Win32::UI::HiDpi::GetDpiForSystem() as f32 / 96.0) as i32;
+            let y = feet.1 as i32 - (height * 0.5) as i32 + one / 2 - h;
+            (if self.left { l } else { r }.clamp(wa.left + 6, (wa.right - w - 6).max(wa.left + 6)), y.clamp(wa.top + 6, (wa.bottom - h).max(wa.top + 6)))
+        };
+        match &mut self.pill {
+            Some(g) => {
+                // (he breathes and sways: only a real step moves it)
+                let (ox, oy, ow, oh) = g.rect();
+                let near = (x + if self.left { w } else { 0 } - ox as i32 - if self.left { ow as i32 } else { 0 }).abs() <= 2 && (y + h - oy as i32 - oh as i32).abs() <= 2;
+                let at = if near { (if self.left { ox as i32 + ow as i32 - w } else { ox as i32 }, oy as i32 + oh as i32 - h) } else { (x, y) };
+                g.say(p, at);
+            }
+            None => {
+                self.pill = Glass::pill(p, (x, y));
             }
         }
+        let place = (x, y, w, h.min(60));
+        if place != self.place {
+            self.place = place;
+            // (where Windows puts its own typing windows)
+            let _ = unsafe { SetWindowPos(self.hwnd, None, x, y, w, place.3, SWP_NOZORDER | SWP_NOACTIVATE) };
+        }
+        false
     }
 
-    /// A key went down in the bubble (from the main message loop). True: it was handled.
+    /// A key went down in the pill (from the main message loop). Some: it was handled.
     pub fn key(&mut self, msg: &MSG) -> Option<String> {
-        if msg.message != WM_KEYDOWN || (msg.hwnd != self.input && msg.hwnd != self.log && msg.hwnd != self.hwnd) {
+        if msg.message != WM_KEYDOWN || (msg.hwnd != self.input && msg.hwnd != self.hwnd) {
             return None;
         }
+        self.typed_at = Instant::now();
+        let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
         match VIRTUAL_KEY(msg.wParam.0 as u16) {
             VK_ESCAPE => {
                 self.hide();
                 Some(String::new())
             }
-            VK_RETURN if msg.hwnd == self.input => {
-                let mut b = [0u16; 700];
-                let n = unsafe { GetWindowTextW(self.input, &mut b) };
-                let text = String::from_utf16_lossy(&b[..n.max(0) as usize]).trim().to_string();
+            VK_RETURN if self.waiting => Some(String::new()),
+            // a line you had begun before he spoke comes back first
+            VK_RETURN | VK_LEFT | VK_RIGHT | VK_HOME | VK_END | VK_BACK if matches!(self.now, Now::His(_)) && !self.typed().is_empty() => {
+                self.now = Now::Yours;
+                self.back = 0;
+                Some(String::new())
+            }
+            k @ (VK_PRIOR | VK_NEXT) if matches!(self.now, Now::His(_)) => {
+                if let Some(g) = &mut self.pill {
+                    g.wheel(if k == VK_PRIOR { 4.0 } else { -4.0 });
+                }
+                Some(String::new())
+            }
+            VK_RETURN => {
+                let text = self.typed().trim().to_string();
                 unsafe {
                     let _ = SetWindowTextW(self.input, w!(""));
                 }
                 Some(text)
             }
+            // what was said before
+            k @ (VK_UP | VK_DOWN) if !self.waiting && self.typed().is_empty() && !self.talk.is_empty() => {
+                if k == VK_UP {
+                    self.back = (self.back + if matches!(self.now, Now::His(_)) && self.back == 0 { 2 } else { 1 }).min(self.talk.len());
+                } else {
+                    self.back = self.back.saturating_sub(1);
+                }
+                self.now = match self.talk.iter().rev().nth(self.back.max(1) - 1) {
+                    Some((_, t)) if self.back > 0 => Now::His(t.clone()),
+                    _ => Now::Yours,
+                };
+                Some(String::new())
+            }
+            // his words, copied
+            VIRTUAL_KEY(0x43) if ctrl && self.typed().is_empty() => {
+                if let Now::His(t) = &self.now {
+                    crate::paste::put_text(t);
+                }
+                Some(String::new())
+            }
             _ => None,
         }
     }
 
-    /// what you typed: shows it and asks the brain (or answers right here)
+    /// what you typed: asks the brain (or answers right here)
     pub fn send(&mut self, text: &str) {
         if text.is_empty() || self.waiting {
             return;
         }
-        self.add("You:", text);
+        self.add(true, text);
         let low = text.to_lowercase();
         let low = low.trim_matches(|c: char| !c.is_alphanumeric());
         if matches!(low, "notes" | "my notes" | "show notes" | "reminders" | "list" | "todo" | "todos") {
             let list = crate::brain::store().listing(40);
-            let shown = if list.is_empty() { "I haven't written anything down yet.".to_string() } else { format!("Here's what I have:\r\n{list}") };
-            self.add("Momo:", &shown);
+            let fr = self.fr();
+            let t = |a: &str, b: &str| if fr { b } else { a }.to_string();
+            self.add(false, &if list.is_empty() { t("I haven't written anything down yet.", "Je n'ai encore rien noté.") } else { t("Here's what I have:\n", "Voilà ce que j'ai :\n") + &list });
             return;
         }
         self.history.push(("user".into(), text.to_string()));
         save_history(&self.history);
         self.waiting = true;
-        self.add("Momo:", "\u{2026}");
-        self.set_hint("thinking\u{2026}");
+        self.now = Now::Thinks;
         crate::brain::ask(self.history.clone(), false);
     }
 
     /// his answer arrived
     pub fn reply(&mut self, text: &str) {
         self.waiting = false;
-        // replace the "…"
-        if self.shown.ends_with("Momo:  \u{2026}") {
-            let n = self.shown.len() - "Momo:  \u{2026}".len();
-            self.shown.truncate(n);
-            self.shown = self.shown.trim_end().to_string();
-        }
-        self.add("Momo:", text);
-        self.history.push(("assistant".into(), text.to_string()));
-        if self.history.len() > 40 {
-            self.history.drain(..self.history.len() - 40);
-        }
-        save_history(&self.history);
-        self.set_hint(READY);
+        self.reply_quiet(text);
     }
 
-    /// a question from Desktop Hub's island: answered there, kept in the talk (bubble stays shut)
+    /// a question from Desktop Hub's island: answered there, kept in the talk (the pill stays shut)
     pub fn ask_quiet(&mut self, text: &str) {
-        self.add("You:", text);
+        self.add(true, text);
         self.history.push(("user".into(), text.to_string()));
         save_history(&self.history);
         crate::brain::ask(self.history.clone(), true);
     }
 
-    /// the answer to an island question: into the talk, without touching the bubble's state
+    /// the answer to an island question: into the talk
     pub fn reply_quiet(&mut self, text: &str) {
-        self.add("Momo:", text);
+        self.add(false, text);
+        self.keep(text);
+    }
+
+    fn keep(&mut self, text: &str) {
         self.history.push(("assistant".into(), text.to_string()));
         if self.history.len() > 40 {
             self.history.drain(..self.history.len() - 40);
@@ -562,20 +548,24 @@ impl Chat {
     /// forget the talk (from his memory page)
     pub fn clear_history(&mut self) {
         self.history.clear();
+        crate::banter::forget_all();
         save_history(&self.history);
-        self.shown.clear();
-        self.choices(vec![]);
-        self.refresh();
+        self.talk.clear();
+        self.choices.clear();
+        self.question.clear();
+        self.back = 0;
+        self.now = Now::Yours;
     }
 
-    /// his ears are done: back to the usual hint
-    pub fn ready(&self) {
-        self.set_hint(if self.waiting { "thinking\u{2026}" } else { READY });
+    /// his ears are done
+    pub fn ready(&mut self) {
+        self.now = if self.waiting { Now::Thinks } else { Now::Yours };
     }
 
     /// how an errand went: kept in the talk
     pub fn tell_kept(&mut self, text: &str) {
-        self.reply_quiet(text);
+        self.add_to(text);
+        self.keep(text);
     }
 
     /// your last words (for the language he speaks)
@@ -585,7 +575,7 @@ impl Chat {
 
     /// something he wants to tell you (a reminder, a note he took)
     pub fn tell(&mut self, text: &str) {
-        self.add("Momo:", text);
+        self.add_to(text);
     }
 }
 
@@ -625,5 +615,98 @@ mod tests {
         assert_eq!(answers("J'y vais ? (oui / non)"), ["Oui", "Non"]);
         assert_eq!(answers("Which one?\n1. a\n2. b\n3. c"), ["1", "2", "3"]);
         assert!(answers("All good (for now)").is_empty() && answers("ok").is_empty());
+        assert_eq!(bare("Shall I? (yes / no)"), "Shall I?");
+        assert_eq!(bare("All good (for now)"), "All good (for now)");
+    }
+
+    /// With real windows, so alone: APPDATA and MOMO_HOME in a throw-away folder (HOME/Desktop/Mess
+    /// with a file in it), then `cargo test the_whole_pill -- --ignored`.
+    #[test]
+    #[ignore]
+    fn the_whole_pill() {
+        use std::path::PathBuf;
+        let home = PathBuf::from(std::env::var_os("MOMO_HOME").expect("a throw-away MOMO_HOME"));
+        assert!(std::env::var("APPDATA").unwrap().contains("scratchpad"));
+        let mut c = Chat::new();
+        let at = (900.0, 700.0);
+        let step = |c: &mut Chat| unsafe {
+            for _ in 0..3 {
+                let mut m = MSG::default();
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&m);
+                }
+                c.follow(at, 180.0);
+            }
+        };
+        let write = |c: &Chat, t: &str| unsafe {
+            let _ = SetWindowTextW(c.input, &windows::core::HSTRING::from(t));
+        };
+        let mouse = |c: &Chat, m: u32, right: i32, up: i32| {
+            let g = c.pill.as_ref().unwrap();
+            let k = unsafe { windows::Win32::UI::HiDpi::GetDpiForSystem() } as f32 / 96.0;
+            let (x, y) = (g.w - (right as f32 * k) as i32, g.h - (up as f32 * k) as i32);
+            unsafe { SendMessageW(g.window(), m, None, Some(LPARAM(((y as u16 as u32) << 16 | x as u16 as u32) as isize))) };
+        };
+        let his = |c: &Chat| if let Now::His(t) = &c.now { t.clone() } else { "-".into() };
+        // a line half written stays, and does not hide what he says
+        c.show(at, 180.0, false);
+        write(&c, "half a li");
+        step(&mut c);
+        c.tell("\u{23F0} One");
+        c.tell("\u{23F0} Two");
+        step(&mut c);
+        assert_eq!(his(&c), "\u{23F0} One\n\u{23F0} Two");
+        write(&c, "half a lin");
+        step(&mut c);
+        assert!(c.now == Now::Yours && c.typed() == "half a lin");
+        write(&c, "");
+        // a question: it survives other news and a wiped answer
+        c.now = Now::Yours;
+        c.said_at = Instant::now() - Duration::from_secs(30);
+        let q = crate::tasks::tidy_this(&home.join("Desktop").join("Mess"), false);
+        c.tell(&q);
+        c.tell("News");
+        step(&mut c);
+        assert!(his(&c).starts_with("News\n") && c.choices == ["Yes", "No"], "{}", his(&c));
+        write(&c, "n");
+        step(&mut c);
+        assert!(c.now == Now::Yours);
+        write(&c, "");
+        step(&mut c);
+        assert!(his(&c).starts_with("News\n"));
+        // the microphone, on the taller pill: let go outside, and closed while it is on
+        mouse(&c, WM_LBUTTONDOWN, 20, 58);
+        step(&mut c);
+        assert!(c.held && c.now == Now::Ears, "listens");
+        mouse(&c, WM_LBUTTONUP, 20, 400);
+        step(&mut c);
+        assert!(!c.held && c.now == Now::Thinks, "stops");
+        c.ready();
+        step(&mut c);
+        mouse(&c, WM_LBUTTONDOWN, 20, 58);
+        step(&mut c);
+        c.tell("No microphone here");
+        mouse(&c, WM_LBUTTONUP, 20, 400);
+        step(&mut c);
+        assert!(!c.held && his(&c).contains("No microphone"), "{}", his(&c));
+        mouse(&c, WM_LBUTTONDOWN, 20, 58);
+        step(&mut c);
+        assert!(c.held);
+        c.vanish();
+        assert!(!c.held && c.pill.is_none() && c.old.is_empty());
+        // down on one thing and up on another is no click
+        crate::care::drop_questions();
+        c.show(at, 180.0, false);
+        let q = crate::tasks::tidy_this(&home.join("Desktop").join("Mess"), false);
+        c.tell(&q);
+        step(&mut c);
+        mouse(&c, WM_LBUTTONDOWN, 60, 24);
+        mouse(&c, WM_LBUTTONUP, 280, 24);
+        step(&mut c);
+        assert_eq!(c.picked(), None);
+        mouse(&c, WM_LBUTTONDOWN, 280, 24);
+        mouse(&c, WM_LBUTTONUP, 280, 24);
+        step(&mut c);
+        assert_eq!(c.picked().as_deref(), Some("Yes"));
     }
 }

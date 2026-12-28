@@ -128,6 +128,10 @@ pub struct Scene {
 pub const CONFETTI: &[&str] = &["conf_r", "conf_b", "conf_y", "conf_l", "star"];
 
 pub const SCENES: &[Scene] = &[
+    // ---- you were rude
+    Scene { name: "sulk", steps: &[("surprised", 0.0), ("sit_down", 0.0), ("sit", 5.0), ("stand_up", 0.0)], prop: None, flow: None, end: &[] },
+    // ---- he draws on the desktop (the drawing: flight.rs)
+    Scene { name: "doodle", steps: &[("think", 0.0), ("play", 0.0), ("play", 0.0), ("happy", 0.0)], prop: Some(("pencil", Move::Sweep)), flow: None, end: &["star"] },
     // ---- by himself, when nothing happens
     Scene { name: "sweep", steps: &[("stand_up", 0.0), ("walk", 5.0), ("happy", 0.0)], prop: Some(("broom", Move::Sweep)), flow: Some((&["dust", "puff"], 0.13, Flow::Spray)), end: &["star"] },
     Scene { name: "code", steps: &[("sit_down", 0.0), ("read", 9.0), ("happy", 0.0)], prop: Some(("laptop", Move::Still)), flow: Some((&["zero", "one"], 0.22, Flow::Rise)), end: &["bulb"] },

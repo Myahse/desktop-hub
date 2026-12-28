@@ -87,10 +87,10 @@ thrown. Turn him on with the **Shijima** widget → **Let them out**. He hides d
 
 | Feature | How it works |
 |---|---|
-| **Chat** | Click him and type; he answers in a bubble. The chat is kept between restarts. |
+| **Chat** | Click him and type; he answers in the same small pill beside him. The chat is kept between restarts. |
 | **Doing things** | Files, apps, web search, sound, music, brightness, dark mode, timers, sleep and more, also several in one sentence. He asks before anything that can't be taken back. |
 | **Learning** | "When I say cinema, open Netflix". Kept on this PC. |
-| **Notes and reminders** | "Remind me to call Sam tomorrow at 6pm": he notes it and reminds you on time (bubble and island). |
+| **Notes and reminders** | "Remind me to call Sam tomorrow at 6pm": he notes it and reminds you on time (beside him and on the island). |
 | **Watching (opt-in)** | Reads new messages, emails and the screen every few minutes for plans and dates, and notes them. Switch it off in his right-click menu. Never reads password fields. |
 | **Memory page** | Right-click → **What I remember…**: edit, finish or delete notes, clear the chat. |
 | **Nudges** | After 1 h 40 of work without a break, he asks you to stretch. |
@@ -176,6 +176,65 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 ## New in 0.3.18
 
 - **Low-memory warning** in the island: when free RAM stays under 3 GB (a tenth of the RAM on smaller PCs), it says how much is left and which app uses the most; click it to free some. At most every 15 minutes, never over a full-screen app.
+
+## New in 0.3.29
+
+- **A simpler chat**: the big dark bubble is gone. Click Momo and one small light pill opens beside
+  him: you type in it, and his answer comes in the same place. Hold the round button to speak. Up
+  shows what was said before, Esc closes it, and it goes away by itself when you go on working.
+- **Learn to code**: a new window, **Code**, teaches Python from zero. Forty small steps in eight
+  chapters, from your first `print` to a guessing game and a quiz: a few plain words, an example,
+  then your turn. Write in the editor (colours, line numbers, brackets that close themselves, undo),
+  press Run or F5, and it checks by running your program, also with other things typed in. When
+  something goes wrong it marks the line and says it in plain words. *Hint* helps a little at a
+  time, *Ask Momo* reads your program and says what he sees, and he cheers when a step is right.
+  *Free play* is a page of your own. Your programs run on this PC in an empty folder that is
+  deleted afterwards, with limits on time and memory, and *Stop* ends them at once. It needs
+  Python 3.8 or newer (free, python.org); without it, the window says where to get it. Open it from
+  the Hub, Learn, the tray menu, by typing "code" in the search, or tell Momo "teach me to code".
+- **Momo fixes your writing**: click in what you are writing (or mark a part) and tell him "fix my
+  writing", or right-click him → *Fix my writing*. He shows his version first. *Use it*, and your
+  words swirl off the page into him and come back right; Ctrl+Z brings the old ones back. Also
+  "make it more formal", "friendlier", "shorter", "translate this to French". When you have been
+  writing for a while and pause, he may ask if he should; he knows that you type, never what, until
+  you say yes. Never in a password box. Bold text and links in the part he changes become plain.
+- **He finds what matters to you**: on a long page, ask "what does this page say about Lux?", "what
+  matters here?" (he goes by what you told him you like or play) or "sum up this page". You get a
+  small card with only those lines; *Show me where* scrolls there and circles them.
+- **His writing brain** is a one-time download of 1.2 GB (Qwen3.5 2B with llama.cpp), which he asks
+  for the first time you need it. It works without internet, nothing you write leaves this PC, and
+  it uses memory only for the seconds he is writing.
+- **Files in his hands**: drop a picture, a video, a sound, a PDF or a folder on Momo, and choose:
+  smaller, under 10 MB for Discord, cut out the background, read the text in it, another format,
+  zip or unzip. A messy folder he can tidy: he says what goes where, and starts after
+  your yes. You see before and after, with *Undo*. Your own file is never changed. Or just say
+  "cut out cat.jpg".
+- **Study mode**: "study for 25 minutes" and pick what distracts you. Momo sits on a little red
+  clock and closes the social media, video or game you open meanwhile. Click the clock to stop. Ask
+  "can I take a break?", and see if you have earned it. He adds up your day.
+- **A real conversation**: with his writing brain on the PC, Momo talks about anything, in English
+  or French, follows what you said before, and still does what you order in the middle of it. He
+  remembers what you tell him about your life ("I have an interview on Friday") and may ask how it
+  went. "What do you know about me?" shows it, "forget what I told you" erases it; it stays on this
+  PC, and nothing that looks like a password is kept. Say "learn to talk" if he can't yet. He is a
+  small brain: names, dates and numbers he offers to look up instead of guessing.
+- **He does it instead of offering**: say it your way ("check my text on Word and fix it if needed",
+  "my paragraphs are a mess") and he starts. "Read it" shows what he sees in your window, with
+  *Fix it* and *Structure* right there. "Do it" or "yes" goes on with what you were talking about,
+  and what he can't do, he says so.
+- **Enhance a picture**: "enhance my picture" (he proposes your newest one) or drop it on him. Light,
+  colours, grain and sharpness, and a small one becomes twice as big. Nothing is made up: what is
+  really out of focus stays soft. Your own file is never changed.
+- **He plays**: he sinks behind the taskbar with only his ears and eyes showing ("go hide"), draws a
+  heart, a star, a flower, a sun or a house on the desktop ("draw me a flower"; by himself only when
+  the desktop is empty), sulks when you are rude, and goes off to hide if you click him five times.
+- **Ten new lyric looks**, fifteen in all, in the colours of each cover:
+  **Neon** (tubes on a brick wall that light up word by word over a wet street), **Record** (the
+  words run in the grooves of a turning record), **Waves** (they swim), **Comic** (they burst out of
+  the page), **Film** (slow and wide, out of focus behind), **Lights** (a board of lamps with the
+  music as bars), **Ball** (they go round a glossy ball, the line circling it), **Marker** (a page
+  of lyrics, a marker following the song), **Dots** (one word at a time over drifting printed dots)
+  and **Keyboard** (your own keyboard's letters light up as the words are typed).
 
 ## New in 0.3.28
 

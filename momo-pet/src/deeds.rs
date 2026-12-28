@@ -24,6 +24,8 @@ pub enum Deed {
     Lock,
     Report,
     Party,
+    /// to the Code window: Python from zero
+    Learn,
 }
 
 /// What came of it: what he says, and the scene he plays (fx.rs).
@@ -39,7 +41,7 @@ fn timers() -> std::sync::MutexGuard<'static, Vec<(Instant, u32, bool)>> {
 }
 
 /// Seconds: "10 minutes", "1 h 30", "half an hour", "90 s".
-fn span(low: &str) -> Option<u32> {
+pub fn span(low: &str) -> Option<u32> {
     if ["half an hour", "half hour", "demi heure"].iter().any(|s| low.contains(s)) {
         return Some(1800);
     }
@@ -158,6 +160,9 @@ pub fn read(text: &str) -> Option<Deed> {
         || (has(&["space", "storage", "place"]) && has(&["how", "combien"]) && has(&["left", "free", "reste", "disk", "disque"]))
     {
         return Some(Deed::Report);
+    }
+    if is(&["teach me to code", "teach me how to code", "teach me coding", "teach me python", "teach me programming", "teach me to program", "learn to code", "learn coding", "learn python", "i want to learn to code", "i want to learn how to code", "i want to learn coding", "i want to learn python", "i want to code", "let s code", "lets code", "help me learn to code", "help me learn python", "help me learn coding", "open code", "open the code window", "coding lesson", "python lesson", "apprends moi a coder", "apprends moi le python", "apprends moi python", "apprends moi a programmer", "je veux apprendre a coder", "je veux apprendre python", "je veux apprendre le python", "je veux apprendre a programmer", "je veux coder", "on code", "apprendre a coder"]) {
+        return Some(Deed::Learn);
     }
     is(&["party", "lets party", "let s party", "celebrate", "dance", "dance for me", "danse", "fais la fete", "fete", "on fait la fete"]).then_some(Deed::Party)
 }
@@ -307,6 +312,13 @@ pub fn act(d: Deed, fr: bool, before: &dyn Fn()) -> Done {
             Err(_) => sorry("lock"),
         },
         Deed::Report => say(report(fr) + &crate::care::check(fr), "report"),
+        Deed::Learn => {
+            if crate::ws::to_hub(serde_json::json!({ "do": "code" })) {
+                say(t("Let's go! I'll sit beside you. Press \"Ask Momo\" when you're stuck.".into(), "C'est parti ! Je m'assois à côté de toi. Appuie sur « Ask Momo » si tu bloques.".into()), "code")
+            } else {
+                say(t("The lessons are in Desktop Hub's Code window, and I can't reach Desktop Hub just now.".into(), "Les leçons sont dans la fenêtre Code de Desktop Hub, et je n'arrive pas à le joindre pour l'instant.".into()), "")
+            }
+        }
         Deed::Party => say(t("Party time!".into(), "C'est la fête !".into()), "party"),
     }
 }
@@ -453,6 +465,9 @@ mod tests {
             ("how is my pc?", Deed::Report),
             ("il reste combien de batterie ?", Deed::Report),
             ("let's party", Deed::Party),
+            ("teach me to code", Deed::Learn),
+            ("can you teach me python?", Deed::Learn),
+            ("apprends-moi à coder", Deed::Learn),
             ("what's using my RAM?", Deed::Report),
             ("free some memory", Deed::Report),
             ("why is my pc so slow", Deed::Report),

@@ -34,7 +34,7 @@ pub mod th {
 
 static GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-/// "Glass windows": the Hub, Music, Games and Tasks let what is behind them show, frosted.
+/// "Glass windows": the Hub, Music, Games, Tasks and Code let what is behind them show, frosted.
 pub fn glass() -> bool {
     GLASS.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -477,6 +477,7 @@ pub struct Input {
     pub chars: Vec<char>,
     pub keys: Vec<u16>,
     pub ctrl: bool,
+    pub shift: bool,
 }
 
 impl Input {

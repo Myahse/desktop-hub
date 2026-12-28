@@ -533,7 +533,7 @@ pub fn clean(name: &str) -> Option<String> {
 }
 
 /// This path, or "name (2)"... when it is taken.
-fn free(p: &Path) -> PathBuf {
+pub fn free(p: &Path) -> PathBuf {
     if std::fs::symlink_metadata(p).is_err() {
         return p.into();
     }

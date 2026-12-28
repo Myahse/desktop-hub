@@ -66,6 +66,8 @@ pub enum Heard {
     Go(Job, String),
     /// yes: this order of yours, then
     Order(String),
+    /// yes: this one in his paws
+    Paws(PathBuf, crate::crafts::Craft, bool),
 }
 
 enum Pending {
@@ -84,6 +86,8 @@ enum Pending {
     Clear(Vec<u64>, bool),
     /// shall he do that? (you asked how)
     Order(String, bool),
+    /// is it this picture you mean?
+    Paws(PathBuf, crate::crafts::Craft, bool),
 }
 
 static PENDING: Mutex<Option<(Pending, Instant)>> = Mutex::new(None);
@@ -142,7 +146,7 @@ pub fn in_french(text: &str) -> bool {
 pub fn is_yes(text: &str) -> bool {
     let l = text.trim().to_lowercase();
     let l = l.trim_matches(|c: char| !c.is_alphanumeric());
-    matches!(l, "yes" | "y" | "ok" | "okay" | "sure" | "go" | "yes please" | "do it" | "oui" | "ouais" | "d'accord" | "vas-y" | "si" | "sí" | "ja" | "نعم")
+    matches!(l, "yes" | "y" | "ok" | "okay" | "sure" | "go" | "yes please" | "do it" | "do it please" | "please do" | "please do it" | "yes do it" | "yes, do it" | "ok do it" | "just do it" | "do that" | "go ahead" | "go on" | "yeah" | "yep" | "yup" | "of course" | "oui stp" | "fais le" | "fais-le" | "oui fais le" | "vas y" | "allez" | "bien sûr" | "oui" | "ouais" | "d'accord" | "vas-y" | "si" | "sí" | "ja" | "نعم")
 }
 
 pub fn is_no(low: &str) -> bool {
@@ -175,7 +179,7 @@ pub fn quick(text: &str) -> Option<Heard> {
         let fr = match &p {
             Pending::Which(a, ..) | Pending::Where(a) | Pending::Name(a) => a.fr,
             Pending::Sure(j) => j.fr,
-            Pending::Pc(_, fr) | Pending::Learn(.., fr) | Pending::Order(_, fr) | Pending::Clear(_, fr) => *fr,
+            Pending::Pc(_, fr) | Pending::Learn(.., fr) | Pending::Order(_, fr) | Pending::Paws(_, _, fr) | Pending::Clear(_, fr) => *fr,
         };
         if is_no(&low) {
             return Some(Heard::Say(t(fr, "Okay, I won't touch anything.", "D'accord, je ne touche à rien.")));
@@ -189,6 +193,7 @@ pub fn quick(text: &str) -> Option<Heard> {
                 return Some(Heard::Say(t(fr, "\u{2713} Done: they're off your list.", "\u{2713} C'est fait : ils ne sont plus sur ta liste.")));
             }
             Pending::Order(o, _) if is_yes(text) => return Some(Heard::Order(o)),
+            Pending::Paws(p, c, fr) if is_yes(text) => return Some(Heard::Paws(p, c, fr)),
             Pending::Learn(said, order, fr) if is_yes(text) => {
                 let ok = crate::order::learn(&said, &order);
                 return Some(Heard::Say(if ok { t(fr, "\u{2713} Learned! I'll remember.", "\u{2713} Appris ! Je m'en souviendrai.") } else { t(fr, "I couldn't write that down.", "Je n'ai pas pu le noter.") }));
@@ -214,8 +219,14 @@ pub fn quick(text: &str) -> Option<Heard> {
     if let Some(dir) = to_tidy(&low) {
         return Some(tidy(&Hands::new(), dir, speaks_french(&low, fr)));
     }
-    // "yes" to nothing he asked: never let the model make something of that
-    if low.split(' ').count() <= 3 && is_yes(text) {
+    if is_no(&low) && crate::banter::not_that() {
+        return Some(Heard::Say(t(fr, "Okay! \u{1F43E}", "D'accord ! \u{1F43E}")));
+    }
+    // "do it": what you were just talking about
+    if is_yes(text) {
+        if let Some(h) = crate::banter::go_on(text) {
+            return Some(h);
+        }
         return Some(Heard::Say(t(fr, "Yes to what? \u{1F43E} I wasn't waiting for an answer: tell me what you'd like me to do.", "Oui à quoi ? \u{1F43E} Je n'attendais pas de réponse : dis-moi ce que je dois faire.")));
     }
     let undo = matches!(low.as_str(), "undo" | "undo it" | "undo that" | "undo this" | "put it back" | "put them back" | "annule" | "annule ca" | "defais ca" | "remets le" | "remets la" | "remets les" | "remets le a sa place");
@@ -244,6 +255,14 @@ pub fn offers(order: String, fr: bool) -> String {
     s
 }
 
+/// "Enhance my picture", without its name: this one?
+pub fn asks_which(p: PathBuf, c: crate::crafts::Craft, fr: bool) -> String {
+    let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let s = t(fr, &format!("Your newest one is \"{name}\". That one? (yes / no) Or drop another on me!"), &format!("Ta plus récente est « {name} ». Celle-là ? (oui / non) Ou dépose-en une autre sur moi !"));
+    wait_for(Pending::Paws(p, c, fr));
+    s
+}
+
 /// He didn't get `said`, then did get `order`: is it the same?
 pub fn asks_to_learn(said: String, order: String, fr: bool) -> String {
     let s = t(fr, &format!("I didn't get \"{said}\" before. Next time, shall it mean \"{order}\"? (yes / no)"), &format!("Je n'avais pas compris « {said} ». La prochaine fois, ça veut dire « {order} » ? (oui / non)"));
@@ -253,8 +272,17 @@ pub fn asks_to_learn(said: String, order: String, fr: bool) -> String {
 
 /// He made this himself (a picture of the screen): "undo" and "zip it" know it.
 pub fn made(p: PathBuf) {
-    lock(&DONE).push(vec![Undo::Made(p.clone())]);
-    *lock(&LAST) = vec![p];
+    made_all(vec![p]);
+}
+
+pub fn made_all(v: Vec<PathBuf>) {
+    lock(&DONE).push(v.iter().cloned().map(Undo::Made).collect());
+    *lock(&LAST) = v;
+}
+
+/// What the last thing was about ("it").
+pub fn last() -> Vec<PathBuf> {
+    lock(&LAST).clone()
 }
 
 /// "tidy up my downloads", "range le bureau": the folder's name, when that is all you say.
@@ -285,7 +313,28 @@ fn kind(p: &Path, fr: bool) -> Option<&'static str> {
 
 /// Looks what there is to tidy, and asks. Folders, shortcuts and what he doesn't know stay.
 fn tidy(h: &Hands, dir: String, fr: bool) -> Heard {
-    let Some(at) = h.known(&dir) else { return Heard::NotMine };
+    match h.known(&dir) {
+        Some(at) => tidy_at(h, at, fr),
+        None => Heard::NotMine,
+    }
+}
+
+/// A folder put into his paws: what he would do with what lies in it (a question, or why not).
+pub fn tidy_this(at: &Path, fr: bool) -> String {
+    // (a "yes" after this is about this folder, nothing older)
+    crate::care::drop_questions();
+    crate::brain::drop_rest();
+    let h = Hands::new();
+    if h.may(at).is_err() {
+        return t(fr, "I'd better not touch that folder.", "Ce dossier-là, je préfère ne pas y toucher.");
+    }
+    match tidy_at(&h, at.to_path_buf(), fr) {
+        Heard::Say(s) => s,
+        _ => String::new(),
+    }
+}
+
+fn tidy_at(h: &Hands, at: PathBuf, fr: bool) -> Heard {
     let what: Vec<PathBuf> = h.all(&at, "*").into_iter().filter(|p| p.is_file() && kind(p, fr).is_some() && h.may_take(p).is_ok()).take(500).collect();
     let place = h.say(&at);
     if what.is_empty() {
@@ -1282,6 +1331,7 @@ mod tests {
             Heard::Go(j, _) => format!("GO {j:?}"),
             Heard::NotMine => "not mine".into(),
             Heard::Order(o) => o,
+            Heard::Paws(p, c, _) => format!("PAWS {p:?} {c:?}"),
         }
     }
 

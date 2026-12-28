@@ -50,7 +50,7 @@ const ISLAND: [(&str, &str, &str, bool); 4] = [
 ];
 
 const LOOK: [(&str, &str, &str, bool); 10] = [
-    ("hubGlass", "Glass windows", "The Hub, Music, Games and Tasks let your desktop show through", true),
+    ("hubGlass", "Glass windows", "The Hub, Music, Games, Tasks and Code let your desktop show through", true),
     ("musicOpens", "Open Music when a song plays", "Closed, it stays closed until the music stops", true),
     ("ambient", "Music colours", "The bar glows in the album's colours", true),
     ("lyrics", "Live lyrics", "In the island and the player", true),
@@ -189,18 +189,27 @@ impl Settings {
         }
 
         // —— the big lyrics: one style, or all in turn ——
-        let words = rect(a.left, left.bottom.max(right.bottom) + 18.0, a.right - a.left, 96.0);
+        // (its buttons wrap: the card is as tall as they need)
+        let wide = a.right - a.left;
+        let (mut bx, mut spots) = ((18.0, 56.0), Vec::new());
+        for name in crate::lyric_styles::NAMES {
+            let w = ui.width(name, 13.0, 600) + 28.0;
+            if bx.0 + w > wide - 18.0 {
+                bx = (18.0, bx.1 + 38.0);
+            }
+            spots.push((bx.0, bx.1, w));
+            bx.0 += w + 8.0;
+        }
+        let words = rect(a.left, left.bottom.max(right.bottom) + 18.0, wide, bx.1 + 40.0);
         ui.card(words, 18.0, false);
         ui.text("Lyrics style", rect(words.left + 18.0, words.top + 14.0, 300.0, 20.0), 14.5, 700, th::TEXT);
         ui.text("On the desktop, in Music and on the sleep screen. Follow the song: its words, colours and beat choose the look.", rect(words.left + 18.0, words.top + 36.0, words.right - words.left - 36.0, 18.0), 11.5, 500, th::MUTED);
-        let mut x = words.left + 18.0;
         for (i, name) in crate::lyric_styles::NAMES.iter().enumerate() {
-            let w = ui.width(name, 13.0, 600) + 28.0;
-            if ui.button(rect(x, words.top + 56.0, w, 30.0), name, if crate::lyric_styles::choice() == i { Btn::Primary } else { Btn::Ghost }) {
+            let (x, y, w) = spots[i];
+            if ui.button(rect(words.left + x, words.top + y, w, 30.0), name, if crate::lyric_styles::choice() == i { Btn::Primary } else { Btn::Ghost }) {
                 crate::lyric_styles::choose(i);
                 self.save(ctx.app, "lyricStyle", serde_json::Value::String(crate::lyric_styles::key(i).into()));
             }
-            x += w + 8.0;
         }
 
         // —— screens: which one the taskbar and island are on ——

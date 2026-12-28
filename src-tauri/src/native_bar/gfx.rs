@@ -69,6 +69,8 @@ pub fn rounded(r: D2D_RECT_F, radius: f32) -> D2D1_ROUNDED_RECT {
 /// Devices and factories, shared by every window of the bar (the bar and its popovers).
 /// Pass as the weight to get handwriting (Segoe Script) instead of the UI font.
 pub const SCRIPT: u32 = 9999;
+/// Pass as the weight to get letters that are all as wide as each other (Consolas), for code.
+pub const MONO: u32 = 9998;
 
 pub struct Gfx {
     _device: std::sync::Arc<Shared>,
@@ -1046,12 +1048,13 @@ impl Gfx {
         }
         // `SCRIPT` as the weight asks for handwriting (the island's "hello").
         let script = weight == SCRIPT;
-        let weight = if script { 700 } else { weight };
+        let mono = weight == MONO;
+        let weight = if script { 700 } else if mono { 400 } else { weight };
         unsafe {
             let format = self
                 .dwrite
                 .CreateTextFormat(
-                    if script { w!("Segoe Script") } else { w!("Segoe UI Variable Text") },
+                    if script { w!("Segoe Script") } else if mono { w!("Consolas") } else { w!("Segoe UI Variable Text") },
                     None,
                     DWRITE_FONT_WEIGHT(weight as i32),
                     DWRITE_FONT_STYLE_NORMAL,
@@ -1099,9 +1102,9 @@ impl Gfx {
             let format = self
                 .dwrite
                 .CreateTextFormat(
-                    w!("Segoe UI Variable Text"),
+                    if weight == MONO { w!("Consolas") } else { w!("Segoe UI Variable Text") },
                     None,
-                    DWRITE_FONT_WEIGHT(weight as i32),
+                    DWRITE_FONT_WEIGHT(if weight == MONO { 400 } else { weight as i32 }),
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,
                     size,

@@ -756,8 +756,8 @@ fn paint_shell(ui: &mut Ui, shell: &mut Shell, app: &AppHandle, hwnd: HWND, w: f
 
     // Channels, with a highlight that glides to the chosen one.
     ui.text("CHANNELS", rect(22.0, TITLE_H + 14.0, 160.0, 20.0), 10.0, 700, th::MUTED);
-    // 15 channels have to fit the smallest window
-    let row_h = 34.0;
+    // 16 channels have to fit the smallest window
+    let row_h = 31.0;
     let top = TITLE_H + 40.0;
     let active_i = PAGES.iter().position(|(p, _, _)| p == page).unwrap_or(0) as f32;
     let target = top + active_i * (row_h + 2.0);
@@ -785,11 +785,11 @@ fn paint_shell(ui: &mut Ui, shell: &mut Shell, app: &AppHandle, hwnd: HWND, w: f
             ui.fill(r, 12.0, (255, 255, 255, 0.05));
         }
         let c = if on { th::TEXT } else { fade(th::SOFT, if hover { 1.1 } else { 1.0 }) };
-        ui.icon(icon, r.left + 14.0, r.top + 8.0, 18.0, if on { th::ACCENT } else { c });
+        ui.icon(icon, r.left + 14.0, r.top + (row_h - 18.0) / 2.0, 18.0, if on { th::ACCENT } else { c });
         ui.text(label, rect(r.left + 44.0, r.top, r.right - r.left - 50.0, row_h), 13.5, if on { 700 } else { 500 }, c);
         let own = p.window();
         if own.is_some() {
-            ui.icon("external", r.right - 26.0, r.top + 10.0, 14.0, fade(th::MUTED, if hover { 1.6 } else { 1.0 }));
+            ui.icon("external", r.right - 26.0, r.top + (row_h - 14.0) / 2.0, 14.0, fade(th::MUTED, if hover { 1.6 } else { 1.0 }));
         }
         if let Some(own) = own.filter(|_| clicked) {
             own.open(app);

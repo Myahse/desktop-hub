@@ -17,6 +17,10 @@ pub fn handle(app: &AppHandle, v: &Value) {
         "earbuds" => earbuds(&s("name"), on),
         "play" => play(app, &s("name"), v["game"] == true, v["list"] == true),
         "open" => open(app, &s("name")),
+        "code" => {
+            crate::native_hub::open_code(app);
+            Ok(("code", String::new()))
+        }
         "tell" => tell(app, &s("what"), &s("name")),
         _ => Err(("unknown", String::new())),
     };

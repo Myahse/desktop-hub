@@ -116,9 +116,10 @@ impl Learn {
             _ => "Japanese, Chinese, Spanish or Portuguese, by talking with Momo".into(),
         };
         let y = header(ui, a, "Learn with Momo", &sub);
-        let buttons = [("Call Momo", Btn::Primary), ("Refresh", Btn::Ghost)];
+        let buttons = [("Call Momo", Btn::Primary), ("Refresh", Btn::Ghost), ("Learn to code", Btn::Ghost)];
         match header_buttons(ui, a, &buttons) {
             Some(0) => open_momo(ctx.app),
+            Some(2) => crate::native_hub::open_code(ctx.app),
             Some(_) => self.load(),
             None => {}
         }

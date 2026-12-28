@@ -1,8 +1,9 @@
-//! Music's, Games' and Tasks' own windows, beside the Hub: no title bar, only the page
-//! (`pages/music.rs`, `pages/games.rs`, `pages/tasks.rs`), from edge to edge. Drag one by any empty spot,
+//! Music's, Games', Tasks' and Code's own windows, beside the Hub: no title bar, only the page
+//! (`pages/music.rs`, `pages/games.rs`, `pages/tasks.rs`, `pages/code.rs`), from edge to edge. Drag one by any empty spot,
 //! resize it by its edges, pin it to the desktop, or let it fill the screen. Each has its own
 //! thread and drawing engine, and closing it frees everything.
 
+use super::pages::code::Code;
 use super::pages::games::Games;
 use super::pages::music::{shape, Music, Shape};
 use super::pages::tasks::Tasks;
@@ -21,7 +22,7 @@ use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, MonitorFro
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const WM_WAKE: u32 = WM_APP + 81;
@@ -69,12 +70,16 @@ pub struct Win {
     raised: AtomicBool,
     /// It came by itself and hasn't been used since.
     alone: AtomicBool,
+    /// Asked to draw again, and not there yet: asking once more changes nothing (a program can
+    /// ask thousands of times, and your clicks would wait behind all of them).
+    woken: AtomicBool,
 }
 
 pub static MUSIC: Win = Win::new("DesktopHubMusic", "Music", "music_pinned", "music_window", (1120.0, 700.0), (330.0, 96.0));
 pub static GAMES: Win = Win::new("DesktopHubGames", "Games", "games_pinned", "games_window", (1120.0, 720.0), (460.0, 380.0));
 pub static TASKS: Win = Win::new("DesktopHubTasks", "Tasks", "tasks_pinned", "tasks_window", (1120.0, 680.0), (300.0, 300.0));
-const ALL: [&Win; 3] = [&MUSIC, &GAMES, &TASKS];
+pub static CODE: Win = Win::new("DesktopHubCode", "Code", "code_pinned", "code_window", (1180.0, 740.0), (400.0, 420.0));
+const ALL: [&Win; 4] = [&MUSIC, &GAMES, &TASKS, &CODE];
 
 /// LUCENT_PROBE_PAGE (testing) names this window.
 pub fn probed(page: &str) -> bool {
@@ -86,6 +91,7 @@ enum View {
     Music(Box<Music>),
     Games(Box<Games>),
     Tasks(Box<Tasks>),
+    Code(Box<Code>),
 }
 
 thread_local! {
@@ -129,6 +135,7 @@ impl Win {
             pinned: AtomicBool::new(false),
             raised: AtomicBool::new(false),
             alone: AtomicBool::new(false),
+            woken: AtomicBool::new(false),
         }
     }
 
@@ -142,7 +149,9 @@ impl Win {
     }
 
     pub fn wake(&self) {
-        self.post(WM_WAKE, 0);
+        if self.id.load(Ordering::SeqCst) != 0 && !self.woken.swap(true, Ordering::SeqCst) {
+            self.post(WM_WAKE, 0);
+        }
     }
 
     /// The window, when it is one of your open apps (not part of the desktop).
@@ -315,6 +324,7 @@ fn run(win: &'static Win, app: AppHandle, come: Come) -> Result<(), String> {
             None,
         )
         .map_err(|e| e.to_string())?;
+        win.woken.store(false, Ordering::SeqCst);
         win.id.store(hwnd.0 as isize, Ordering::SeqCst);
         let dark = 1i32;
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
@@ -371,6 +381,8 @@ fn run(win: &'static Win, app: AppHandle, come: Come) -> Result<(), String> {
                 View::Games(Box::new(Games::new()))
             } else if std::ptr::eq(win, &TASKS) {
                 View::Tasks(Box::new(Tasks::new()))
+            } else if std::ptr::eq(win, &CODE) {
+                View::Code(Box::new(Code::new()))
             } else {
                 View::Music(Box::new(Music::new()))
             },
@@ -446,6 +458,9 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 
 unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let win = WHO.get();
+    if msg == WM_WAKE {
+        win.woken.store(false, Ordering::SeqCst);
+    }
     if win.is_pinned() {
         match msg {
             // whatever moves it in the stack (a click too), it stays on the desktop
@@ -496,7 +511,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
 
 /// "Glass windows" was switched: the open ones follow.
 pub fn glass_changed() {
-    for win in [&MUSIC, &GAMES, &TASKS] {
+    for win in ALL {
         let h = win.id.load(Ordering::SeqCst);
         if h != 0 {
             crate::native_hub::ui::clear_behind(HWND(h as *mut _), false);
@@ -511,6 +526,7 @@ impl View {
             View::Music(p) => p.paint(ui, ctx),
             View::Games(p) => p.paint(ui, ctx),
             View::Tasks(p) => p.paint(ui, ctx),
+            View::Code(p) => p.paint(ui, ctx),
         }
     }
 
@@ -519,7 +535,7 @@ impl View {
         match self {
             View::Music(p) => p.wants_clicks(),
             View::Games(p) => p.wants_clicks(),
-            View::Tasks(_) => false,
+            View::Tasks(_) | View::Code(_) => false,
         }
     }
 }
@@ -597,6 +613,7 @@ impl App {
                         let _ = PostMessageW(Some(self.hwnd), kind, WPARAM(HTCAPTION as usize), LPARAM(to as isize));
                         return DONE;
                     }
+                    self.input.shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
                     self.input.down = true;
                     self.input.down_at = Some(p);
                     self.input.double |= msg == WM_LBUTTONDBLCLK;
@@ -617,7 +634,9 @@ impl App {
                     None => return DONE,
                 },
                 WM_KEYDOWN => {
-                    self.input.ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+                    // (AltGr says Ctrl + Alt: it writes { and [, it is no shortcut)
+                    self.input.ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0 && GetKeyState(VK_MENU.0 as i32) >= 0;
+                    self.input.shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
                     self.input.keys.push(wparam.0 as u16);
                 }
                 WM_SETCURSOR => {

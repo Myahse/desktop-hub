@@ -8,29 +8,40 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod anim;
+mod banter;
 mod brain;
 mod care;
 mod chat;
+mod crafts;
 mod deeds;
 mod draw;
+mod enhance;
 mod errand;
 mod eyes;
+mod flight;
 mod fx;
+mod glass;
 mod hands;
 mod helps;
 mod knows;
+mod letter;
 mod life;
 mod memory;
 mod mind;
 mod notes;
 mod order;
+mod page;
+mod paste;
+mod paws;
 mod pc;
 mod pet;
 mod senses;
 mod talk;
+mod study;
 mod tasks;
 mod voice;
 mod when;
+mod writer;
 mod ws;
 
 use std::cell::RefCell;
@@ -147,11 +158,14 @@ fn title_of(h: HWND) -> String {
     String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
 
-fn menu(hwnd: HWND, opens_folders: bool, watching: bool, talking: bool, dressed: bool, helps: bool) -> u32 {
+fn menu(hwnd: HWND, opens_folders: bool, watching: bool, talking: bool, dressed: bool, helps: bool, studying: bool) -> u32 {
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return 0 };
         let _ = AppendMenuW(m, MF_STRING, 20, w!("Talk to Momo..."));
         let _ = AppendMenuW(m, MF_STRING, 25, w!("Check my PC"));
+        let _ = AppendMenuW(m, MF_STRING, 28, w!("Fix my writing"));
+        let _ = AppendMenuW(m, MF_STRING, 29, w!("What matters on this page?"));
+        let _ = AppendMenuW(m, MF_STRING, 27, if studying { w!("Stop studying") } else { w!("Study mode...") });
         let _ = AppendMenuW(m, MF_STRING, 21, w!("What I remember..."));
         let _ = AppendMenuW(m, MF_STRING | if watching { MF_CHECKED } else { MF_UNCHECKED }, 22, w!("Momo reads my screen && messages"));
         let _ = AppendMenuW(m, MF_STRING | if talking { MF_CHECKED } else { MF_UNCHECKED }, 24, w!("Momo talks out loud"));
@@ -333,11 +347,102 @@ fn selftest() {
             let r = match tasks::plan(&q, &m) {
                 tasks::Heard::NotMine => "(just talk)".to_string(),
                 tasks::Heard::Order(s) => format!("order: {s}"),
+                tasks::Heard::Paws(p, c, _) => format!("PAWS {p:?} {c:?}"),
                 tasks::Heard::Say(s) => format!("says: {s}"),
                 tasks::Heard::Go(j, s) => format!("GOES: {:?} {:?} -> {:?} {:?} | {s}", j.act, j.what, j.to, j.name),
             };
             tasks::BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
             println!("{:.1} ms {q:?}\n   {r}", t0.elapsed().as_secs_f32() * 1000.0);
+        }
+        return;
+    }
+    // --cards out.png: his glass cards and the ring, as they look on what is behind them now
+    if let Some(out) = std::env::args().skip_while(|a| a != "--cards").nth(1) {
+        use glass::{Choice, Glass, Part, Tone};
+        let files = [PathBuf::from("C:/x/cat.jpg")];
+        let mut ring: Vec<Choice> = crafts::offers(&files).into_iter().map(|c| crafts::label(c, &files, false)).map(|(icon, label)| Choice { id: "a", icon, label }).collect();
+        ring.push(Choice { id: "x", icon: '\u{E711}', label: "Nothing".into() });
+        let pic = std::env::args().skip_while(|a| a != "--cards").nth(2).and_then(|p| crafts::thumb(&PathBuf::from(p), 520)).map(std::rc::Rc::new);
+        let b = |a: &str, c: &str| Part::Buttons(vec![("n", a.into(), false), ("y", c.into(), true)]);
+        let at = (900.0, 900.0);
+        let mut all = vec![
+            Glass::ring(ring, at),
+            Glass::ring(vec![Choice { id: "a", icon: '\u{F012}', label: "Zip".into() }, Choice { id: "x", icon: '\u{E711}', label: "Nothing".into() }], at),
+            Glass::clock("24:59", at),
+            Glass::clock("1:32:08", at),
+            Glass::card(vec![Part::Busy("Making it fit in 10 MB".into(), "holiday clip.mp4".into(), 0.4), b("Undo", "Show it")], at),
+            Glass::card(vec![Part::Title("Your two mains".into()), Part::Row("Jinx".into(), "damage".into(), "\u{2212}5 %".into(), Tone::Bad), Part::Row("Lux".into(), "shield".into(), "+5 %".into(), Tone::Good), Part::Row("A very long name that has no room".into(), "from the page".into(), "14:30".into(), Tone::Plain), b("Close", "Show me")], at),
+            Glass::card(vec![Part::Title("Study time".into()), Part::Pick("min", ["25", "45", "60", "90"].map(String::from).to_vec(), 0), Part::Switch("a", "Social media".into(), true), Part::Switch("b", "Games".into(), false), Part::Note("I close matching tabs. Save your drafts first!".into()), b("Not now", "Start")], at),
+            Glass::card(vec![Part::Title("Here's my version".into()), Part::Text("Dear Dad,\n\nI hope you are well. ".repeat(14)), b("No", "Use it")], at),
+        ];
+        if let Some(p) = pic {
+            all.push(Glass::card(vec![Part::Pictures(vec![(p.clone(), "3.2 MB".into()), (p, "1.1 MB".into())]), Part::Note("Saved in the same folder".into()), b("Undo", "Show it")], at));
+        }
+        let pics: Vec<_> = all.into_iter().flatten().map(|g| g.picture()).collect();
+        let (w, h) = (pics.iter().map(|p| p.0 + 20).sum::<usize>(), pics.iter().map(|p| p.1).max().unwrap());
+        let mut img = vec![120u8; w * h * 3];
+        let mut x0 = 0;
+        for (pw, ph, px) in pics {
+            for (i, p) in px.iter().enumerate() {
+                let k = ((i / pw) * w + x0 + i % pw) * 3;
+                let _ = ph;
+                let rest = 255 - (p >> 24);
+                for (d, sh) in [(0, 16), (1, 8), (2, 0)] {
+                    img[k + d] = ((p >> sh & 255) + 120 * rest / 255).min(255) as u8;
+                }
+            }
+            x0 += pw + 20;
+        }
+        let _ = image::save_buffer(out, &img, w as u32, h as u32, image::ColorType::Rgb8);
+        return;
+    }
+    // --fix fix|formal|friendly|shorter|english|french FILE...: his better version of these texts
+    // --facts TOPIC FILE, --sum FILE: what matters in a page
+    if let Some(i) = std::env::args().position(|a| matches!(a.as_str(), "--fix" | "--facts" | "--sum")) {
+        use writer::Way::*;
+        let a: Vec<String> = std::env::args().skip(i).collect();
+        let read = |f: &str| std::fs::read_to_string(f).unwrap_or_default().replace("\r\n", "\n");
+        let t0 = Instant::now();
+        match a[0].as_str() {
+            "--fix" => {
+                let w = match a[1].as_str() {
+                    "formal" => Formal,
+                    "friendly" => Friendly,
+                    "shorter" => Shorter,
+                    "english" => English,
+                    "french" => French,
+                    "structure" => Structure,
+                    _ => Fix,
+                };
+                for f in &a[2..] {
+                    let t0 = Instant::now();
+                    println!("== {f}\n{}\n-- {:.1}s", writer::better(&read(f), w).unwrap_or_else(|e| format!("!! {e}")), t0.elapsed().as_secs_f32());
+                }
+            }
+            "--facts" => println!("== {} {:#?}", a[1], writer::facts(&read(&a[2]), &a[1])),
+            _ => println!("== {:?}", writer::sum_up(&read(&a[1]), false)),
+        }
+        println!("{:.1}s", t0.elapsed().as_secs_f32());
+        return;
+    }
+    // --craft smaller|fit|cutout|read|convert FILE...: what he makes of these files
+    if let Some(i) = std::env::args().position(|a| a == "--craft") {
+        use crafts::Craft::*;
+        let a: Vec<String> = std::env::args().skip(i + 1).collect();
+        let c = match a[0].as_str() {
+            "smaller" => Smaller,
+            "fit" => Fit,
+            "cutout" => CutOut,
+            "enhance" => Enhance,
+            "read" => Read,
+            "convert" => Convert,
+            "unzip" => Unzip,
+            _ => Zip,
+        };
+        for f in &a[1..] {
+            let t0 = Instant::now();
+            let m = crafts::make(c, &[PathBuf::from(f)], false, &mut |_| ());
+            println!("{:.1}s ok={} {} {} -> {} {:?} {:?}", t0.elapsed().as_secs_f32(), m.ok, m.text, m.before, m.after, m.files, m.words.map(|w| w.chars().take(400).collect::<String>()));
         }
         return;
     }
@@ -396,15 +501,27 @@ fn selftest() {
             println!("extract {:.1}s {t:?}\n   -> {got:?}", t0.elapsed().as_secs_f32());
         }
         // (sentences after --brain; nothing is done, he only says what he would do)
+        let mut talk: Vec<(String, String)> = vec![];
         for q in std::env::args().skip_while(|a| a != "--brain").skip(1) {
             let m = mind::read(&q);
             let kind = m.map(|m| format!("{} {:.2}", m.want, m.sure)).unwrap_or_default();
-            brain::ask(vec![("user".into(), q.clone())], false);
+            // (MOMO_TALK: one talk, instead of a new one each time)
+            if std::env::var_os("MOMO_TALK").is_none() {
+                talk.clear();
+            }
+            talk.push(("user".into(), q.clone()));
+            let t0 = Instant::now();
+            brain::ask(talk.clone(), false);
             // (all he says about it; on a make-believe home the errands are really done)
             let mut r = String::new();
-            while let Ok(x) = rx.recv_timeout(Duration::from_millis(if r.is_empty() { 20_000 } else { 1200 })) {
+            while let Ok(x) = rx.recv_timeout(Duration::from_millis(if r.is_empty() { 50_000 } else { 1200 })) {
                 match x {
-                    brain::Said::Reply(t, _) => r += &format!("{t} | "),
+                    brain::Said::Reply(t, _) => {
+                        r += &format!("{t} ({:.1}s) | ", t0.elapsed().as_secs_f32());
+                        talk.push(("assistant".into(), t));
+                    }
+                    brain::Said::Letter(w) => r += &format!("DOES {w:?} | "),
+                    brain::Said::Paws(f, c) => r += &format!("DOES {c:?} {f:?} | "),
                     brain::Said::Job(j, _) => {
                         r += &format!("GOES {:?} {:?} -> {:?} {:?} | ", j.act, j.what, j.to, j.name);
                         if std::env::var_os("MOMO_HOME").is_some() {
@@ -514,6 +631,7 @@ fn main() {
         let dib = CreateDIBSection(Some(mem), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
         SelectObject(mem, dib.into());
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        paws::open_to_drops(hwnd);
 
         // start: drop in from the top of the screen, somewhere above the middle
         let wa = work_area_at(cursor().0, cursor().1);
@@ -526,6 +644,20 @@ fn main() {
         let mut gaming = false;
         // what he is doing with your files, and whether you asked from the island
         let mut errand: Option<(errand::Errand, bool)> = None;
+        // a file in his paws
+        let mut held: Option<paws::Paws> = None;
+        // a text he looks at, and the window you were in before you talked to him
+        let mut letter: Option<letter::Letter> = None;
+        let mut want_letter: Option<(letter::Want, bool)> = None;
+        let mut doodle: Option<flight::Doodle> = None;
+        let mut want_doodle: Option<&'static str> = None;
+        let mut in_front = 0isize;
+        // you have been writing here for so long; when he last offered to help
+        let mut wrote = (0isize, 0f32, Instant::now());
+        let mut offer_at = Instant::now() + Duration::from_secs(300);
+        let mut study: Option<study::Study> = None;
+        let mut want_study: Option<Option<u32>> = None;
+        let mut give: Option<(Vec<PathBuf>, Option<crafts::Craft>)> = None;
         // a folder Momo opened himself: (when asked, window in front before) then (window, its title)
         let mut fx = fx::Fx::new(zoom);
         let mut life = life::Life::new();
@@ -551,9 +683,13 @@ fn main() {
         let mut chat = chat::Chat::new();
         let mut memory = memory::Memory::new();
         let mut last_due = Instant::now();
+        let mut petted = momo.soul.pets;
         let mut helped = Instant::now();
         // his own island notes come back as "notify" from widget_desktop: don't jump at those
         let mut quiet_until = Instant::now();
+
+        // MOMO_SECOND (testing): MOMO_DO is said to him, or "drop:PATH|PATH" put into his paws
+        let mut test = std::env::var("MOMO_DO").ok().filter(|_| std::env::var_os("MOMO_SECOND").is_some()).map(|t| (Instant::now(), t));
 
         let mut last = Instant::now();
         let mut down_at: Option<(Instant, (f32, f32))> = None;
@@ -609,6 +745,7 @@ fn main() {
             if let Some((e, _)) = &errand {
                 ledges.extend(e.grounds());
             }
+            ledges.extend(study.as_ref().and_then(|s| s.ground()));
             let world = pet::World {
                 floor: pet::Ground::floor(wa.bottom as f32, wa.left as f32, wa.right as f32),
                 ledges,
@@ -641,7 +778,12 @@ fn main() {
                             momo.release();
                         } else if down_at.is_some() {
                             // a click: open (or close) the chat bubble
-                            if chat.open && GetForegroundWindow() == chat.hwnd {
+                            if momo.fed_up() {
+                                // clicked again and again: off he goes
+                                voice::hush();
+                                chat.hide();
+                                fx.sign("Hmph!", 2.0);
+                            } else if chat.open && GetForegroundWindow() == chat.hwnd {
                                 voice::hush();
                                 chat.hide();
                                 momo.command("chat_end", None);
@@ -659,7 +801,7 @@ fn main() {
                             let st = brain::store();
                             (st.watch, st.talk, st.helps)
                         };
-                        match menu(hwnd, momo.soul.opens_folders, watch, talk, wearing, helps) {
+                        match menu(hwnd, momo.soul.opens_folders, watch, talk, wearing, helps, study.as_ref().is_some_and(|s| s.running())) {
                         24 => {
                             let on = {
                                 let mut st = brain::store();
@@ -695,6 +837,12 @@ fn main() {
                             chat.show((momo.x, momo.y), height, true);
                             momo.command("chat", None);
                         }
+                        28 => want_letter = Some((letter::Want::Better(writer::Way::Fix), false)),
+                        29 => want_letter = Some((letter::Want::Facts(String::new()), false)),
+                        27 => match &mut study {
+                            Some(s) if s.running() => s.stop(&mut paws::Here { momo: &mut momo, fx: &mut fx, spot, height, fr: tasks::in_french(chat.last_said()) }),
+                            _ => want_study = Some(None),
+                        },
                         21 => memory.show((momo.x, momo.y)),
                         25 => {
                             chat.show((momo.x, momo.y), height, false);
@@ -757,6 +905,7 @@ fn main() {
                         if let Some((e, _)) = &mut errand {
                             e.hurry(); // (your files don't wait for the game to end)
                         }
+                        chat.vanish();
                         let _ = ShowWindow(hwnd, SW_HIDE);
                     }
                     "notify" if Instant::now() < quiet_until => {}
@@ -786,7 +935,7 @@ fn main() {
                     }
                     // Desktop Hub's look at the PC, every minute: is there something to say?
                     "pc" => {
-                        let calm = !chat.open && !chat.waiting && !s.video && s.typing < 0.3 && user_idle() < 90.0 && errand.is_none() && !momo.is_held() && !tasks::waiting() && !helps::waiting();
+                        let calm = !chat.open && !chat.waiting && !s.video && s.typing < 0.3 && user_idle() < 90.0 && errand.is_none() && held.is_none() && study.is_none() && letter.is_none() && !momo.is_held() && !tasks::waiting() && !helps::waiting();
                         if let Some(t) = calm.then(|| care::news(care::load(), tasks::in_french(chat.last_said()))).flatten() {
                             chat.show((momo.x, momo.y), height, false);
                             chat.reply(&t);
@@ -799,6 +948,8 @@ fn main() {
                             }
                         }
                     }
+                    // you asked him in Desktop Hub's Code window: he looks at your program with you
+                    "code" => momo.command("think", None),
                     "closed" => swept = Some(care::closed(&ev)),
                     "scene" => {
                         if let Some(s) = ev.text.as_deref().and_then(fx::scene) {
@@ -914,6 +1065,133 @@ fn main() {
                     life.rest();
                 }
             }
+            if let Some((_, t)) = test.take_if(|t| t.0.elapsed() > Duration::from_secs(4)) {
+                match t.strip_prefix("drop:") {
+                    // (without a click in the bubble the keyboard stays where it is)
+                    _ if t.starts_with("letter:") => want_letter = letter::asked(&t[7..]).map(|w| (w, false)),
+                    _ if t.starts_with("offer:") => want_letter = letter::asked(&t[6..]).map(|w| (w, true)),
+                    Some(p) => give = Some((p.split('|').map(PathBuf::from).collect(), None)),
+                    // (as you do it: with the bubble open, and the keyboard in it)
+                    None if t.starts_with("show:") => {
+                        chat.show((momo.x, momo.y), height, false);
+                        chat.send(&t[5..]);
+                    }
+                    None => chat.send(&t),
+                }
+            }
+            // a file dropped on him, and what he does with it
+            let mut given = None;
+            for d in paws::drops() {
+                match d {
+                    paws::Dropped::Over if errand.is_none() && held.is_none() => {
+                        let _ = momo.play(&[("surprised", 0.0), ("look_around", 4.0)]);
+                    }
+                    paws::Dropped::Files(v) => given = Some((v, None)),
+                    _ => {}
+                }
+            }
+            given = give.take().or(given);
+            macro_rules! here {
+                () => {
+                    paws::Here { momo: &mut momo, fx: &mut fx, spot, height, fr: tasks::in_french(chat.last_said()) }
+                };
+            }
+            if let Some((v, c)) = given {
+                if errand.is_some() || momo.is_held() {
+                    chat.show((momo.x, momo.y), height, false);
+                    chat.tell(if tasks::in_french(chat.last_said()) { "Un instant, j'ai les pattes pleines ! Redonne-le-moi quand j'ai fini." } else { "One moment, my paws are full! Give it to me again when I'm done." });
+                } else {
+                    if let Some(p) = &mut held {
+                        p.close(&mut momo);
+                    }
+                    if chat.open {
+                        chat.hide();
+                    }
+                    held = Some(paws::Paws::new(v, c, &mut here!()));
+                }
+            }
+            if let Some(p) = &mut held {
+                if gaming {
+                    p.close(&mut momo);
+                } else if let Some(t) = p.tick(&mut here!()) {
+                    chat.show((momo.x, momo.y), height, false);
+                    chat.tell(&t);
+                }
+                if p.over() {
+                    held = None;
+                }
+            }
+            // the text you are writing or reading
+            let front = GetForegroundWindow();
+            // (Desktop Hub's own windows are where you call him from)
+            if front.0 as isize != in_front && front != chat.hwnd && front != hwnd && !front.0.is_null() && !matches!(class_of(front).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") && !class_of(front).starts_with("DesktopHub") {
+                in_front = front.0 as isize;
+            }
+            if wrote.0 != front.0 as isize {
+                wrote = (front.0 as isize, 0.0, now);
+            }
+            if s.typing > 0.5 {
+                wrote.1 += dt;
+                wrote.2 = now;
+            }
+            // (he only knows that you type, not what)
+            if wrote.1 > 25.0 && wrote.2.elapsed() > Duration::from_secs(5) && now > offer_at {
+                wrote.1 = 0.0;
+                let calm = !chat.open && errand.is_none() && held.is_none() && study.is_none() && letter.is_none() && !gaming && !s.video && !tasks::waiting() && !care::waiting() && !eyes::fullscreen(front);
+                if calm && s.typing_in == Some(front.0 as isize) && brain::store().helps && writer::ready() && senses::writes(front) {
+                    want_letter = Some((letter::Want::Better(writer::Way::Fix), true));
+                }
+            }
+            if let Some((w, offer)) = want_letter.take_if(|_| errand.is_none() && held.is_none() && !momo.is_held() && !chat.waiting) {
+                if let Some(l) = &mut letter {
+                    l.close(&mut here!());
+                }
+                chat.hide();
+                offer_at = now + Duration::from_secs(1800);
+                let named = letter::ELSEWHERE.swap(0, std::sync::atomic::Ordering::SeqCst);
+                letter = Some(letter::Letter::new(w, if named != 0 { named } else { in_front }, offer, &mut here!()));
+            }
+            if let Some(l) = &mut letter {
+                if gaming || errand.is_some() || held.is_some() || l.offering() && s.typing > 0.8 {
+                    l.close(&mut here!());
+                } else {
+                    l.tick(&mut here!());
+                }
+                if l.over() {
+                    if l.refused {
+                        offer_at = now + Duration::from_secs(4 * 3600);
+                    }
+                    letter = None;
+                }
+            }
+            // study mode: he sits on his clock and keeps an eye on what you open
+            if let Some(m) = want_study.take_if(|_| errand.is_none() && held.is_none() && !momo.is_held() && !chat.waiting) {
+                if let Some(s) = &mut study {
+                    s.stop(&mut here!());
+                }
+                chat.hide();
+                study = Some(study::Study::new(m, &mut here!()));
+            }
+            if let Some(s) = &mut study {
+                let free = errand.is_none() && held.is_none() && letter.is_none();
+                if let Some(t) = s.tick(&mut here!(), gaming, free) {
+                    if gaming {
+                        ws::island("Momo", &t, "momo");
+                    } else {
+                        chat.show((momo.x, momo.y), height, false);
+                        chat.tell(&t);
+                        spoke = Some(Instant::now() - Duration::from_secs(52));
+                    }
+                }
+                if s.rang() {
+                    quiet_until = Instant::now() + Duration::from_secs(3);
+                    ws::island("Momo", if tasks::in_french(chat.last_said()) { "C'est fini, bravo !" } else { "Time's up, well done!" }, "bell");
+                    let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
+                }
+                if s.over() {
+                    study = None;
+                }
+            }
             // a timer runs out (also over a game: then only the island says so)
             deeds::alarm_ends(user_idle());
             if let Some(t) = deeds::rings() {
@@ -961,16 +1239,43 @@ fn main() {
                         }
                         memory.refresh();
                     }
+                    brain::Said::Study(study::Ask::Stop) => {
+                        if let Some(s) = &mut study {
+                            s.stop(&mut paws::Here { momo: &mut momo, fx: &mut fx, spot, height, fr: tasks::in_french(chat.last_said()) });
+                        }
+                    }
+                    brain::Said::Study(study::Ask::Start(m)) => want_study = Some(m),
+                    // (his clock sees to it)
+                    brain::Said::Study(study::Ask::Break) => {}
+                    brain::Said::Letter(w) => want_letter = Some((w, false)),
+                    brain::Said::Paws(files, c) => give = Some((files, Some(c))),
                     brain::Said::Job(job, island) => {
+                        if let Some(mut p) = held.take() {
+                            p.close(&mut momo);
+                        }
                         if let Some((mut e, _)) = errand.take() {
                             e.close();
                         }
                         fx.stop();
                         errand = Some((errand::Errand::new(job, (height * 0.42) as u32), island));
                     }
+                    brain::Said::Scene("hide") => {
+                        chat.hide();
+                        momo.command("hide", None);
+                    }
+                    brain::Said::Scene(name) if name.starts_with("draw_") => {
+                        if let Some(s) = fx::scene("doodle").filter(|s| momo.play(s.steps)) {
+                            fx.play(s);
+                        }
+                        let pick = flight::SHAPES.iter().find(|s| name.ends_with(**s)).copied();
+                        want_doodle = Some(pick.unwrap_or(flight::SHAPES[(fx.rand() * 4.99) as usize]));
+                    }
                     brain::Said::Scene(name) => {
                         if let Some(s) = fx::scene(name).filter(|s| momo.play(s.steps)) {
                             fx.play(s);
+                            if name == "sulk" {
+                                fx.sign("Hmph!", 4.0);
+                            }
                             if name == "launch" {
                                 fx.throw("rocket", (momo.x, momo.y - height * 0.4), (momo.x, wa.top as f32 - 60.0), 1.5, 0.0, false, &["star", "spark"]);
                             }
@@ -996,7 +1301,7 @@ fn main() {
                         momo.command("noted", None);
                         if chat.open {
                             care::drop_questions();
-                            chat.tell(&format!("I noted from {}: {}{when}", n.source, n.text));
+                            chat.tell(&if tasks::in_french(chat.last_said()) { format!("J'ai noté, de {} : {}{when}", n.source, n.text) } else { format!("I noted from {}: {}{when}", n.source, n.text) });
                         }
                     }
                 }
@@ -1008,7 +1313,12 @@ fn main() {
                     if talk::UP.contains(&&*n.text) {
                         deeds::alarm();
                     }
-                    let line = if early { format!("In 15 minutes: {}", n.text) } else { format!("Reminder: {}", n.text) };
+                    let line = match (early, tasks::in_french(chat.last_said())) {
+                        (true, false) => format!("In 15 minutes: {}", n.text),
+                        (false, false) => format!("Reminder: {}", n.text),
+                        (true, true) => format!("Dans 15 minutes : {}", n.text),
+                        (false, true) => format!("Rappel : {}", n.text),
+                    };
                     quiet_until = Instant::now() + Duration::from_secs(3);
                     ws::island(if early { "Coming up" } else { "Momo reminds you" }, &n.text, if n.kind == "event" { "calendar" } else { "bell" });
                     chat.show((momo.x, momo.y), height, false);
@@ -1023,7 +1333,7 @@ fn main() {
             // ideas of his own about your day: only when it's calm
             if helped.elapsed() > Duration::from_secs(20) {
                 helped = Instant::now();
-                let calm = !chat.open && !chat.waiting && !s.video && s.typing < 0.3 && user_idle() < 60.0 && errand.is_none() && !momo.is_held() && !tasks::waiting() && !care::waiting() && !eyes::fullscreen(GetForegroundWindow());
+                let calm = !chat.open && !chat.waiting && !s.video && s.typing < 0.3 && user_idle() < 60.0 && errand.is_none() && held.is_none() && study.is_none() && letter.is_none() && !momo.is_held() && !tasks::waiting() && !care::waiting() && !eyes::fullscreen(GetForegroundWindow());
                 if let Some(t) = calm.then(|| helps::news(tasks::in_french(chat.last_said()))).flatten() {
                     chat.show((momo.x, momo.y), height, false);
                     chat.reply(&t);
@@ -1034,7 +1344,15 @@ fn main() {
                     }
                 }
             }
-            chat.follow((momo.x, momo.y), height);
+            // stroked: little stars around his head
+            if momo.soul.pets != petted {
+                petted = momo.soul.pets;
+                fx.burst(&["spark", "star", "heart"], spot.head, 7);
+            }
+            if chat.follow((momo.x, momo.y), height) {
+                spoke = None;
+                momo.command("chat_end", None);
+            }
             // what he heard while you held the mic button
             while let Ok(h) = heard.try_recv() {
                 chat.ready();
@@ -1045,7 +1363,7 @@ fn main() {
                             momo.command("think", None);
                         }
                     }
-                    voice::Heard::Nothing => chat.tell("I didn't catch that. Hold the mic while you talk, and let go when you're done."),
+                    voice::Heard::Nothing => chat.tell(if tasks::in_french(chat.last_said()) { "Je n'ai pas bien entendu. Garde le micro appuyé pendant que tu parles, puis relâche." } else { "I didn't catch that. Hold the mic while you talk, and let go when you're done." }),
                     voice::Heard::Problem(p) => chat.tell(&p),
                 }
             }
@@ -1057,7 +1375,7 @@ fn main() {
             momo.update(&anims, &world, dt);
 
             // what goes on in the computer, and ideas of his own
-            if errand.is_none() {
+            if errand.is_none() && held.is_none() && letter.is_none() && study.as_ref().is_none_or(|s| !s.running()) {
                 fx.hold = None;
                 fx.spray = None;
                 if let Some(h) = life.news() {
@@ -1081,6 +1399,10 @@ fn main() {
                                 eprintln!("[momo] scene {}", s.name);
                             }
                             fx.play(s);
+                            // (by himself only on the empty desktop, never over your work)
+                            if s.name == "doodle" && matches!(class_of(GetForegroundWindow()).as_str(), "Progman" | "WorkerW") {
+                                want_doodle = Some(flight::SHAPES[(fx.rand() * 4.99) as usize]);
+                            }
                         }
                     }
                 }
@@ -1183,6 +1505,16 @@ fn main() {
                 }
             }
 
+            if let Some(shape) = want_doodle.take() {
+                let size = height * 1.5;
+                let x = momo.x + if momo.x > (wa.left + wa.right) as f32 / 2.0 { -1.6 } else { 1.6 } * height;
+                doodle = flight::Doodle::new(shape, (x, momo.y - height * 1.3), size, wa);
+            }
+            if let Some(d) = &mut doodle {
+                d.draw();
+            }
+            doodle.take_if(|d| d.over());
+
             // draw
             let look = momo.look(&anims, &world);
             let mut origin = (momo.x - feet_in_canvas.0, momo.y - feet_in_canvas.1);
@@ -1212,11 +1544,16 @@ fn main() {
             if let Some((e, _)) = &errand {
                 e.draw(&mut canvas, &look, a, origin, height);
             }
+            if let Some(p) = &held {
+                p.draw(&mut canvas, &look, a, origin, height);
+            }
             // the top of his head, turned as he is
             let (u, v) = ((a.grab.0 - look.pivot.0) * look.sx, (a.grab.1 - look.pivot.1) * look.sy);
             let (sn, cs) = look.rot.sin_cos();
             spot = fx::Spot { feet: look.at, head: (look.at.0 + u * cs - v * sn, look.at.1 + u * sn + v * cs), side: momo.side(&look), body: height };
-            if momo.behind().is_none() {
+            if let Some(y) = momo.below() {
+                canvas.cut(y - origin.1);
+            } else if momo.behind().is_none() {
                 fx.draw(&mut canvas, &spot, origin);
             }
             std::ptr::copy_nonoverlapping(canvas.px.as_ptr(), bits as *mut u32, cw * ch);

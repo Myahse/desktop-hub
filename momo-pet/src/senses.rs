@@ -642,3 +642,28 @@ impl Senses {
         }
     }
 }
+
+/// A window people write letters in (by its program and its title alone).
+pub fn writes(h: HWND) -> bool {
+    let mut pid = 0u32;
+    let mut b = [0u16; 520];
+    let mut n = b.len() as u32;
+    let mut t = [0u16; 256];
+    unsafe {
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, windows::core::PWSTR(b.as_mut_ptr()), &mut n).is_ok();
+        let _ = CloseHandle(p);
+        if !ok {
+            return false;
+        }
+        let k = GetWindowTextW(h, &mut t);
+        let (path, title) = (String::from_utf16_lossy(&b[..n as usize]).to_lowercase(), wide(&t, k).to_lowercase());
+        let exe = path.rsplit('\\').next().unwrap_or("").trim_end_matches(".exe").to_string();
+        match exe.as_str() {
+            "winword" | "notepad" | "wordpad" | "outlook" | "olk" | "thunderbird" | "onenote" | "soffice.bin" | "soffice" | "hxoutlook" => true,
+            "chrome" | "msedge" | "firefox" | "brave" | "opera" | "vivaldi" => ["gmail", "outlook", "word", "proton mail", "yahoo mail", "linkedin"].iter().any(|w| title.contains(w)),
+            _ => false,
+        }
+    }
+}
