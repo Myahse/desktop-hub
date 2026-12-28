@@ -380,8 +380,102 @@ pub fn list_installed_apps() -> Vec<InstalledApp> {
         let category = app_category(&lower, &full.to_lowercase(), Path::new(""));
         out.push(InstalledApp { name, path: full, category: category.to_string() });
     }
+    // and those with neither (LocalSend…): the programs Windows knows as installed
+    for (name, exe) in unlisted_apps(&out.iter().map(|a| a.name.clone()).collect::<Vec<_>>()) {
+        let lower = name.to_lowercase();
+        if is_not_an_app(&lower) || !seen.insert(lower.clone()) {
+            continue;
+        }
+        let category = app_category(&lower, &exe.to_lowercase(), Path::new(""));
+        out.push(InstalledApp { name, path: exe, category: category.to_string() });
+    }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     out
+}
+
+/// Installed programs that are in none of the app lists: (name, program). `listed` are the
+/// names already there.
+pub fn unlisted_apps(listed: &[String]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (name, icon) in registered_programs() {
+        let Some(exe) = own_program(&icon) else { continue };
+        let name = without_version(&name);
+        if !already_listed(listed, &name) && !out.iter().any(|(n, e)| n.eq_ignore_ascii_case(&name) || e.eq_ignore_ascii_case(&exe)) && Path::new(&exe).is_file() {
+            out.push((name, exe));
+        }
+    }
+    out
+}
+
+/// What is in Windows' list of installed programs: (name, icon).
+#[cfg(windows)]
+fn registered_programs() -> Vec<(String, String)> {
+    use crate::gamer::{reg_str, reg_subkeys};
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    let mut out = Vec::new();
+    for (root, base) in [
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+    ] {
+        for k in reg_subkeys(root, base) {
+            let at = format!("{base}\\{k}");
+            if let (Some(name), Some(icon)) = (reg_str(root, &at, "DisplayName"), reg_str(root, &at, "DisplayIcon")) {
+                out.push((name, icon));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn registered_programs() -> Vec<(String, String)> {
+    Vec::new()
+}
+
+/// The program an installed app's icon comes from, if it is the app itself: not its
+/// installer, its uninstaller or a part of Windows.
+fn own_program(icon: &str) -> Option<String> {
+    let lower = icon.to_lowercase();
+    let end = lower.find(".exe")? + 4;
+    let exe = icon.get(..end)?.trim().trim_start_matches('"').to_string();
+    let lower = exe.to_lowercase();
+    let file = lower.rsplit('\\').next()?;
+    let tool = ["unins", "setup", "install", "redist", "update", "oalinst", "clicktorun", "webview"].iter().any(|w| file.contains(w));
+    let place = ["\\package cache\\", "\\windows\\", "\\temp\\", "\\common files\\", "\\steamapps\\"].iter().any(|w| lower.contains(w));
+    if tool || place {
+        return None;
+    }
+    // "…\Application\159.0.4402.78\msedge.exe": the one beside that folder stays after an update
+    let path = Path::new(&exe);
+    let steady = path.parent().filter(|d| d.file_name().is_some_and(|n| n.to_string_lossy().chars().all(|c| c.is_ascii_digit() || c == '.')));
+    let steady = steady.and_then(|d| Some(d.parent()?.join(path.file_name()?))).filter(|f| f.is_file());
+    Some(steady.map_or(exe.clone(), |f| f.to_string_lossy().into_owned()))
+}
+
+/// "LocalSend version 1.18.2" → "LocalSend"; "WinRAR 7.23 (64-bit)" → "WinRAR".
+fn without_version(name: &str) -> String {
+    let mut words: Vec<&str> = name.split('(').next().unwrap_or(name).split_whitespace().collect();
+    while words.len() > 1 {
+        let last = words[words.len() - 1].to_lowercase();
+        let number = last.trim_start_matches('v');
+        if last == "version" || last == "-" || (number.contains('.') && number.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-')) {
+            words.pop();
+        } else {
+            break;
+        }
+    }
+    words.join(" ")
+}
+
+/// The same app under a slightly other name ("Microsoft Visual Studio Code", "Visual Studio Code").
+fn already_listed(listed: &[String], name: &str) -> bool {
+    let plain = |s: &str| format!(" {} ", s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
+    let n = plain(name);
+    listed.iter().any(|l| {
+        let l = plain(l);
+        l.len() > 5 && n.len() > 5 && (l.contains(&n) || n.contains(&l)) || l == n
+    })
 }
 
 /// Not apps: uninstallers, help, readmes, websites.
@@ -700,3 +794,37 @@ pub(crate) fn wallpaper_path() -> Option<String> {
     None
 }
 
+#[cfg(test)]
+mod unlisted_tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_program_itself() {
+        assert_eq!(own_program(r"C:\Program Files\LocalSend\localsend_app.exe").as_deref(), Some(r"C:\Program Files\LocalSend\localsend_app.exe"));
+        assert_eq!(own_program(r#""C:\Apps\q\q.exe",0"#).as_deref(), Some(r"C:\Apps\q\q.exe"));
+        assert_eq!(own_program(r"C:\Program Files\GOG Galaxy\unins000.exe"), None);
+        assert_eq!(own_program(r"C:\ProgramData\Package Cache\{1}\VC_redist.x64.exe,0"), None);
+        assert_eq!(own_program(r"C:\x\icon.ico"), None);
+    }
+
+    #[test]
+    fn names_without_versions_and_doubles() {
+        assert_eq!(without_version("LocalSend version 1.18.2"), "LocalSend");
+        assert_eq!(without_version("WinRAR 7.23 (64-bit)"), "WinRAR");
+        assert_eq!(without_version("TreeSize V9.8.2"), "TreeSize");
+        assert_eq!(without_version("It Takes Two"), "It Takes Two");
+        let listed = ["Visual Studio Code".to_string(), "Telegram".into(), "R".into()];
+        assert!(already_listed(&listed, "Microsoft Visual Studio Code"));
+        assert!(already_listed(&listed, "Telegram Desktop"));
+        assert!(!already_listed(&listed, "LocalSend"));
+    }
+
+    /// What this PC would get besides (nothing is opened).
+    #[test]
+    #[ignore]
+    fn unlisted_here() {
+        let mut names: Vec<String> = apps_folder().into_iter().map(|a| a.0).collect();
+        names.extend(list_installed_apps().into_iter().filter(|a| !a.path.to_lowercase().ends_with(".exe")).map(|a| a.name));
+        println!("{:#?}", unlisted_apps(&names));
+    }
+}

@@ -99,7 +99,7 @@ pub fn steam_exe() -> Option<PathBuf> {
 // ——— registry ———
 
 #[cfg(windows)]
-fn reg_str(root: windows::Win32::System::Registry::HKEY, path: &str, name: &str) -> Option<String> {
+pub(crate) fn reg_str(root: windows::Win32::System::Registry::HKEY, path: &str, name: &str) -> Option<String> {
     use windows::core::HSTRING;
     use windows::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_SZ};
     let mut buf = vec![0u16; 1024];
@@ -123,7 +123,7 @@ fn reg_dword(root: windows::Win32::System::Registry::HKEY, path: &str, name: &st
 }
 
 #[cfg(windows)]
-fn reg_subkeys(root: windows::Win32::System::Registry::HKEY, path: &str) -> Vec<String> {
+pub(crate) fn reg_subkeys(root: windows::Win32::System::Registry::HKEY, path: &str) -> Vec<String> {
     use windows::core::{HSTRING, PWSTR};
     use windows::Win32::System::Registry::{RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, HKEY, KEY_READ};
     let mut out = Vec::new();

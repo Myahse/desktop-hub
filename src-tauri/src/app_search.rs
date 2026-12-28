@@ -113,6 +113,13 @@ fn index() -> Vec<Entry> {
             entries.push(Entry { name, lower, path: PathBuf::from(format!("shell:AppsFolder\\{id}")) });
         }
     }
+    // Neither a shortcut nor in that list (LocalSend…): the programs Windows knows as installed.
+    for (name, exe) in crate::desktop_icons::unlisted_apps(&entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>()) {
+        let lower = name.to_lowercase();
+        if !is_noise(&lower) {
+            entries.push(Entry { name, lower, path: PathBuf::from(exe) });
+        }
+    }
     // One entry per name: the Start Menu copy wins over a Desktop duplicate.
     let mut seen = std::collections::HashSet::new();
     entries.retain(|e| seen.insert(e.lower.clone()));

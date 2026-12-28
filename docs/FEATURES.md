@@ -177,6 +177,11 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 
 - **Low-memory warning** in the island: when free RAM stays under 3 GB (a tenth of the RAM on smaller PCs), it says how much is left and which app uses the most; click it to free some. At most every 15 minutes, never over a full-screen app.
 
+## New in 0.3.32
+
+- **Apps that were missing**: search and the app lists also find installed programs that have no Start
+  menu entry (LocalSend, for example).
+
 ## New in 0.3.31
 
 - **A bigger Code window**: seventy-eight steps now. Four new chapters (words, errors, lists, things
