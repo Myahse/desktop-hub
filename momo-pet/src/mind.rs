@@ -15,6 +15,7 @@ const MAXW: usize = 40;
 const MAXG: usize = 24;
 const TAGS: &[u8] = b"IFTNXW";
 
+#[derive(Clone)]
 pub struct Read {
     pub want: String,
     /// how sure it is, 0 to 1
@@ -306,6 +307,7 @@ mod tests {
         exam(include_str!("../brain/exam2.txt"), 90, 85);
         exam(include_str!("../brain/exam3.txt"), 95, 90);
         exam(include_str!("../brain/exam4.txt"), 92, 85);
+        exam(include_str!("../brain/exam5.txt"), 85, 80);
     }
 
     fn exam(lines: &str, least: i32, least_words: i32) {

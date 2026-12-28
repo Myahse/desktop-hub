@@ -213,6 +213,30 @@ impl Hands {
         v
     }
 
+    /// Every file under these folders, with when it came and how big it is. (Not endlessly.)
+    pub fn files(&self, dirs: &[PathBuf]) -> Vec<(PathBuf, std::time::SystemTime, u64)> {
+        let mut queue: std::collections::VecDeque<(PathBuf, u32)> = dirs.iter().map(|d| (d.clone(), 0)).collect();
+        let (mut out, mut seen, t0) = (Vec::new(), 0, std::time::Instant::now());
+        while let Some((dir, depth)) = queue.pop_front() {
+            for (p, is_dir) in list(&dir) {
+                seen += 1;
+                if is_dir {
+                    let n = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                    if depth < 6 && !SKIP.contains(&n.as_str()) && !dirs.contains(&p) {
+                        queue.push_back((p, depth + 1));
+                    }
+                } else if let Ok(m) = std::fs::metadata(&p) {
+                    let at = m.modified().ok().max(m.created().ok()).unwrap_or(std::time::UNIX_EPOCH);
+                    out.push((p, at, m.len()));
+                }
+            }
+            if seen > 60_000 || t0.elapsed().as_secs() >= 6 {
+                break;
+            }
+        }
+        out
+    }
+
     /// Looks for a file or a folder by its name, in `within` or everywhere of yours; the best
     /// first. A few seconds at most.
     pub fn find(&self, name: &str, within: Option<&Path>, folders: Option<bool>) -> Vec<Hit> {

@@ -35,8 +35,8 @@ fn t(fr: bool, en: &[&str], f: &[&str]) -> String {
 }
 
 pub const CAN: [&str; 2] = [
-    "I can move, copy, rename, zip, unzip, find, open, tidy and bin your files; set timers, set, move or cancel reminders; keep notes; change the sound and the music; take a screenshot; close apps, put two windows side by side, switch Wi-Fi and Bluetooth, connect your earbuds, start a game, play a song or a playlist, search the web, change the brightness or dark mode, empty the bin, and put the PC to sleep, restart it or turn it off; and check what slows it. Several things at once is fine: \"close Word and open Spotify\". Teach me your own words: \"when I say cinema, open Netflix\". Just say it your way: \"put my report on the desktop\", \"remind me to call Sam tomorrow at 6\".",
-    "Je peux déplacer, copier, renommer, zipper, dézipper, trouver, ouvrir, ranger et jeter tes fichiers ; mettre des minuteurs, mettre, décaler ou annuler des rappels ; garder des notes ; régler le son et la musique ; faire une capture d'écran ; fermer des applis, mettre deux fenêtres côte à côte, couper le Wi-Fi ou le Bluetooth, connecter tes écouteurs, lancer un jeu, jouer une chanson ou une playlist, chercher sur internet, régler la luminosité ou le mode sombre, vider la corbeille, mettre le PC en veille, le redémarrer ou l'éteindre ; et voir ce qui le ralentit. Plusieurs choses à la fois, ça va : « ferme Word et ouvre Spotify ». Apprends-moi tes mots : « quand je dis cinéma, ouvre Netflix ». Dis-le à ta façon : « mets mon rapport sur le bureau », « rappelle-moi d'appeler Sam demain à 18h ».",
+    "I can move, copy, rename, zip, unzip, find, open, tidy and bin your files; set timers, set, move, repeat or cancel reminders, and wake you up; remember things (\"my wifi code is...\") and tell you later; count the days to a date, tell the weather and the time in other cities, convert units; change the sound and the music; take a screenshot; close apps, put two windows side by side, switch Wi-Fi and Bluetooth, connect your earbuds, start a game, play a song or a playlist, search the web, change the brightness or dark mode, empty the bin, and put the PC to sleep, restart it or turn it off; and check what slows it. Several things at once is fine: \"close Word and open Spotify\". Teach me your own words: \"when I say cinema, open Netflix\". Just say it your way: \"put my report on the desktop\", \"remind me to call Sam tomorrow at 6\".",
+    "Je peux déplacer, copier, renommer, zipper, dézipper, trouver, ouvrir, ranger et jeter tes fichiers ; mettre des minuteurs, mettre, décaler, répéter ou annuler des rappels, et te réveiller ; retenir des choses (« mon code wifi est... ») et te les redire ; compter les jours jusqu'à une date, dire la météo et l'heure d'autres villes, convertir des unités ; régler le son et la musique ; faire une capture d'écran ; fermer des applis, mettre deux fenêtres côte à côte, couper le Wi-Fi ou le Bluetooth, connecter tes écouteurs, lancer un jeu, jouer une chanson ou une playlist, chercher sur internet, régler la luminosité ou le mode sombre, vider la corbeille, mettre le PC en veille, le redémarrer ou l'éteindre ; et voir ce qui le ralentit. Plusieurs choses à la fois, ça va : « ferme Word et ouvre Spotify ». Apprends-moi tes mots : « quand je dis cinéma, ouvre Netflix ». Dis-le à ta façon : « mets mon rapport sur le bureau », « rappelle-moi d'appeler Sam demain à 18h ».",
 ];
 
 /// The answer to small talk; the second is a little scene of his, if one fits.
@@ -88,13 +88,194 @@ pub fn chat(want: &str, text: &str, fr: bool) -> Option<(String, Option<&'static
             None,
         ),
         "bored" => (t(fr, &["Watch this! \u{1F43E} Or say \"tidy my downloads\": I love that one.", "Let me entertain you! Then maybe a game?"], &["Regarde ça ! \u{1F43E} Ou dis « range mes téléchargements » : j'adore.", "Je vais te distraire ! Et après, un jeu ?"]), Some("magic")),
-        "weather" => (t(fr, &["I can't see outside from in here. The weather is in Desktop Hub's weather widget."], &["Je ne vois pas dehors d'ici. La météo est dans le widget météo de Desktop Hub."]), None),
+        "weather" => (crate::knows::weather(text, fr), None),
         _ => {
             let n = sum(text)?;
             (if fr { format!("Ça fait {n}.") } else { format!("That's {n}.") }, None)
         }
     };
-    Some((s, scene))
+    Some((if want == "hello" { named(s) } else { s }, scene))
+}
+
+/// "Good morning!", with your name when he knows it.
+pub fn named(s: String) -> String {
+    let name = crate::brain::store().name.clone();
+    match s.find('!').filter(|i| !name.is_empty() && *i < 16 && !s.starts_with("Hey you") && !s.starts_with("Hello hello")) {
+        Some(i) => format!("{} {name}{}{}", s[..i].trim_end(), if s[..i].ends_with(' ') { " " } else { "" }, &s[i..]),
+        None => s,
+    }
+}
+
+/// What an alarm is called in his notebook.
+pub const UP: [&str; 2] = ["Wake up!", "Debout !"];
+
+/// "Remind me every day at 8 to...", "wake me up at 7", "again in 10 minutes".
+pub fn rings(text: &str, fr: bool) -> Option<String> {
+    let low = plain(text);
+    let t = |en: String, f: String| if fr { f } else { en };
+    let has = |v: &[&str]| v.iter().any(|x| format!(" {low} ").contains(&format!(" {x} ")));
+    let now = notes::now();
+    let starts = |v: &[&str]| v.iter().any(|x| low.starts_with(x));
+    // once more, the one that just rang
+    let again = starts(&["snooze", "remind me again", "remind me later", "ask me again in", "rappelle le moi", "rappelle moi encore", "rappelle moi plus tard", "rappelle moi a nouveau", "repete dans"]);
+    // ("remind me later to buy milk" is a new one)
+    if again && !has(&["to", "de", "d", "that", "que", "about"]) {
+        if let Some(what) = notes::rang() {
+            let at = crate::when::read(&low).or_else(|| snooze_minutes(&low).map(|m| now + m)).filter(|a| *a > now).unwrap_or(now + 10);
+            crate::brain::store().put(&what, "reminder", Some(notes::fmt(at)), "chat");
+            let d = nice(&notes::fmt(at), fr);
+            return Some(t(format!("\u{2713} Okay, once more {d}: {what}."), format!("\u{2713} D'accord, encore une fois {d} : {what}.")));
+        }
+        if starts(&["snooze"]) {
+            return Some(t("Nothing rang lately. Say \"remind me in 10 minutes to...\".".into(), "Rien n'a sonné récemment. Dis « rappelle-moi dans 10 minutes de... ».".into()));
+        }
+    }
+    // "cancel everything tomorrow", "delete all my reminders"
+    let all = has(&["everything", "all my reminders", "all reminders", "all the reminders", "all my notes", "all my plans", "tous mes rappels", "tous les rappels", "toutes mes notes"]) || low.starts_with("annule tout ") || low.starts_with("supprime tout ce que j ai");
+    if all && starts(&["cancel ", "delete all", "remove all", "clear all", "clear everything", "annule t", "supprime t", "efface t"]) {
+        let day = crate::when::read(text).map(|t| t.div_euclid(1440));
+        let reminders = has(&["reminders", "rappels", "plans"]);
+        let v: Vec<(u64, String)> = crate::brain::store().open().filter(|n| match day {
+            Some(d) => n.due.as_deref().and_then(notes::parse).map(|t| t.div_euclid(1440)) == Some(d),
+            None => !reminders || n.due.is_some(),
+        }).map(|n| (n.id, n.text.clone())).collect();
+        if day.is_none() && !reminders && !has(&["notes"]) {
+            return None;
+        }
+        return Some(if v.is_empty() { t("There's nothing there to cancel. \u{1F43E}".into(), "Il n'y a rien à annuler. \u{1F43E}".into()) } else { crate::tasks::asks_to_clear(v, fr) });
+    }
+    let wake = has(&["wake me", "wake me up", "alarm", "alarms", "reveille moi", "reveil", "reveils", "reveiller"]);
+    let off = starts(&["cancel ", "remove ", "stop ", "delete ", "turn off ", "no alarm", "no more alarm", "don t ", "dont ", "never ", "please cancel ", "please don t ", "annule", "enleve ", "supprime ", "arrete ", "coupe ", "plus de reveil", "ne ", "pas de "]);
+    if wake && off && has(&["alarm", "alarms", "reveil", "reveils", "wake me up", "wake me", "reveille"]) {
+        let day = crate::when::read(text).map(|t| t.div_euclid(1440));
+        let mut s = crate::brain::store();
+        let v: Vec<(u64, i64, Option<String>)> = s.open().filter(|n| UP.contains(&&*n.text)).filter_map(|n| Some((n.id, notes::parse(n.due.as_deref()?)?, n.every.clone()))).filter(|x| day.is_none_or(|d| x.1.div_euclid(1440) == d)).collect();
+        for (id, at, every) in &v {
+            // ("cancel tomorrow's alarm": the ones after it stay)
+            match every.as_deref().filter(|_| day.is_some()).and_then(|e| notes::next(e, *at, *at)) {
+                Some(next) => s.again(*id, next),
+                None => s.set_done(*id, true),
+            }
+        }
+        return Some(if v.is_empty() { t("There was no alarm set.".into(), "Il n'y avait pas de réveil.".into()) } else if day.is_some() { t("\u{2713} No alarm that day.".into(), "\u{2713} Pas de réveil ce jour-là.".into()) } else { t("\u{2713} No alarm any more. Sleep in!".into(), "\u{2713} Plus de réveil. Bonne grasse matinée !".into()) });
+    }
+    if off {
+        // "don't remind me every day to take my pills", "cancel my reminder to..."
+        let about = has(&["remind", "reminder", "reminders", "rappel", "rappelle", "rappeler"]).then(|| crate::when::every(text).map_or(text.to_string(), |e| e.1)).and_then(|s| [" to ", " de ", " d'", " d\u{2019}", " about "].iter().filter_map(|m| s.split_once(m)).map(|x| x.1.trim().to_string()).max_by_key(|x| x.len()))?;
+        let r = crate::mind::read(&if fr { format!("annule le rappel pour {about}") } else { format!("cancel the reminder about {about}") }).filter(|r| r.want == "note_done")?;
+        return Some(done(&r, fr));
+    }
+    if crate::knows::question(text) && !starts(&["can you", "could you", "will you", "peux tu", "tu peux"]) {
+        return None;
+    }
+    let every = crate::when::every(text);
+    let rest = every.as_ref().map_or(text.to_string(), |e| e.1.clone());
+    if wake {
+        let order = starts(&["wake", "set", "alarm", "please wake", "can you", "could you", "i need", "put", "new alarm", "reveil", "mets", "mettre", "peux tu", "tu peux", "programme", "every", "on ", "tous", "chaque", "tomorrow", "demain"]);
+        if !order {
+            return None;
+        }
+        // ("an alarm for 7" is at 7)
+        let mut said: Vec<String> = rest.split_whitespace().map(String::from).collect();
+        for i in 1..said.len() {
+            if said[i].starts_with(|c: char| c.is_ascii_digit()) && matches!(&*said[i - 1].to_lowercase(), "for" | "pour") {
+                said[i - 1] = if fr { "à" } else { "at" }.into();
+            }
+        }
+        let rest = said.join(" ");
+        let when = match &every {
+            Some((e, _)) => crate::when::first(e, &rest, now),
+            None => crate::when::read(&rest),
+        };
+        let Some(mut at) = when else {
+            return Some(t("At what time? For example \"wake me up at 7\".".into(), "À quelle heure ? Par exemple « réveille-moi à 7h ».".into()));
+        };
+        // (seven is in the morning, for an alarm)
+        let hour = at.rem_euclid(1440) / 60;
+        let said = low.split(|c: char| !c.is_ascii_digit()).any(|d| d.parse::<i64>().is_ok_and(|d| d == hour));
+        let steps = every.as_ref().is_some_and(|e| e.0.starts_with("min:"));
+        if hour > 12 && !steps && !said && !has(&["pm", "p m", "in", "dans", "afternoon", "evening", "tonight", "soir", "aprem", "midi"]) && !low.contains("pm") {
+            at = match &every {
+                Some((e, _)) => crate::when::first_at(e, at.rem_euclid(1440) - 720, now).unwrap_or(at - 720),
+                None => at - 720,
+            };
+            if at <= now {
+                at += 1440;
+            }
+        }
+        let mut s = crate::brain::store();
+        let n = s.put(UP[fr as usize], "reminder", Some(notes::fmt(at)), "chat");
+        if let Some((e, _)) = &every {
+            s.repeat(n.id, e);
+        }
+        let d = nice(&notes::fmt(at), fr);
+        let e = every.map(|e| format!(", {}", notes::often(&e.0, fr))).unwrap_or_default();
+        return Some(t(format!("\u{2713} I'll wake you {d}{e}. (The PC has to be on and awake, with the sound up.)"), format!("\u{2713} Je te réveille {d}{e}. (Le PC doit être allumé et pas en veille, avec le son.)")));
+    }
+    // what comes back
+    let (code, rest) = every?;
+    let r = crate::mind::read(&rest)?;
+    let asked = has(&["remind", "reminder", "rappelle", "rappel", "rappelle moi", "note", "notify"]);
+    let timed = !r.joined('W').is_empty();
+    if !(asked || r.want == "remind" || r.want == "plan" && timed || !starts(&["i ", "je ", "j ", "we ", "on ", "he ", "she "]) && crate::mind::read(text).is_some_and(|r| r.want == "plan" && r.sure > 0.8)) {
+        const DO: &[&str] = &["tidy", "open", "launch", "timer", "zip", "delete", "copy", "move", "empty_bin", "sleep", "off", "restart", "lock", "play", "pause", "mute", "shot", "report", "close"];
+        return (r.sure > 0.7 && DO.contains(&&*r.want)).then(|| t("I can't do that by myself again and again yet. But I can remind you: \"remind me every Friday to tidy my downloads\".".into(), "Je ne sais pas encore faire ça tout seul à chaque fois. Mais je peux te le rappeler : « rappelle-moi tous les vendredis de ranger mes téléchargements ».".into()));
+    }
+    let w = r.joined('W');
+    let at = crate::when::first(&code, if w.is_empty() { &rest } else { &w }, now)?;
+    let what = cap(&match r.whole('X') {
+        x if !x.is_empty() && r.want != "plan" => bare(&x).to_string(),
+        _ => r.without('W'),
+    });
+    if what.chars().count() < 2 || matches!(&*plain(&what), "remind me" | "rappelle moi" | "remind me to" | "rappelle moi de") {
+        return Some(t("Remind you of what? For example \"remind me every day at 8 to take my pills\".".into(), "Te rappeler quoi ? Par exemple « rappelle-moi tous les jours à 8h de prendre mes médicaments ».".into()));
+    }
+    let mut s = crate::brain::store();
+    let old = s.open().find(|n| plain(&n.text) == plain(&what) && n.every.is_some()).map(|n| n.id);
+    let id = match old {
+        Some(id) => {
+            s.again(id, at);
+            id
+        }
+        None => s.put(&what, "reminder", Some(notes::fmt(at)), "chat").id,
+    };
+    s.repeat(id, &code);
+    let (e, d) = (notes::often(&code, fr), nice(&notes::fmt(at), fr));
+    Some(t(format!("\u{2713} Noted: {what}, {e}. First time {d}."), format!("\u{2713} C'est noté : {what}, {e}. Première fois {d}.")))
+}
+
+/// The same order in the words he knows best: "set a reminder for 5pm to leave" is "remind me at
+/// 5pm to leave".
+pub fn plainer(text: &str) -> Option<String> {
+    let low = text.trim().to_lowercase();
+    const SAME: &[(&str, &str)] = &[
+        ("set a reminder for ", "remind me at "), ("set a reminder at ", "remind me at "), ("set a reminder ", "remind me "), ("set me a reminder ", "remind me "), ("add a reminder ", "remind me "), ("create a reminder ", "remind me "), ("make a reminder ", "remind me "), ("put a reminder ", "remind me "), ("reminder to ", "remind me to "), ("note that ", "remind me that "), ("i need to ", "remind me to "),
+        ("i have to ", "remind me to "), ("i must ", "remind me to "), ("i gotta ", "remind me to "), ("don't let me forget to ", "remind me to "), ("don't forget to ", "remind me to "), ("mets un rappel pour ", "rappelle-moi de "), ("mets-moi un rappel pour ", "rappelle-moi de "), ("crée un rappel pour ", "rappelle-moi de "), ("ajoute un rappel pour ", "rappelle-moi de "), ("je dois ", "rappelle-moi de "),
+        ("il faut que je ", "rappelle-moi que je "), ("note que ", "rappelle-moi que "),
+    ];
+    let (a, b) = SAME.iter().find(|x| low.starts_with(x.0))?;
+    // (cut in the text itself: small letters may be longer than big ones)
+    let n = a.chars().count();
+    let rest: String = text.trim().chars().skip(n).collect();
+    (rest.chars().count() > 2).then(|| {
+        // ("for 5pm to leave": to leave, at 5pm)
+        if let Some((at, what)) = rest.split_once(" to ").filter(|x| *b == "remind me at " && x.0.starts_with(|c: char| c.is_ascii_digit())) {
+            return format!("remind me to {what} at {at}");
+        }
+        let b = if *b == "remind me at " && !rest.starts_with(|c: char| c.is_ascii_digit()) { "remind me " } else { b };
+        format!("{b}{rest}")
+    })
+}
+
+/// "snooze 5 minutes", "snooze 5"
+fn snooze_minutes(low: &str) -> Option<i64> {
+    let n = low.split(' ').find_map(|w| w.parse::<i64>().ok()).filter(|n| (1..=600).contains(n))?;
+    Some(if low.contains("hour") || low.contains("heure") { n * 60 } else { n })
+}
+
+/// Without its little "to" in front.
+fn bare(x: &str) -> &str {
+    ["to ", "de ", "d'", "d\u{2019}", "que ", "that "].iter().find_map(|p| x.strip_prefix(p)).unwrap_or(x)
 }
 
 /// He didn't get it: no made-up answer.
@@ -170,10 +351,33 @@ fn day_line(now: i64, fr: bool) -> String {
     }
 }
 
+/// "20% off 50", "square root of 81", "7 squared".
+fn more_sums(low: &str) -> Option<f64> {
+    let v: Vec<f64> = low.replace('%', " % ").split_whitespace().filter_map(|w| w.trim_matches(|c| matches!(c, '?' | '$' | '\u{20ac}' | '\u{a3}' | '.' | ',')).replace(',', ".").parse().ok()).collect();
+    let has = |v: &[&str]| v.iter().any(|x| low.contains(x));
+    match v[..] {
+        [a] if has(&["square root", "racine"]) && a >= 0.0 => Some(a.sqrt()),
+        [a] if has(&["squared", "au carré", "au carre"]) => Some(a * a),
+        [a] if has(&["cubed", "au cube"]) => Some(a * a * a),
+        [a] if has(&["half of", "moitié de", "moitie de"]) => Some(a / 2.0),
+        [a, b] if has(&["to the power", "puissance"]) => Some(a.powf(b)),
+        [a, b] if has(&["%", "percent", "pour cent"]) && has(&[" off", "de réduction", "de reduction", "de remise", "discount", "de moins"]) => {
+            // ("20% off 50", "50 with 20% off")
+            let first = low.find(['%']).or(low.find("percent")).or(low.find("pour cent")).is_some_and(|p| low[..p].split_whitespace().filter(|w| w.starts_with(|c: char| c.is_ascii_digit() || c == '$')).count() == 1);
+            let (off, of) = if first { (a, b) } else { (b, a) };
+            Some(of * (1.0 - off / 100.0))
+        }
+        _ => None,
+    }
+}
+
 /// "12 fois 8", "what's 15 + 4": the answer.
 fn sum(text: &str) -> Option<String> {
     let mut s = String::new();
     let low = text.to_lowercase();
+    if let Some(r) = more_sums(&low).filter(|r| r.is_finite()) {
+        return Some(format!("{r:.4}").trim_end_matches('0').trim_end_matches('.').to_string());
+    }
     // "15% of 80"
     for of in [" of ", " de "] {
         if let Some((a, b)) = low.split_once(of) {
@@ -260,7 +464,7 @@ pub fn nice(due: &str, fr: bool) -> String {
 pub fn keep(r: &Read, fr: bool) -> String {
     let when = when(r);
     let what = match r.whole('X') {
-        x if !x.is_empty() && r.want != "plan" => ["to ", "de ", "d'", "d’", "que ", "that "].iter().find_map(|p| x.strip_prefix(p)).unwrap_or(&x).to_string(),
+        x if !x.is_empty() && r.want != "plan" => bare(&x).to_string(),
         // an appointment is kept as you said it
         _ if r.want == "plan" => {
             let s = r.without('W');
@@ -314,7 +518,7 @@ pub fn listing(text: &str, fr: bool) -> String {
         .iter()
         .take(8)
         .map(|n| match &n.due {
-            Some(d) => format!("\u{2022} {} \u{2014} {}", n.text, nice(d, fr)),
+            Some(d) => format!("\u{2022} {} \u{2014} {}{}", n.text, nice(d, fr), n.every.as_deref().map(|e| format!(", {}", notes::often(e, fr))).unwrap_or_default()),
             None => format!("\u{2022} {}", n.text),
         })
         .collect();
@@ -328,6 +532,11 @@ pub fn done(r: &Read, fr: bool) -> String {
     match (find(&s, &r.whole('X'), if off { 0.6 } else { 0.5 }, !off), off) {
         (Found::One(id), _) => {
             let t = s.notes.iter().find(|n| n.id == id).map(|n| n.text.clone()).unwrap_or_default();
+            // (done for this time: it comes back)
+            if let Some(d) = s.notes.iter().find(|n| n.id == id && !off && n.every.is_some()).and_then(|n| n.due.clone()) {
+                let d = nice(&d, fr);
+                return if fr { format!("\u{2713} Bravo ! Prochaine fois : {d}.") } else { format!("\u{2713} Well done! Next time: {d}.") };
+            }
             s.set_done(id, true);
             match (off, fr) {
                 (true, true) => format!("\u{2713} Annulé : {t}."),
@@ -410,7 +619,7 @@ mod tests {
     #[test]
     fn finds_the_right_note_or_asks() {
         let mut s = notes::Store::default();
-        let note = |id, text: &str| notes::Note { id, text: text.into(), kind: "reminder".into(), due: None, created: String::new(), source: "chat".into(), done: false, reminded: false, early: false, check: true };
+        let note = |id, text: &str| notes::Note { id, text: text.into(), kind: "reminder".into(), due: None, created: String::new(), source: "chat".into(), done: false, reminded: false, early: false, check: true, every: None };
         s.notes = vec![note(1, "Call mom"), note(2, "Pay the dentist invoice"), note(3, "Contact Paul")];
         assert_eq!(find(&s, "the call with Sam", 0.6, false), Found::None);
         assert_eq!(find(&s, "the contract", 0.5, true), Found::None);

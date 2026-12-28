@@ -18,6 +18,7 @@ mod eyes;
 mod fx;
 mod hands;
 mod helps;
+mod knows;
 mod life;
 mod memory;
 mod mind;
@@ -331,6 +332,7 @@ fn selftest() {
             print!("{} {:.2} ", m.want, m.sure);
             let r = match tasks::plan(&q, &m) {
                 tasks::Heard::NotMine => "(just talk)".to_string(),
+                tasks::Heard::Order(s) => format!("order: {s}"),
                 tasks::Heard::Say(s) => format!("says: {s}"),
                 tasks::Heard::Go(j, s) => format!("GOES: {:?} {:?} -> {:?} {:?} | {s}", j.act, j.what, j.to, j.name),
             };
@@ -913,6 +915,7 @@ fn main() {
                 }
             }
             // a timer runs out (also over a game: then only the island says so)
+            deeds::alarm_ends(user_idle());
             if let Some(t) = deeds::rings() {
                 quiet_until = Instant::now() + Duration::from_secs(3);
                 ws::island("Momo", &t, "bell");
@@ -1002,6 +1005,9 @@ fn main() {
                 last_due = Instant::now();
                 let due = brain::store().due();
                 for (early, n) in due {
+                    if talk::UP.contains(&&*n.text) {
+                        deeds::alarm();
+                    }
                     let line = if early { format!("In 15 minutes: {}", n.text) } else { format!("Reminder: {}", n.text) };
                     quiet_until = Instant::now() + Duration::from_secs(3);
                     ws::island(if early { "Coming up" } else { "Momo reminds you" }, &n.text, if n.kind == "event" { "calendar" } else { "bell" });

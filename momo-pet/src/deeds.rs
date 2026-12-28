@@ -133,7 +133,7 @@ pub fn read(text: &str) -> Option<Deed> {
     if is(&["pause", "pause it", "pause the music", "pause the song", "pause music", "stop the music", "stop music", "mets en pause", "pause la musique", "mets la musique en pause", "arrete la musique", "coupe la musique"]) {
         return Some(Deed::Pause);
     }
-    if is(&["play", "resume", "play music", "play the music", "play some music", "resume the music", "mets de la musique", "mets la musique", "joue la musique", "remets la musique", "relance la musique", "lance la musique"]) {
+    if is(&["play", "resume", "play music", "play the music", "play some music", "resume the music", "start the music", "start the music again", "restart the music", "mets de la musique", "mets la musique", "joue la musique", "remets la musique", "relance la musique", "lance la musique"]) {
         return Some(Deed::Play);
     }
     if is(&["next", "skip", "next song", "next track", "skip this song", "skip the song", "skip song", "chanson suivante", "musique suivante", "suivante", "passe la chanson", "passe a la suivante"]) {
@@ -222,6 +222,33 @@ pub fn rings() -> Option<String> {
     let i = t.iter().position(|t| Instant::now() >= t.0)?;
     let (_, secs, fr) = t.remove(i);
     Some(if fr { format!("Dring ! Les {} sont passées !", long(secs, true)) } else { format!("Ring ring! Your {} are up!", long(secs, false)) })
+}
+
+/// The alarm clock rings: Windows' own alarm sound, over and over, for two minutes at most.
+static ALARM: Mutex<Option<Instant>> = Mutex::new(None);
+
+pub fn alarm() -> bool {
+    use windows::Win32::Media::Audio::*;
+    let dir = std::env::var("SystemRoot").unwrap_or("C:\\Windows".into());
+    let file: Vec<u16> = format!("{dir}\\Media\\Alarm01.wav").encode_utf16().chain([0]).collect();
+    // (without that file: Windows' own beep, once in the while)
+    let ok = unsafe { PlaySoundW(windows::core::PCWSTR(file.as_ptr()), None, SND_FILENAME | SND_ASYNC | SND_LOOP | SND_NODEFAULT) }.as_bool();
+    *ALARM.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    ok
+}
+
+/// Asked every moment: it stops when you touch the mouse or the keyboard. `idle`: seconds since you did.
+pub fn alarm_ends(idle: f32) {
+    let mut a = ALARM.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(t) = *a else { return };
+    let on = t.elapsed().as_secs_f32();
+    // (what you were doing when it began doesn't count)
+    if on > 120.0 || (on > 4.0 && idle < on - 3.0) {
+        *a = None;
+        unsafe {
+            let _ = windows::Win32::Media::Audio::PlaySoundW(windows::core::PCWSTR::null(), None, windows::Win32::Media::Audio::SND_FLAGS(0));
+        }
+    }
 }
 
 /// Does it. `before` runs right before a picture of the screen (he puts his bubble away).
@@ -436,5 +463,15 @@ mod tests {
         for s in ["remind me in 10 minutes to call Sam", "move my screenshots to documents", "how are you?", "play with me", "open my pc folder", "what's the next thing on my list", "find the timer file", "yes", "stop", "open my memory folder"] {
             assert_eq!(read(s), None, "{s}");
         }
+    }
+
+    /// It starts, and stops at once: `cargo test alarm_rings -- --ignored`
+    #[test]
+    #[ignore]
+    fn alarm_rings() {
+        assert!(alarm());
+        *ALARM.lock().unwrap() = Some(Instant::now() - Duration::from_secs(121));
+        alarm_ends(0.0);
+        assert!(ALARM.lock().unwrap().is_none());
     }
 }

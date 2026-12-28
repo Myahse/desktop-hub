@@ -100,7 +100,8 @@ fn morning(st: &mut Store, now: i64, fr: bool) -> Option<String> {
     let mut today: Vec<(i64, String)> = st.open().filter_map(|n| at(n).filter(|d| d.div_euclid(1440) == day && *d >= now).map(|d| (d, n.text.clone()))).collect();
     today.sort();
     let list: Vec<&str> = st.open().filter(|n| n.kind == "todo" && n.due.is_none()).map(|n| n.text.as_str()).collect();
-    let mut out = t(fr, "Good morning! \u{1F43E}".into(), "Bonjour ! \u{1F43E}".into());
+    let who = if st.name.is_empty() { String::new() } else { format!(" {}", st.name) };
+    let mut out = t(fr, format!("Good morning{who}! \u{1F43E}"), format!("Bonjour{who} ! \u{1F43E}"));
     if today.is_empty() {
         out += &t(fr, " Nothing planned today that I know of.".into(), " Rien de prévu aujourd'hui, à ma connaissance.".into());
     } else {
@@ -202,7 +203,7 @@ mod tests {
     use super::*;
 
     fn note(id: u64, text: &str, kind: &str, due: Option<i64>, created: i64) -> Note {
-        Note { id, text: text.into(), kind: kind.into(), due: due.map(notes::fmt), created: notes::fmt(created), source: "chat".into(), done: false, reminded: false, early: false, check: true }
+        Note { id, text: text.into(), kind: kind.into(), due: due.map(notes::fmt), created: notes::fmt(created), source: "chat".into(), done: false, reminded: false, early: false, check: true, every: None }
     }
 
     #[test]

@@ -440,6 +440,8 @@ pub struct LiveWeather {
     rain_in: Option<i32>,
     /// It is raining now.
     raining: bool,
+    /// Today and the two days after: warmest, coldest, chance of rain, sky.
+    days: Vec<[i32; 4]>,
 }
 
 /// (city it is for, weather).
@@ -484,6 +486,24 @@ pub fn island_weather() -> Option<IslandWeather> {
     let g = WEATHER.lock().ok()?;
     let (_, w) = g.as_ref()?;
     Some(IslandWeather { temp: w.temp, max: w.max, min: w.min, rain: w.rain, icon: weather_emoji(w.code, w.is_day), rain_in: w.rain_in, raining: w.raining })
+}
+
+/// For Momo: "now feels sky rain_in|max min rain sky|..." (today and the two days after), here or
+/// in that town. rain_in: 0 it rains, -1 no rain soon.
+pub fn weather_line(app: &tauri::AppHandle, town: &str) -> Option<String> {
+    let city = if town.is_empty() { {
+        use tauri::Manager;
+        let json = app.try_state::<crate::db::DbState>().and_then(|db| crate::db::get_setting(&db.lock(), "dock_bar_prefs").ok());
+        super::style::parse_prefs(None, json).live_city.trim().to_string()
+    } } else { town.to_string() };
+    let fresh = WEATHER_AT.lock().ok().and_then(|a| a.clone()).is_some_and(|a| a.1.elapsed() < Duration::from_secs(20 * 60));
+    let known = WEATHER.lock().ok().and_then(|g| g.clone()).filter(|(c, _)| fresh && (*c == city || town.is_empty() && c == "here")).map(|x| x.1);
+    let w = known.or_else(|| match city.is_empty() {
+        true => here().and_then(|(lat, lon)| fetch_weather_at(lat, lon)),
+        false => fetch_weather(&city),
+    })?;
+    let days: Vec<String> = w.days.iter().map(|d| format!("{} {} {} {}", d[0], d[1], d[2], d[3])).collect();
+    Some(format!("{} {} {} {}|{}", w.temp, w.feels, w.code, if w.raining { 0 } else { w.rain_in.unwrap_or(-1) }, days.join("|")))
 }
 
 /// Keeps the island's weather fresh (every 15 minutes): the taskbar's weather city, or
@@ -542,9 +562,9 @@ fn fetch_weather(city: &str) -> Option<LiveWeather> {
 fn fetch_weather_at(lat: f64, lon: f64) -> Option<LiveWeather> {
     let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(12)).build().ok()?;
     let url = format!(
-        "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&timezone=auto&forecast_days=1\
+        "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&timezone=auto&forecast_days=3\
 &current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,relative_humidity_2m,is_day\
-&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max\
+&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max\
 &minutely_15=precipitation&forecast_minutely_15=9"
     );
     let f: serde_json::Value = serde_json::from_str(&client.get(url).send().ok()?.text().ok()?).ok()?;
@@ -562,6 +582,8 @@ fn fetch_weather_at(lat: f64, lon: f64) -> Option<LiveWeather> {
     let raining = wet.first().copied().unwrap_or(false);
     let rain_in = if raining { None } else { wet.iter().position(|&w| w).map(|i| (i as i32 * 15).max(5)) };
     let hhmm = |k: &str| first(k).and_then(|x| x.as_str()).map(|s| s.get(11..16).unwrap_or(s).to_string()).unwrap_or_default();
+    let at = |k: &str, i: usize| n(daily.get(k).and_then(|a| a.get(i)));
+    let days = (0..3).map(|i| [at("temperature_2m_max", i), at("temperature_2m_min", i), at("precipitation_probability_max", i), at("weather_code", i)]).collect();
     Some(LiveWeather {
         temp: n(cur.get("temperature_2m")),
         feels: n(cur.get("apparent_temperature")),
@@ -577,6 +599,7 @@ fn fetch_weather_at(lat: f64, lon: f64) -> Option<LiveWeather> {
         sunset: hhmm("sunset"),
         rain_in,
         raining,
+        days,
     })
 }
 

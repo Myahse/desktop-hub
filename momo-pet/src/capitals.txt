@@ -1,0 +1,155 @@
+France|Paris
+Germany/Allemagne|Berlin
+Italy/Italie|Rome
+Spain/Espagne|Madrid
+Portugal|Lisbon/Lisbonne
+Belgium/Belgique|Brussels/Bruxelles
+Netherlands/Pays-Bas/Holland/Hollande|Amsterdam
+Luxembourg|Luxembourg
+Switzerland/Suisse|Bern/Berne
+Austria/Autriche|Vienna/Vienne
+United Kingdom/Royaume-Uni/UK/England/Angleterre/Great Britain/Grande-Bretagne|London/Londres
+Scotland/Écosse|Edinburgh/Édimbourg
+Wales/Pays de Galles|Cardiff
+Ireland/Irlande|Dublin
+Iceland/Islande|Reykjavik
+Norway/Norvège|Oslo
+Sweden/Suède|Stockholm
+Denmark/Danemark|Copenhagen/Copenhague
+Finland/Finlande|Helsinki
+Estonia/Estonie|Tallinn
+Latvia/Lettonie|Riga
+Lithuania/Lituanie|Vilnius
+Poland/Pologne|Warsaw/Varsovie
+Czech Republic/République tchèque/Czechia/Tchéquie|Prague
+Slovakia/Slovaquie|Bratislava
+Hungary/Hongrie|Budapest
+Slovenia/Slovénie|Ljubljana
+Croatia/Croatie|Zagreb
+Bosnia/Bosnie/Bosnia and Herzegovina/Bosnie-Herzégovine|Sarajevo
+Serbia/Serbie|Belgrade
+Montenegro/Monténégro|Podgorica
+Albania/Albanie|Tirana
+North Macedonia/Macédoine du Nord|Skopje
+Greece/Grèce|Athens/Athènes
+Bulgaria/Bulgarie|Sofia
+Romania/Roumanie|Bucharest/Bucarest
+Moldova/Moldavie|Chisinau
+Ukraine|Kyiv/Kiev
+Belarus/Biélorussie|Minsk
+Russia/Russie|Moscow/Moscou
+Malta/Malte|Valletta/La Valette
+Cyprus/Chypre|Nicosia/Nicosie
+Turkey/Turquie|Ankara
+Georgia/Géorgie|Tbilisi/Tbilissi
+Armenia/Arménie|Yerevan/Erevan
+Azerbaijan/Azerbaïdjan|Baku/Bakou
+Kazakhstan|Astana
+Uzbekistan/Ouzbékistan|Tashkent/Tachkent
+Syria/Syrie|Damascus/Damas
+Lebanon/Liban|Beirut/Beyrouth
+Jordan/Jordanie|Amman
+Iraq/Irak|Baghdad/Bagdad
+Iran|Tehran/Téhéran
+Saudi Arabia/Arabie saoudite|Riyadh/Riyad
+Yemen/Yémen|Sanaa
+Oman|Muscat/Mascate
+United Arab Emirates/Émirats arabes unis/UAE|Abu Dhabi/Abou Dabi
+Qatar|Doha
+Bahrain/Bahreïn|Manama
+Kuwait/Koweït|Kuwait City/Koweït
+Afghanistan|Kabul/Kaboul
+Pakistan|Islamabad
+India/Inde|New Delhi
+Nepal/Népal|Kathmandu/Katmandou
+Bangladesh|Dhaka/Dacca
+Thailand/Thaïlande|Bangkok
+Vietnam/Viêt Nam|Hanoi/Hanoï
+Cambodia/Cambodge|Phnom Penh
+Laos|Vientiane
+Malaysia/Malaisie|Kuala Lumpur
+Singapore/Singapour|Singapore/Singapour
+Indonesia/Indonésie|Jakarta
+Philippines|Manila/Manille
+China/Chine|Beijing/Pékin
+Mongolia/Mongolie|Ulaanbaatar/Oulan-Bator
+South Korea/Corée du Sud/Korea/Corée|Seoul/Séoul
+North Korea/Corée du Nord|Pyongyang
+Japan/Japon|Tokyo
+Australia/Australie|Canberra
+New Zealand/Nouvelle-Zélande|Wellington
+Fiji/Fidji|Suva
+United States/États-Unis/USA/US/America/Amérique|Washington, D.C./Washington
+Canada|Ottawa
+Mexico/Mexique|Mexico City/Mexico
+Guatemala|Guatemala City/Guatemala
+Honduras|Tegucigalpa
+El Salvador/Salvador|San Salvador
+Nicaragua|Managua
+Costa Rica|San José
+Panama|Panama City/Panama
+Cuba|Havana/La Havane
+Haiti/Haïti|Port-au-Prince
+Dominican Republic/République dominicaine|Santo Domingo/Saint-Domingue
+Jamaica/Jamaïque|Kingston
+Colombia/Colombie|Bogotá
+Venezuela|Caracas
+Ecuador/Équateur|Quito
+Peru/Pérou|Lima
+Bolivia/Bolivie|Sucre
+Brazil/Brésil|Brasília
+Paraguay|Asunción
+Uruguay|Montevideo
+Argentina/Argentine|Buenos Aires
+Chile/Chili|Santiago
+Morocco/Maroc|Rabat
+Algeria/Algérie|Algiers/Alger
+Tunisia/Tunisie|Tunis
+Libya/Libye|Tripoli
+Egypt/Égypte|Cairo/Le Caire
+Sudan/Soudan|Khartoum
+South Sudan/Soudan du Sud|Juba
+Ethiopia/Éthiopie|Addis Ababa/Addis-Abeba
+Eritrea/Érythrée|Asmara
+Djibouti|Djibouti
+Somalia/Somalie|Mogadishu/Mogadiscio
+Kenya|Nairobi
+Uganda/Ouganda|Kampala
+Tanzania/Tanzanie|Dodoma
+Rwanda|Kigali
+Burundi|Gitega
+Democratic Republic of the Congo/République démocratique du Congo/DR Congo/RDC|Kinshasa
+Republic of the Congo/République du Congo/Congo|Brazzaville
+Gabon|Libreville
+Cameroon/Cameroun|Yaoundé
+Central African Republic/République centrafricaine/Centrafrique|Bangui
+Chad/Tchad|N'Djamena
+Niger|Niamey
+Nigeria/Nigéria|Abuja
+Benin/Bénin|Porto-Novo
+Togo|Lomé
+Ghana|Accra
+Ivory Coast/Côte d'Ivoire|Yamoussoukro
+Burkina Faso|Ouagadougou
+Mali|Bamako
+Senegal/Sénégal|Dakar
+Gambia/Gambie|Banjul
+Guinea/Guinée|Conakry
+Guinea-Bissau/Guinée-Bissau|Bissau
+Sierra Leone|Freetown
+Liberia/Libéria|Monrovia
+Mauritania/Mauritanie|Nouakchott
+Cape Verde/Cap-Vert|Praia
+Angola|Luanda
+Zambia/Zambie|Lusaka
+Zimbabwe|Harare
+Mozambique|Maputo
+Malawi|Lilongwe
+Botswana|Gaborone
+Namibia/Namibie|Windhoek
+South Africa/Afrique du Sud|Pretoria
+Lesotho|Maseru
+Madagascar|Antananarivo
+Mauritius/Maurice/île Maurice|Port Louis
+Comoros/Comores|Moroni
+Seychelles|Victoria

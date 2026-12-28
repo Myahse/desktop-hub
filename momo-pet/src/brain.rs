@@ -269,16 +269,28 @@ fn one(asked: &str, island: bool) -> Step {
         say(Said::Scene(r.scene));
         Step::Done
     };
+    let fr = talk::french(asked);
+    // an alarm, what comes back every day; what he knows, or works out by himself
+    if let Some(t) = talk::rings(asked, fr).or_else(|| how(asked, fr)).or_else(|| crate::knows::answer(asked, fr)) {
+        crate::order::understood(asked, None);
+        say(Said::Reply(t, island));
+        return Step::Talk;
+    }
     // the sound, a timer, a picture of the screen...
     if let Some(d) = crate::deeds::read(asked) {
         crate::order::understood(asked, None);
         return act(d, crate::tasks::in_french(asked));
     }
     // his own model reads the sentence
-    let fr = talk::french(asked);
     let Some(r) = mind::read(asked) else {
         say(Said::Reply("\u{1F43E}".into(), island));
         return Step::Talk;
+    };
+    // not sure: maybe he knows it in other words
+    let again = (r.sure < 0.6).then(|| talk::plainer(asked)).flatten().and_then(|p| mind::read(&p).map(|r| (p, r))).filter(|x| x.1.sure >= 0.6 && matches!(&*x.1.want, "remind" | "note"));
+    let (asked, r) = match &again {
+        Some((p, r)) => (p.as_str(), r.clone()),
+        None => (asked, r),
     };
     let h = crate::tasks::plan(asked, &r);
     if !matches!(h, crate::tasks::Heard::NotMine) {
@@ -309,7 +321,12 @@ fn one(asked: &str, island: bool) -> Step {
     let lost = std::cell::Cell::new(false);
     let give_up = || {
         lost.set(true);
-        (talk::unknown(fr), None)
+        // a question about the world: the web knows, if you like
+        let web = crate::knows::question(asked) && !crate::knows::yours(asked);
+        match web.then(|| crate::tasks::asks(crate::pc::Pc::Web(asked.trim().trim_end_matches('?').trim().into(), false), if fr { "Ça, je ne le sais pas. Je cherche sur internet ?" } else { "That I don't know. Shall I look it up on the web?" }.into(), fr)) {
+            Some(crate::tasks::Heard::Say(t)) => (t, None),
+            _ => (talk::unknown(fr), None),
+        }
     };
     let (text, scene) = match &*r.want {
         // ("don't delete it", whatever he took it for)
@@ -323,7 +340,10 @@ fn one(asked: &str, island: bool) -> Step {
         }
         // (an appointment without a moment is just talk)
         "plan" if talk::when(&r).is_some() => (talk::keep(&r, fr), None),
-        "notes" => (talk::listing(asked, fr), None),
+        "notes" => {
+            crate::knows::asked_notes();
+            (talk::listing(asked, fr), None)
+        }
         "note_done" => (talk::done(&r, fr), None),
         "change_note" => (talk::change(&r, fr), None),
         w => talk::chat(w, asked, fr).unwrap_or_else(&give_up),
@@ -333,6 +353,22 @@ fn one(asked: &str, island: bool) -> Step {
         say(Said::Scene(s));
     }
     if lost.get() { Step::Lost } else { step }
+}
+
+/// "How do I take a screenshot?": something he can do himself, then he offers.
+fn how(asked: &str, fr: bool) -> Option<String> {
+    let low = crate::hands::plain(asked);
+    let start = [
+        "how do i ", "how can i ", "how do you ", "how to ", "how would i ", "comment je fais pour ", "comment on fait pour ", "comment faire pour ", "comment je peux ", "comment on peut ", "comment puis je ", "comment ",
+    ]
+    .iter()
+    .find(|s| low.starts_with(**s))?;
+    let n = start.split_whitespace().count();
+    let order = asked.split_whitespace().skip(n).collect::<Vec<_>>().join(" ");
+    let order = order.trim_end_matches(['?', '!', '.', ' ']);
+    // (only where it is plain, and about this PC)
+    let can = crate::deeds::read(order).is_some() || mind::read(order).is_some_and(|r| r.sure > 0.85 && matches!(&*r.want, "shot" | "zip" | "unzip" | "mute" | "unmute" | "louder" | "softer" | "lock" | "tidy" | "empty_bin" | "dark" | "light" | "brighter" | "dimmer" | "new_folder" | "radio" | "off" | "restart" | "sleep" | "desktop"));
+    (can && order.split(' ').count() <= 8).then(|| crate::tasks::offers(order.into(), fr))
 }
 
 /// What came of something he was asked to do.
@@ -355,6 +391,9 @@ fn did(h: crate::tasks::Heard, island: bool) {
         crate::tasks::Heard::Go(job, t) => {
             say(Said::Reply(t, island));
             say(Said::Job(job, island));
+        }
+        crate::tasks::Heard::Order(o) => {
+            one(&o, island);
         }
         crate::tasks::Heard::NotMine => {}
     }

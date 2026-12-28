@@ -64,6 +64,8 @@ pub enum Heard {
     NotMine,
     Say(String),
     Go(Job, String),
+    /// yes: this order of yours, then
+    Order(String),
 }
 
 enum Pending {
@@ -78,6 +80,10 @@ enum Pending {
     Pc(crate::pc::Pc, bool),
     /// shall this mean that from now on?
     Learn(String, String, bool),
+    /// these notes of yours away?
+    Clear(Vec<u64>, bool),
+    /// shall he do that? (you asked how)
+    Order(String, bool),
 }
 
 static PENDING: Mutex<Option<(Pending, Instant)>> = Mutex::new(None);
@@ -169,7 +175,7 @@ pub fn quick(text: &str) -> Option<Heard> {
         let fr = match &p {
             Pending::Which(a, ..) | Pending::Where(a) | Pending::Name(a) => a.fr,
             Pending::Sure(j) => j.fr,
-            Pending::Pc(_, fr) | Pending::Learn(.., fr) => *fr,
+            Pending::Pc(_, fr) | Pending::Learn(.., fr) | Pending::Order(_, fr) | Pending::Clear(_, fr) => *fr,
         };
         if is_no(&low) {
             return Some(Heard::Say(t(fr, "Okay, I won't touch anything.", "D'accord, je ne touche à rien.")));
@@ -177,6 +183,12 @@ pub fn quick(text: &str) -> Option<Heard> {
         match p {
             Pending::Sure(job) if is_yes(text) => return Some(go(job)),
             Pending::Pc(p, fr) if is_yes(text) => return Some(Heard::Say(crate::pc::act(p, fr))),
+            Pending::Clear(ids, fr) if is_yes(text) => {
+                let mut s = crate::brain::store();
+                ids.iter().for_each(|id| s.set_done(*id, true));
+                return Some(Heard::Say(t(fr, "\u{2713} Done: they're off your list.", "\u{2713} C'est fait : ils ne sont plus sur ta liste.")));
+            }
+            Pending::Order(o, _) if is_yes(text) => return Some(Heard::Order(o)),
             Pending::Learn(said, order, fr) if is_yes(text) => {
                 let ok = crate::order::learn(&said, &order);
                 return Some(Heard::Say(if ok { t(fr, "\u{2713} Learned! I'll remember.", "\u{2713} Appris ! Je m'en souviendrai.") } else { t(fr, "I couldn't write that down.", "Je n'ai pas pu le noter.") }));
@@ -214,6 +226,22 @@ pub fn quick(text: &str) -> Option<Heard> {
 pub fn asks(p: crate::pc::Pc, question: String, fr: bool) -> Heard {
     wait_for(Pending::Pc(p, fr));
     Heard::Say(question + &t(fr, " (yes / no)", " (oui / non)"))
+}
+
+/// "Cancel everything tomorrow": which ones, and are you sure?
+pub fn asks_to_clear(notes: Vec<(u64, String)>, fr: bool) -> String {
+    let list: Vec<String> = notes.iter().take(8).map(|n| format!("\n\u{2022} {}", n.1)).collect();
+    let more = if notes.len() > 8 { "\n\u{2026}" } else { "" };
+    let n = notes.len();
+    wait_for(Pending::Clear(notes.into_iter().map(|n| n.0).collect(), fr));
+    t(fr, &format!("Cancel {}?{}{more}\n(yes / no)", if n == 1 { "this one".into() } else { format!("these {n}") }, list.concat()), &format!("J'annule {} ?{}{more}\n(oui / non)", if n == 1 { "celui-ci".into() } else { format!("ces {n}-là") }, list.concat()))
+}
+
+/// "How do I take a screenshot?": he can do that himself.
+pub fn offers(order: String, fr: bool) -> String {
+    let s = t(fr, &format!("I can do that for you: \"{order}\". Shall I? (yes / no)"), &format!("Je peux le faire pour toi : « {order} ». J'y vais ? (oui / non)"));
+    wait_for(Pending::Order(order, fr));
+    s
 }
 
 /// He didn't get `said`, then did get `order`: is it the same?
@@ -321,6 +349,11 @@ pub fn plan(text: &str, r: &Read) -> Heard {
         let dir = bare(&r.joined('F'));
         return if dir.is_empty() { Heard::NotMine } else { tidy(&Hands::new(), dir, crate::talk::french(text)) };
     }
+    if !not {
+        if let Some(h) = seek(&Hands::new(), &low, r) {
+            return h;
+        }
+    }
     let last = !lock(&LAST).is_empty();
     if (not && !need && r.want != "find") || r.sure < if gate(&low) { 0.45 } else { 0.7 } {
         return Heard::NotMine;
@@ -339,6 +372,158 @@ pub fn plan(text: &str, r: &Read) -> Heard {
     }
     STOP.store(false, Ordering::SeqCst);
     resolve(&Hands::new(), ask)
+}
+
+/// "The last file I downloaded", "the PDF from yesterday", "my biggest files": files by when they
+/// came or how big they are.
+fn seek(h: &Hands, low: &str, r: &Read) -> Option<Heard> {
+    let w: Vec<&str> = low.split(' ').collect();
+    let has = |v: &[&str]| w.iter().any(|x| v.contains(x));
+    let fr = crate::talk::french(low);
+    let newest = has(&["last", "latest", "newest", "recent", "dernier", "derniere", "derniers", "dernieres", "recents", "recentes"]);
+    let big = has(&["biggest", "largest", "big", "huge", "heaviest", "gros", "grosses", "volumineux", "lourds"]);
+    let day = if has(&["yesterday", "hier"]) {
+        Some((1, 1))
+    } else if has(&["today"]) || low.contains("aujourd hui") || low.contains("this morning") || low.contains("ce matin") {
+        Some((0, 0))
+    } else if low.contains("this week") || low.contains("cette semaine") {
+        Some((6, 0))
+    } else {
+        // "from the last 3 days"
+        w.windows(2).find(|x| matches!(x[1], "days" | "jours")).and_then(|x| x[0].parse::<u64>().ok()).map(|n| (n, 0))
+    };
+    if !(newest || big || day.is_some()) {
+        return None;
+    }
+    // what sort of file
+    let (kind, many) = w.iter().find_map(|x| {
+        Some(match *x {
+            "file" | "fichier" => ("*", false),
+            "files" | "fichiers" => ("*", true),
+            "download" | "telechargement" if newest => ("*", false),
+            "pdf" => ("pdfs", false),
+            "pdfs" => ("pdfs", true),
+            "photo" | "picture" | "image" => ("photos", false),
+            "photos" | "pictures" | "images" => ("photos", true),
+            "screenshot" | "capture" => ("shots", false),
+            "screenshots" | "captures" => ("shots", true),
+            "video" => ("videos", false),
+            "videos" => ("videos", true),
+            "document" | "doc" => ("documents", false),
+            "documents" | "docs" => ("documents", true),
+            "zip" | "archive" => ("zips", false),
+            _ => return None,
+        })
+    })?;
+    let act = match &*r.want {
+        // (a reminder, a note, a song... may speak of files too)
+        w if !matches!(w, "move" | "copy" | "zip" | "delete" | "rename" | "find" | "open" | "other") => return None,
+        "move" | "copy" | "zip" | "delete" | "rename" if r.sure < 0.6 => return None,
+        "move" => Act::Move,
+        "copy" => Act::Copy,
+        "zip" => Act::Zip,
+        "delete" => Act::Delete,
+        "rename" => Act::Rename,
+        "find" => Act::Find,
+        _ if has(&["open", "ouvre", "ouvrir"]) => Act::Open,
+        _ if has(&["find", "show", "where", "what", "which", "list", "trouve", "montre", "ou", "quel", "quels", "cherche", "liste"]) => Act::Find,
+        "open" => Act::Open,
+        _ if ["the last", "my last", "last ", "the latest", "my latest", "the biggest", "my biggest", "les dernier", "le dernier", "la dernier", "mes dernier", "les plus gros"].iter().any(|s| low.starts_with(s)) => Act::Find,
+        _ => return None,
+    };
+    // where
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let from = plain(&r.joined('F'));
+    if has(&["downloaded", "downloads", "download", "telecharge", "telechargements", "telechargement", "telechargee"]) {
+        dirs.extend(h.known("downloads"));
+    }
+    if has(&["desktop", "bureau"]) && !plain(&r.joined('T')).contains("desktop") && !plain(&r.joined('T')).contains("bureau") {
+        dirs.extend(h.known("desktop"));
+    }
+    if dirs.is_empty() && !from.is_empty() {
+        dirs.extend(h.known(&bare(&from)));
+    }
+    if dirs.is_empty() {
+        dirs = ["desktop", "downloads", "documents", "pictures", "videos"].iter().filter_map(|k| h.known(k)).collect();
+    }
+    // any other word of the thing is in its name ("the last report pdf")
+    const SMALL: &[&str] = &[
+        "the", "a", "my", "i", "of", "from", "in", "on", "that", "which", "is", "are", "was", "me", "all", "have", "ve", "got", "just", "s", "last", "latest", "newest", "recent", "most", "biggest", "largest", "big", "huge", "heaviest", "yesterday", "today", "this", "week", "morning", "downloaded", "download", "downloads", "desktop", "saved", "made", "took", "taken", "one", "ones", "pc", "computer", "folder", "please", "did", "to", "very", "really", "created", "edited", "worked", "word",
+        "days", "jours", "file", "files", "le", "la", "les", "mon", "ma", "mes", "de", "du", "des", "d", "l", "j", "ai", "que", "qui", "plus", "dernier", "derniere", "derniers", "dernieres", "recents", "recentes", "gros", "grosses", "volumineux", "lourds", "hier", "aujourd", "hui", "ce", "cette", "semaine", "matin", "telecharge", "telechargee", "telechargement", "telechargements", "bureau", "sur", "dans", "ordi", "pris", "prise", "ecran", "un", "une", "tous", "toutes",
+        "pdf", "pdfs", "photo", "photos", "picture", "pictures", "image", "images", "screenshot", "screenshots", "capture", "captures", "video", "videos", "document", "documents", "doc", "docs", "zip", "archive", "fichier", "fichiers",
+    ];
+    let item = plain(&r.all('I').join(" "));
+    let names: Vec<&str> = item.split(' ').filter(|x| !x.is_empty() && !SMALL.contains(x) && x.parse::<u32>().is_err()).collect();
+    let pats: Vec<&str> = match kind {
+        "*" => vec![],
+        "shots" => patterns("png").into_iter().chain(patterns("jpg")).flatten().copied().collect(),
+        "zips" => patterns("zips")?.to_vec(),
+        k => patterns(k)?.to_vec(),
+    };
+    let now = std::time::SystemTime::now();
+    let minutes = crate::notes::now().rem_euclid(1440) as u64;
+    // (whole days, by your clock)
+    let days_ago = |t: std::time::SystemTime| now.duration_since(t).map_or(0, |d| { let m = d.as_secs() / 60; if m <= minutes { 0 } else { (m - minutes) / 1440 + 1 } });
+    let mut v: Vec<_> = h
+        .files(&dirs)
+        .into_iter()
+        .filter(|(p, at, _)| {
+            let n = p.file_name().map(|n| plain(&n.to_string_lossy())).unwrap_or_default();
+            let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let kind_ok = pats.is_empty() || pats.iter().any(|p| p.trim_start_matches("*.") == ext);
+            let shot = kind != "shots" || ["screenshot", "capture", "screen"].iter().any(|s| n.contains(s));
+            let part = matches!(&*ext, "crdownload" | "part" | "tmp" | "lnk" | "ini" | "url");
+            kind_ok && shot && !part && names.iter().all(|x| n.contains(x)) && day.is_none_or(|(a, b)| (b..=a).contains(&days_ago(*at)))
+        })
+        .collect();
+    if big {
+        v.sort_by_key(|x| std::cmp::Reverse(x.2));
+    } else {
+        v.sort_by_key(|x| std::cmp::Reverse(x.1));
+    }
+    if v.is_empty() {
+        // (then it is a name like any other)
+        if !names.is_empty() {
+            return None;
+        }
+        return Some(Heard::Say(t(fr, "I looked, but I found nothing like that.", "J'ai regardé, mais je n'ai rien trouvé de tel.")));
+    }
+    let count = w.iter().enumerate().filter(|(i, _)| !matches!(w.get(i + 1), Some(&("days" | "jours")))).find_map(|(_, x)| x.parse::<usize>().ok()).filter(|n| (1..=50).contains(n) && many);
+    // several to do something with: only as many as you said, or all of a day
+    let take = match (many, count, act) {
+        (false, ..) if newest || big => 1,
+        (_, Some(n), _) => n,
+        (_, _, Act::Find) => 6,
+        (true, None, _) if day.is_some() => 50,
+        (true, None, _) => return Some(Heard::Say(t(fr, "How many of them? For example \"the last 5 photos\".", "Combien ? Par exemple « les 5 dernières photos »."))),
+        _ => 6,
+    };
+    let more = v.len() > take && take == 50;
+    if more {
+        return Some(Heard::Say(t(fr, "That's a lot of files: tell me how many, or which folder.", "Ça fait beaucoup de fichiers : dis-moi combien, ou dans quel dossier.")));
+    }
+    v.truncate(take);
+    let paths: Vec<PathBuf> = v.iter().map(|x| x.0.clone()).collect();
+    if act == Act::Find && paths.len() > 1 {
+        let size = |b: u64| if b >= 1 << 30 { format!("{:.1} GB", b as f64 / (1u64 << 30) as f64) } else if b >= 1 << 20 { format!("{} MB", b >> 20) } else { format!("{} KB", (b >> 10).max(1)) };
+        let mut s = t(fr, if big { "The biggest I found:" } else { "Here's what I found:" }, if big { "Les plus gros que j'ai trouvés :" } else { "Voilà ce que j'ai trouvé :" });
+        for (p, _, b) in &v {
+            let place = p.parent().map(|d| h.say(d)).unwrap_or_default();
+            s += &format!("\n\u{2022} {} ({}, {place})", p.file_name().unwrap_or_default().to_string_lossy(), if fr { size(*b).replace('B', "o") } else { size(*b) });
+        }
+        *lock(&LAST) = paths;
+        return Some(Heard::Say(s));
+    }
+    if BUSY.load(Ordering::SeqCst) {
+        return Some(Heard::Say(t(fr, "One thing at a time! I'm still busy with the last one.", "Une chose à la fois ! Je m'occupe encore de la précédente.")));
+    }
+    STOP.store(false, Ordering::SeqCst);
+    let ask = Ask { act, items: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(), from: String::new(), to: path(&r.joined('T')), name: r.whole('N'), folders: None, fr, chosen: vec![] };
+    // several at once from a day you only described: which ones?
+    if act == Act::Open && paths.len() > 1 {
+        return Some(which(h, Ask { items: vec!["@these".into()], ..ask }, "@these", paths.into_iter().map(|p| Hit { path: p, score: 100 }).collect()));
+    }
+    Some(resolve(h, ask))
 }
 
 /// The kinds of files people name together ("all the photos"), as patterns.
@@ -520,7 +705,7 @@ fn wait_for(p: Pending) {
 }
 
 fn which(h: &Hands, ask: Ask, said: &str, hits: Vec<Hit>) -> Heard {
-    let mut s = t(ask.fr, &format!("I found several for \"{said}\". Which one?"), &format!("J'en ai trouvé plusieurs pour « {said} ». Lequel ?"));
+    let mut s = if said == "@these" { t(ask.fr, "Which one?", "Lequel ?") } else { t(ask.fr, &format!("I found several for \"{said}\". Which one?"), &format!("J'en ai trouvé plusieurs pour « {said} ». Lequel ?")) };
     let options: Vec<PathBuf> = hits.into_iter().map(|h| h.path).take(5).collect();
     for (i, p) in options.iter().enumerate() {
         s += &format!("\n{}. {}", i + 1, h.say(p));
@@ -1096,6 +1281,7 @@ mod tests {
             Heard::Say(s) => s,
             Heard::Go(j, _) => format!("GO {j:?}"),
             Heard::NotMine => "not mine".into(),
+            Heard::Order(o) => o,
         }
     }
 

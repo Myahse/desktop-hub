@@ -177,6 +177,25 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 
 - **Low-memory warning** in the island: when free RAM stays under 3 GB (a tenth of the RAM on smaller PCs), it says how much is left and which app uses the most; click it to free some. At most every 15 minutes, never over a full-screen app.
 
+## New in 0.3.28
+
+- **Momo remembers and answers**: "my locker number is 88", later "what's my locker number?"; "my
+  keys are in the drawer", "where are my keys?"; your name; birthdays. All in his notebook on this
+  PC (a plain file: nothing for a bank password).
+- **Reminders that come back**: every day, on weekdays, every Monday and Thursday, every 2 hours,
+  on the 1st of every month. "Remind me again in 10 minutes" or "snooze" for the one that just rang.
+- **Alarm clock**: "wake me up at 7". It rings for up to two minutes and stops when you touch the
+  mouse or the keyboard. The PC has to be on and awake.
+- **He works things out**: days until a date, a holiday or a birthday; the time in other cities;
+  units; capitals; percentages off; a coin, a dice, a choice between two things. "And in Dubai?",
+  "and tomorrow?" follow up on the last question.
+- **The weather and the song**: "do I need an umbrella tomorrow?", "weather in Paris", "what song is
+  this?", from what Desktop Hub already knows.
+- **Files by when and how big**: "open the last file I downloaded", "find the PDF from yesterday",
+  "my biggest files".
+- **When he doesn't know**, he says so and offers to look it up on the web, only after your yes.
+  "How do I take a screenshot?" gets an offer to do it for you.
+
 ## New in 0.3.27
 
 - **Momo helps by himself**: a short good morning with your reminders of the day (and a word if

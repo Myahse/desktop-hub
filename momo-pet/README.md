@@ -86,6 +86,12 @@ sentence into several orders, knows "again" and "same for ...", and keeps the wo
   dictation turns it into text, sent as if you typed it. The microphone is open only while you
   hold the button. On this PC the only installed recogniser is French (an English one comes with
   the English speech pack in Settings › Time & language › Speech); no recogniser: he says so.
+- **What he works out without his model** (`src/knows.rs`, `src/capitals.txt`): what you told him
+  ("what's my locker number?"), days until a date, world time (Windows' own time zones), units,
+  capitals, a coin or a choice, and follow-ups ("and in Dubai?"). The weather and the song come from
+  Desktop Hub (`{"do":"tell"}`). What he can't know he offers to look up on the web, after your yes.
+- **What comes back** (`every` in notes.json: `day:1`, `on:4,0`, `month`, `year`, `min:120`), alarms
+  ("wake me up at 7") and "snooze".
 - **His memory page** (right-click > *What I remember...*, `src/memory.rs`): his notes with their
   time and kind; pick one to change its text or time (`YYYY-MM-DD HH:MM`, or just `18:30` for
   today), mark it done / not done, or delete it; write a new one with nothing picked; your recent

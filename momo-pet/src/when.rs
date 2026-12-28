@@ -12,6 +12,146 @@ pub fn moved(text: &str, old: Option<i64>) -> Option<i64> {
     around(text, notes::now(), old)
 }
 
+/// "every monday at 9", "tous les soirs", "every 2 hours": how it comes back (as in notes.rs), and
+/// the sentence without it.
+pub fn every(text: &str) -> Option<(String, String)> {
+    let raw: Vec<&str> = text.split_whitespace().collect();
+    let w: Vec<String> = raw.iter().map(|x| crate::hands::plain(x)).collect();
+    let at = |i: usize| w.get(i).map(|s| s.as_str()).unwrap_or("");
+    let one = |w: &str| w.strip_suffix('s').map(String::from).unwrap_or(w.into());
+    let on = |w: &str| weekday(w).or_else(|| weekday(&one(w)));
+    let cut = |a: usize, b: usize, put: &str| [raw[..a].join(" "), put.to_string(), raw[b.min(raw.len())..].join(" ")].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" ");
+    for i in 0..w.len() {
+        let j = match (at(i), at(i + 1)) {
+            ("every" | "each" | "chaque", _) => i + 1,
+            ("tous" | "toutes", "les") => i + 2,
+            ("daily" | "everyday" | "quotidiennement", _) => return Some(("day:1".into(), cut(i, i + 1, ""))),
+            ("weekdays", _) => return Some(("on:4,5,6,0,1".into(), cut(i - usize::from(i > 0 && at(i - 1) == "on"), i + 1, ""))),
+            _ => continue,
+        };
+        // "tous les 5 du mois", "on the 5th of every month"
+        if (at(j + 1), at(j + 2)) == ("du", "mois") {
+            if let Some(d) = at(j).trim_end_matches("er").parse::<u32>().ok().filter(|d| (1..=31).contains(d)) {
+                return Some(("month".into(), cut(i, j + 3, &format!("le {d}"))));
+            }
+        }
+        if at(j) == "month" && i > 0 && at(i - 1) == "of" {
+            return Some(("month".into(), cut(i - 1, j + 1, "")));
+        }
+        // "every 2 hours", "every other day"
+        let (n, j) = match at(j) {
+            "other" | "second" => (2, j + 1),
+            x => match number(x).filter(|n| (1..1000).contains(n)) {
+                Some(n) => (n, j + 1),
+                None => (1, j),
+            },
+        };
+        let (code, put) = match at(j) {
+            "minute" | "minutes" | "min" | "mins" => (format!("min:{}", n.max(5)), ""),
+            "hour" | "hours" | "heure" | "heures" | "h" => (format!("min:{}", n * 60), ""),
+            "day" | "days" | "jour" | "jours" => (format!("day:{n}"), ""),
+            "morning" | "mornings" => ("day:1".into(), "in the morning"),
+            "matin" | "matins" => ("day:1".into(), "le matin"),
+            "evening" | "evenings" | "night" | "nights" => ("day:1".into(), "in the evening"),
+            "soir" | "soirs" => ("day:1".into(), "le soir"),
+            "week" | "weeks" | "semaine" | "semaines" => (format!("day:{}", n * 7), ""),
+            "weekday" | "weekdays" => ("on:4,5,6,0,1".into(), ""),
+            "weekend" | "weekends" | "week end" | "week ends" => ("on:2,3".into(), ""),
+            "month" | "months" | "mois" if n == 1 => ("month".into(), ""),
+            "year" | "years" | "an" | "ans" | "annee" | "annees" if n == 1 => ("year".into(), ""),
+            d if on(d).is_some() && n > 1 => (format!("day:{}", n * 7), d),
+            d if on(d).is_some() => {
+                // "every monday, wednesday and friday"
+                let (mut days, mut k) = (vec![on(d)?], j + 1);
+                loop {
+                    let skip = usize::from(matches!(at(k), "and" | "et"));
+                    let Some(d) = on(at(k + skip)) else { break };
+                    days.push(d);
+                    k += skip + 1;
+                }
+                let s = match at(k) {
+                    "morning" => "in the morning",
+                    "evening" | "night" => "in the evening",
+                    _ => "",
+                };
+                k += usize::from(!s.is_empty());
+                let v: Vec<String> = days.iter().map(|d| d.to_string()).collect();
+                return Some((format!("on:{}", v.join(",")), cut(i, k, s)));
+            }
+            _ => continue,
+        };
+        return Some((code, cut(i, j + 1, put.trim_end_matches('s'))));
+    }
+    None
+}
+
+/// The first time of something that comes back; `said` is what is left of the sentence.
+pub fn first(every: &str, said: &str, now: i64) -> Option<i64> {
+    if let Some(n) = every.strip_prefix("min:") {
+        return Some(now + n.parse::<i64>().ok()?);
+    }
+    let when = from(said, now);
+    // ("every other Monday": from the next one on)
+    if every.starts_with("day:") && every != "day:1" && crate::hands::plain(said).split(' ').any(|w| weekday(w).is_some()) {
+        return when;
+    }
+    if matches!(every, "month" | "year") {
+        return Some(when.unwrap_or(now.div_euclid(1440) * 1440 + 1440 + 9 * 60));
+    }
+    // (nine in the morning, when you didn't say)
+    let mut time = when.map_or(9 * 60, |t| t.rem_euclid(1440));
+    // ("at 7:30" is in the morning when nothing says evening, even said at ten)
+    let w = crate::hands::plain(said);
+    let late = w.split(' ').any(|x| x.ends_with("pm") || matches!(x, "evening" | "night" | "tonight" | "afternoon" | "soir" | "aprem" | "apres" | "p"));
+    let hour = time / 60 - 12;
+    if (7..12).contains(&hour) && !late && w.split(|c: char| !c.is_ascii_digit()).any(|d| d.parse() == Ok(hour)) {
+        time -= 720;
+    }
+    first_at(every, time, now)
+}
+
+/// The first time it comes, at this minute of the day.
+pub fn first_at(every: &str, time: i64, now: i64) -> Option<i64> {
+    let on: Vec<i64> = every.strip_prefix("on:").unwrap_or("0,1,2,3,4,5,6").split(',').filter_map(|x| x.parse().ok()).collect();
+    (now.div_euclid(1440)..).take(8).find(|d| d * 1440 + time > now && on.contains(&d.rem_euclid(7))).map(|d| d * 1440 + time)
+}
+
+/// 25 December, Easter...: the next day (days since 1970) something is celebrated.
+pub fn feast(said: &str, now: i64) -> Option<i64> {
+    let today = now.div_euclid(1440);
+    let year = notes::fmt(now)[..4].parse::<i64>().ok()?;
+    let next = |m, d| date(year, m, d).filter(|t| *t >= today).or_else(|| date(year + 1, m, d));
+    let w = format!(" {said} ");
+    let is = |v: &[&str]| v.iter().any(|x| w.contains(&format!(" {x} ")));
+    if is(&["christmas eve", "reveillon de noel", "veille de noel"]) {
+        next(12, 24)
+    } else if is(&["christmas", "xmas", "noel"]) {
+        next(12, 25)
+    } else if is(&["new year s eve", "new years eve", "nye", "saint sylvestre", "reveillon"]) {
+        next(12, 31)
+    } else if is(&["new year", "new years", "new year s", "new year s day", "nouvel an", "jour de l an"]) {
+        next(1, 1)
+    } else if is(&["halloween"]) {
+        next(10, 31)
+    } else if is(&["valentine", "valentines", "valentine s", "saint valentin", "st valentin"]) {
+        next(2, 14)
+    } else if is(&["easter", "paques"]) {
+        easter(year).filter(|t| *t >= today).or_else(|| easter(year + 1))
+    } else {
+        None
+    }
+}
+
+/// Easter Sunday (the calendar's own rule).
+fn easter(y: i64) -> Option<i64> {
+    let (a, b, c) = (y % 19, y / 100, y % 100);
+    let h = (19 * a + b - b / 4 - (b - (b + 8) / 25 + 1) / 3 + 15) % 30;
+    let l = (32 + 2 * (b % 4) + 2 * (c / 4) - h - c % 4) % 7;
+    let m = (a + 11 * h + 22 * l) / 451;
+    let n = h + l - 7 * m + 114;
+    date(y, n / 31, n % 31 + 1)
+}
+
 fn number(w: &str) -> Option<i64> {
     const N: [(&str, i64); 40] = [
         ("one", 1), ("two", 2), ("three", 3), ("four", 4), ("five", 5), ("six", 6), ("seven", 7), ("eight", 8), ("nine", 9), ("ten", 10), ("eleven", 11), ("twelve", 12), ("fifteen", 15), ("twenty", 20), ("thirty", 30), ("forty", 40), ("fifty", 50),
@@ -278,6 +418,32 @@ mod tests {
         let (now, old) = (notes::parse("2026-12-28 10:00").unwrap(), notes::parse("2027-01-01 15:00"));
         let to = |s: &str| around(s, now, old).map(notes::fmt).unwrap();
         assert_eq!((to("to 4pm"), to("saturday"), to("tomorrow at 9am")), ("2027-01-01 16:00".into(), "2027-01-02 15:00".into(), "2026-12-29 09:00".into()));
+    }
+
+    #[test]
+    fn what_comes_back() {
+        let now = notes::parse("2026-12-28 10:15").unwrap(); // a Monday
+        for (said, code, rest, at) in [
+            ("remind me every day at 8 to take my pills", "day:1", "remind me at 8 to take my pills", "2026-12-29 08:00"),
+            ("every monday at 9am remind me to call Sam", "on:4", "at 9am remind me to call Sam", "2027-01-04 09:00"),
+            ("every monday at 11am call Sam", "on:4", "at 11am call Sam", "2026-12-28 11:00"),
+            ("rappelle-moi tous les soirs à 21h de lire", "day:1", "rappelle-moi le soir à 21h de lire", "2026-12-28 21:00"),
+            ("remind me every tuesday and thursday evening to run", "on:5,0", "remind me in the evening to run", "2026-12-29 20:00"),
+            ("tous les vendredis à 17h, sors les poubelles", "on:1", "à 17h, sors les poubelles", "2027-01-01 17:00"),
+            ("drink water every 2 hours", "min:120", "drink water", "2026-12-28 12:15"),
+            ("every other friday at 9am water the plants", "day:14", "friday at 9am water the plants", "2027-01-01 09:00"),
+            ("every weekday at 7:30 feed the cat", "on:4,5,6,0,1", "at 7:30 feed the cat", "2026-12-29 07:30"),
+            ("every monday at 6 run", "on:4", "at 6 run", "2026-12-28 18:00"),
+            ("tous les 5 du mois à 10h payer le loyer", "month", "le 5 à 10h payer le loyer", "2027-01-05 10:00"),
+            ("on the 5th of every month pay the rent", "month", "on the 5th pay the rent", "2027-01-05 09:00"),
+            ("on weekdays at 7am wake me up", "on:4,5,6,0,1", "at 7am wake me up", "2026-12-29 07:00"),
+        ] {
+            let (c, r) = every(said).unwrap();
+            assert_eq!((&*c, &*r, first(&c, &r, now).map(notes::fmt).as_deref()), (code, rest, Some(at)), "{said}");
+        }
+        assert_eq!(every("open every photo in my downloads"), None);
+        let day = |s: &str| feast(s, now).map(|d| notes::fmt(d * 1440)[..10].to_string());
+        assert_eq!((day("easter").as_deref(), day("noel").as_deref(), day("new year").as_deref()), (Some("2027-03-28"), Some("2027-12-25"), Some("2027-01-01")));
     }
 
     #[test]

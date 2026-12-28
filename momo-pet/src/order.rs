@@ -34,7 +34,7 @@ const VERBS: &[&str] = &[
 ];
 
 /// Does his model take this for something to do (not talk)?
-fn an_order(text: &str) -> bool {
+pub fn an_order(text: &str) -> bool {
     const TALK: &[&str] = &["other", "plan", "notes", "note", "hello", "howareyou", "thanks", "bye", "night", "who", "can", "joke", "time", "date", "love", "insult", "sad", "bored", "weather", "note_done"];
     crate::deeds::read(text).is_some() || crate::mind::read(text).is_some_and(|r| r.sure >= 0.6 && !TALK.contains(&&*r.want))
 }

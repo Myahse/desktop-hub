@@ -17,6 +17,7 @@ pub fn handle(app: &AppHandle, v: &Value) {
         "earbuds" => earbuds(&s("name"), on),
         "play" => play(app, &s("name"), v["game"] == true, v["list"] == true),
         "open" => open(app, &s("name")),
+        "tell" => tell(app, &s("what"), &s("name")),
         _ => Err(("unknown", String::new())),
     };
     let (ok, (how, text)) = match did {
@@ -24,6 +25,19 @@ pub fn handle(app: &AppHandle, v: &Value) {
         Err(d) => (false, d),
     };
     crate::momo_link::send_json(json!({ "event": "did", "id": v["id"], "on": ok, "how": how, "text": text }));
+}
+
+/// What the Hub sees: the song that plays, or the weather (here, or in that town).
+fn tell(app: &AppHandle, what: &str, town: &str) -> Did {
+    let found = match what {
+        "song" => crate::system_control::media_cached(std::time::Duration::from_secs(2)).filter(|m| m.playing && !m.title.is_empty()).map(|m| match m.artist.filter(|a| !a.is_empty()) {
+            Some(a) => format!("{} \u{2014} {a}", m.title),
+            None => m.title,
+        }),
+        "weather" => crate::native_bar::live::weather_line(app, town),
+        _ => None,
+    };
+    found.map(|t| ("tell", t)).ok_or(("nothing", String::new()))
 }
 
 fn radio(what: &str, on: bool) -> Did {

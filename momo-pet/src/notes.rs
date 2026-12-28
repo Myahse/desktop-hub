@@ -28,6 +28,10 @@ pub struct Note {
     /// he may ask once whether it was done (notes from before he did: not)
     #[serde(default)]
     pub check: bool,
+    /// it comes back: "day:2" (every 2 days), "on:4,0" (those weekdays, 0 is Thursday),
+    /// "month", "year", "min:90" (every 90 minutes)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every: Option<String>,
 }
 
 fn yes() -> bool {
@@ -55,11 +59,14 @@ pub struct Store {
     /// the last day he said good morning
     #[serde(default)]
     pub greeted: i64,
+    /// what he calls you
+    #[serde(default)]
+    pub name: String,
 }
 
 impl Default for Store {
     fn default() -> Self {
-        Store { notes: Vec::new(), next_id: 1, watch: false, talk: false, leave: Default::default(), helps: true, greeted: 0 }
+        Store { notes: Vec::new(), next_id: 1, watch: false, talk: false, leave: Default::default(), helps: true, greeted: 0, name: String::new() }
     }
 }
 
@@ -100,6 +107,11 @@ impl Store {
             _ if due.is_some() => "reminder",
             _ => "remember",
         };
+        Some(self.put(text, kind, due, source))
+    }
+
+    /// Writes it down, whatever else is there.
+    pub fn put(&mut self, text: &str, kind: &str, due: Option<String>, source: &str) -> Note {
         if self.next_id == 0 {
             self.next_id = 1;
         }
@@ -114,12 +126,21 @@ impl Store {
             reminded: false,
             early: false,
             check: true,
+            every: None,
         };
         self.next_id += 1;
         self.notes.push(n.clone());
         self.tidy();
         self.save();
-        Some(n)
+        n
+    }
+
+    /// From now on it comes back.
+    pub fn repeat(&mut self, id: u64, every: &str) {
+        if let Some(n) = self.notes.iter_mut().find(|n| n.id == id) {
+            n.every = Some(every.into());
+            self.save();
+        }
     }
 
     pub fn finish(&mut self, id: u64) -> Option<String> {
@@ -145,6 +166,9 @@ impl Store {
                 n.kind = "reminder".into();
             }
             n.due = due;
+        }
+        if n.due.is_none() {
+            n.every = None;
         }
         self.save();
         true
@@ -216,7 +240,7 @@ impl Store {
     /// What is due now: (heads-up?, note). Marks them so each fires once.
     pub fn due(&mut self) -> Vec<(bool, Note)> {
         let t = now();
-        let mut out = Vec::new();
+        let (mut out, mut moved) = (Vec::new(), false);
         for n in self.notes.iter_mut().filter(|n| !n.done) {
             let Some(d) = n.due.as_deref().and_then(parse) else { continue };
             if n.kind == "event" && !n.early && !n.reminded && t >= d - 15 && t < d - 2 {
@@ -229,16 +253,91 @@ impl Store {
                     out.push((false, n.clone()));
                 }
             }
+            // one that comes back: on to the next time
+            if let Some(next) = n.every.as_deref().filter(|_| n.reminded).and_then(|e| next(e, d, t)) {
+                n.due = Some(fmt(next));
+                (n.reminded, n.early) = (false, false);
+                moved = true;
+                continue;
+            }
             // a plain reminder has done its job; an event that is over is done
             if n.reminded && ((n.kind == "reminder" && t >= d) || (n.kind == "event" && t > d + 6 * 60)) {
                 n.done = true;
             }
         }
-        if !out.is_empty() {
+        if let Some((_, n)) = out.iter().rev().find(|(early, _)| !early) {
+            *RANG.lock().unwrap_or_else(|e| e.into_inner()) = Some((n.text.clone(), t));
+        }
+        if !out.is_empty() || moved {
             self.save();
         }
         out
     }
+}
+
+/// The last reminder that rang, and when ("again in 10 minutes").
+static RANG: std::sync::Mutex<Option<(String, i64)>> = std::sync::Mutex::new(None);
+
+pub fn rang() -> Option<String> {
+    RANG.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|r| now() - r.1 < 60).map(|r| r.0)
+}
+
+/// "every day", "every Monday and Friday": how it comes back, in words.
+pub fn often(every: &str, fr: bool) -> String {
+    const FR: [&str; 7] = ["jeudi", "vendredi", "samedi", "dimanche", "lundi", "mardi", "mercredi"];
+    let t = |en: String, f: String| if fr { f } else { en };
+    let n = |p: &str| every.strip_prefix(p).and_then(|n| n.parse::<i64>().ok());
+    if let Some(m) = n("min:") {
+        return match (m % 60, m / 60) {
+            (0, 1) => t("every hour".into(), "toutes les heures".into()),
+            (0, h) => t(format!("every {h} hours"), format!("toutes les {h} heures")),
+            _ => t(format!("every {m} minutes"), format!("toutes les {m} minutes")),
+        };
+    }
+    if let Some(d) = n("day:") {
+        return match d {
+            1 => t("every day".into(), "tous les jours".into()),
+            7 => t("every week".into(), "toutes les semaines".into()),
+            d => t(format!("every {d} days"), format!("tous les {d} jours")),
+        };
+    }
+    match every.strip_prefix("on:") {
+        Some("4,5,6,0,1") => t("on weekdays".into(), "du lundi au vendredi".into()),
+        Some("2,3") => t("every weekend".into(), "chaque week-end".into()),
+        Some(v) => {
+            let d: Vec<usize> = v.split(',').filter_map(|x| x.parse().ok()).filter(|x| *x < 7).collect();
+            let v: Vec<&str> = d.iter().map(|d| if fr { FR[*d] } else { DAYS[*d] }).collect();
+            t(format!("every {}", v.join(" and ")), format!("chaque {}", v.join(" et ")))
+        }
+        None if every == "month" => t("every month".into(), "tous les mois".into()),
+        None => t("every year".into(), "tous les ans".into()),
+    }
+}
+
+/// The next time after `now` of something that was at `d` and comes back.
+pub fn next(every: &str, d: i64, now: i64) -> Option<i64> {
+    let (day, time) = (d.div_euclid(1440), d.rem_euclid(1440));
+    let step = |by: i64| (by > 0).then(|| d + by * ((now - d).max(0) / by + 1));
+    if let Some(n) = every.strip_prefix("min:") {
+        return step(n.parse().ok()?);
+    }
+    if let Some(n) = every.strip_prefix("day:") {
+        return step(n.parse::<i64>().ok()? * 1440);
+    }
+    let from = day.max(now.div_euclid(1440) - 1) + 1;
+    let (_, m0, d0) = civil_from_days(day);
+    let on: Vec<i64> = every.strip_prefix("on:").unwrap_or("").split(',').filter_map(|x| x.parse().ok()).collect();
+    // (the 31st is only in some months, 29 February only in some years)
+    (from..from + 1500).find(|x| {
+        let (_, m, d) = civil_from_days(*x);
+        x * 1440 + time > now
+            && match every {
+                "month" => d == d0,
+                "year" => (m, d) == (m0, d0),
+                _ => on.contains(&x.rem_euclid(7)),
+            }
+    })
+    .map(|x| x * 1440 + time)
 }
 
 fn words(s: &str) -> Vec<String> {
@@ -349,4 +448,29 @@ pub fn nice(s: &str) -> String {
 pub fn now_line() -> String {
     let n = now();
     format!("{} {}", weekday(n), fmt(n))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_comes_back() {
+        // a Monday
+        let at = |s: &str| parse(s).unwrap();
+        let next = |e: &str, d: &str, n: &str| next(e, at(d), at(n)).map(fmt).unwrap();
+        assert_eq!(next("day:1", "2026-12-28 08:00", "2026-12-28 08:00"), "2026-12-29 08:00");
+        assert_eq!(next("day:1", "2026-12-20 08:00", "2026-12-28 09:00"), "2026-12-29 08:00"); // the PC was off a week
+        assert_eq!(next("on:4,5,6,0,1", "2027-01-01 07:00", "2027-01-01 07:00"), "2027-01-04 07:00");
+        assert_eq!(next("month", "2027-01-31 09:00", "2027-01-31 09:00"), "2027-03-31 09:00");
+        assert_eq!(next("year", "2027-05-05 09:00", "2027-05-05 09:01"), "2028-05-05 09:00");
+        assert_eq!(next("min:90", "2026-12-28 10:00", "2026-12-28 12:00"), "2026-12-28 13:00");
+        assert_eq!(super::next("day:0", 0, 5), None);
+    }
+
+    #[test]
+    fn old_notebooks_still_open() {
+        let s: Store = serde_json::from_str(r#"{"notes":[{"id":1,"text":"Call Sam","kind":"todo","created":"2026-12-28 10:00","source":"chat"}],"next_id":2,"watch":true}"#).unwrap();
+        assert!(s.watch && s.notes[0].every.is_none() && s.name.is_empty());
+    }
 }

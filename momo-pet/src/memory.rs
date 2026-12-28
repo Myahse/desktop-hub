@@ -117,7 +117,7 @@ fn refill(ui: &mut Ui) {
             .iter()
             .map(|n| {
                 let mark = if n.done { "\u{2713}" } else { "\u{25CB}" };
-                let when = n.due.as_deref().map(|d| format!("  \u{2014}  {}", notes::nice(d))).unwrap_or_default();
+                let when = n.due.as_deref().map(|d| format!("  \u{2014}  {}", notes::nice(d))).unwrap_or_default() + &n.every.as_deref().map(|e| format!(", {}", notes::often(e, false))).unwrap_or_default();
                 format!("{mark}  {}{when}   \u{00B7} {}", n.text, kind_word(&n.kind))
             })
             .collect();

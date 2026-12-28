@@ -1,0 +1,43 @@
+# A fifth exam: thinking, not only doing. Written before teaching these, never trained on.
+note | [X:my wifi password is bluebird42]
+note | [X:mom's birthday is june 14]
+note | [X:le code du portail est 5512]
+note | [X:mon numéro de client est 88213]
+note | [X:my shoe size is 43]
+other | how many weeks until my holidays
+other | what's the capital of portugal
+other | how much is 30 euros in dollars
+other | how tall is mount everest
+other | who wrote the little prince
+other | why is the sky blue
+other | qui a inventé le téléphone
+other | combien de jours dans une année bissextile
+other | what time is it in sydney
+other | il est quelle heure à montréal
+other | should i take tea or coffee
+other | how long does it take to boil an egg
+other | c'est quoi la capitale du japon
+other | how old is the eiffel tower
+other | when is my mom's birthday
+other | where did i park the car
+other | c'est quoi mon code wifi
+other | convert 3 feet to meters
+other | combien de grammes dans une livre
+other | pick one: red or blue
+remind | remind me [W:every monday at 9] to [X:take out the bins]
+remind | rappelle-moi [W:tous les soirs à 21h] de [X:prendre mes médicaments]
+remind | [W:every friday at 5pm] remind me to [X:send the timesheet]
+open | open [I:the last photo i took]
+open | ouvre [I:le dernier pdf]
+find | find [I:the video from yesterday]
+find | where is [I:the file i downloaded this morning]
+move | move [I:my latest screenshot] to [T:documents]
+delete | delete [I:the last file i downloaded]
+delete | supprime [I:ma dernière capture d'écran]
+weather | is it cold outside
+weather | do i need an umbrella
+weather | il va pleuvoir demain ?
+report | my computer is really slow today
+note_done | i finished the laundry
+sad | i feel so lonely today
+bored | there's nothing to do
