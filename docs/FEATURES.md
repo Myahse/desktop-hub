@@ -177,6 +177,25 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 
 - **Low-memory warning** in the island: when free RAM stays under 3 GB (a tenth of the RAM on smaller PCs), it says how much is left and which app uses the most; click it to free some. At most every 15 minutes, never over a full-screen app.
 
+## New in 0.3.27
+
+- **Momo helps by himself**: a short good morning with your reminders of the day (and a word if
+  the battery or the disk needs you), one question about a reminder you may not have got to, and
+  an offer to open the app you open every day at about this hour. He only ever asks, never during
+  a game, a video or anything full screen. "Never" is remembered. Right-click him → *Momo helps by
+  himself* turns it off. What you usually open is counted on this PC only.
+- **Momo controls more**: Wi-Fi, Bluetooth, airplane mode and the hotspot; connecting and
+  disconnecting your earbuds; windows left, right, side by side, big, small or in front; starting
+  one of your games; playing a song, an artist or a playlist in Spotify; and moving or cancelling
+  a reminder ("move the dentist to Friday at 3"). Bluetooth off and airplane mode only after your
+  yes: a wireless mouse stops with them.
+- **Lyrics on every screen**: with a second screen connected, it shows the same song in another
+  look. Hub → Settings → Lyrics on every screen turns it off.
+- **Fixed**: the Wi-Fi, Bluetooth, airplane mode and hotspot switches of the taskbar use a helper
+  that had stopped working; the radios now switch at once, without an administrator question, and
+  their state shows about twice as fast. Momo's right-click menu no longer freezes him.
+  The installer waits until the old program has let go of its files, so an update always takes.
+
 ## New in 0.3.26
 
 - **Livelier lyrics**: the words fill the screen as they are sung, the look changes every few

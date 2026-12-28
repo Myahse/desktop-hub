@@ -42,6 +42,7 @@ pub fn from_key(k: &str) -> usize {
 /// Reads the locked style from the taskbar's settings (they are read again on every change).
 pub fn read(prefs: &serde_json::Value) {
     choose(from_key(prefs.get("lyricStyle").and_then(|v| v.as_str()).unwrap_or("")));
+    crate::lyric_desk::want_everywhere(prefs.get("lyricMore").and_then(|v| v.as_bool()).unwrap_or(true));
     crate::lyric_desk::want(prefs.get("lyricDesk").and_then(|v| v.as_bool()).unwrap_or(true));
 }
 
@@ -227,9 +228,12 @@ impl Cut {
     }
 }
 
+/// The looks of the desktop's main screen, for the song with that number.
+static PAIR: std::sync::Mutex<(usize, Vec<usize>)> = std::sync::Mutex::new((0, Vec::new()));
+
 /// The look that suits these words, this cover and how loud the music is right now (`heat`:
 /// 0 much quieter than the rest of the song, 1 much louder).
-fn suits(v: &Verse, cut: &Cut, c: &Palette, cover: bool, heat: f32, verse: usize, before: &[usize]) -> usize {
+fn suits(v: &Verse, cut: &Cut, c: &Palette, cover: bool, heat: f32, verse: usize, before: &[usize], taken: usize) -> usize {
     let quick = ((v.pace - 1.2) / 2.2).clamp(0.0, 1.0);
     let loud = (heat - 0.5) * 2.0;
     let chorus = if v.again.is_some() { 1.0 } else { 0.0 };
@@ -250,7 +254,7 @@ fn suits(v: &Verse, cut: &Cut, c: &Palette, cover: bool, heat: f32, verse: usize
         let turn = before.iter().rev().zip([1.8, 0.9, 0.45]).filter(|b| *b.0 == look).map(|b| b.1).sum::<f32>();
         fits + 0.7 * dice(cut.seed % 1_000_003 + verse, look + 40) - turn
     };
-    (POSTER..=HAND).max_by(|a, b| score(*a).total_cmp(&score(*b))).unwrap_or(POSTER)
+    (POSTER..=HAND).filter(|l| *l != taken).max_by(|a, b| score(*a).total_cmp(&score(*b))).unwrap_or(POSTER)
 }
 
 impl Score {
@@ -722,6 +726,8 @@ pub struct Stage {
     beat: Beat,
     /// The look each verse was given.
     looks: Vec<usize>,
+    /// On the desktop with others: is it the main screen's?
+    pair: Option<bool>,
     /// It is light now: dark writing suits it.
     pub bright: bool,
     /// With the hour in the corner (not on the desktop: that has its own).
@@ -769,6 +775,7 @@ impl Stage {
             faces: Faces::default(),
             beat: Beat { at: Instant::now(), level: 0.0, avg: 0.0, kick: 0.0, since: 1.0, lately: 0.3, usual: 0.3, flow: 0.0 },
             looks: Vec::new(),
+            pair: None,
             bright: false,
             clocked: true,
             born: Instant::now(),
@@ -787,6 +794,11 @@ impl Stage {
             let slow = if self.score.lines.is_empty() { dice(self.score.seed % 1_000_003, 1) } else { (1.0 - (self.score.pace - 1.0) / 2.4).clamp(0.0, 0.999) };
             self.faces.wear(Cut { seed: self.score.seed, soft: slow });
         }
+    }
+
+    /// One of the desktop's screens: the main one, or one that shows another look.
+    pub fn pair(&mut self, main: bool) {
+        self.pair = Some(main);
     }
 
     /// Whether this cover is the one it has.
@@ -827,10 +839,32 @@ impl Stage {
         while self.looks.len() <= verse {
             let k = self.looks.len();
             let v = self.score.verses.get(k).cloned().unwrap_or(Verse { pace: 1.0 + 2.0 * self.beat.heat(), long: 4.0, line: 3.0, ..Default::default() });
+            // (what the main screen shows then, whichever of them gets there first)
+            let taken = match self.pair {
+                Some(main) => {
+                    let mut p = PAIR.lock().unwrap_or_else(|e| e.into_inner());
+                    if p.0 != self.score.seed {
+                        *p = (self.score.seed, Vec::new());
+                    }
+                    if p.1.len() == k {
+                        let same = v.again.and_then(|a| self.score.verses[..k].iter().position(|o| o.again == Some(a)));
+                        let look = same.map(|i| p.1[i]).unwrap_or_else(|| suits(&v, &self.faces.cut, &self.colours, self.art.is_some(), self.beat.heat(), k, &p.1, 0));
+                        p.1.push(look);
+                    }
+                    let theirs = p.1.get(k).copied();
+                    if let (true, Some(l)) = (main, theirs) {
+                        self.looks.push(l);
+                        continue;
+                    }
+                    let lock = choice();
+                    if lock > 0 { lock } else { theirs.unwrap_or(0) }
+                }
+                None => 0,
+            };
             let same = v.again.and_then(|a| self.score.verses[..k].iter().position(|o| o.again == Some(a)));
             let look = match same {
                 Some(i) => self.looks[i],
-                None => suits(&v, &self.faces.cut, &self.colours, self.art.is_some(), self.beat.heat(), k, &self.looks),
+                None => suits(&v, &self.faces.cut, &self.colours, self.art.is_some(), self.beat.heat(), k, &self.looks, taken),
             };
             self.looks.push(look);
         }
@@ -2330,7 +2364,7 @@ mod tests {
         // and it follows the music
         let c = Palette::default();
         let (calm, wild) = (Verse { pace: 1.0, long: 4.0, line: 5.0, drawn: 0.8, again: None }, Verse { pace: 3.6, long: 4.0, line: 5.0, drawn: 0.0, again: Some(1) });
-        let hand = |v: &Verse, heat: f32| (0..60).filter(|i| suits(v, &Cut { seed: *i, soft: 0.5 }, &c, true, heat, 1, &[]) == HAND).count();
+        let hand = |v: &Verse, heat: f32| (0..60).filter(|i| suits(v, &Cut { seed: *i, soft: 0.5 }, &c, true, heat, 1, &[], 0) == HAND).count();
         assert!(hand(&calm, 0.1) > 40 && hand(&wild, 0.9) == 0, "{} {}", hand(&calm, 0.1), hand(&wild, 0.9));
         for i in 0..NAMES.len() {
             assert_eq!(from_key(key(i)), i);
@@ -2374,6 +2408,21 @@ mod tests {
 
     /// Pictures of every style, without showing anything:
     /// LYRIC_SHOTS=<folder> (and LYRIC_COVER=<picture>) cargo test --lib lyric_shots -- --ignored
+    #[test]
+    fn two_screens_never_look_the_same() {
+        let (mut a, mut b) = (Stage::new(), Stage::new());
+        a.pair(true);
+        b.pair(false);
+        for s in [&mut a, &mut b] {
+            s.song("Paper Houses", "The Demo Band", Some(&demo()));
+        }
+        for v in 0..a.score.verses.len() {
+            // (either may get there first)
+            let (x, y) = if v % 2 == 0 { (a.look(v), b.look(v)) } else { let y = b.look(v); (a.look(v), y) };
+            assert_ne!(x, y, "verse {v}");
+        }
+    }
+
     #[test]
     #[ignore]
     fn lyric_shots() {

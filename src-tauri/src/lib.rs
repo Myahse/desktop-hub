@@ -13,6 +13,8 @@ mod background;
 #[cfg(windows)]
 pub mod helper;
 mod memory;
+#[cfg(windows)]
+mod momo_do;
 mod momo_link;
 mod updater;
 mod gmail_imap;
@@ -92,6 +94,13 @@ pub fn run() {
     #[cfg(not(debug_assertions))]
     if !single_instance::acquire_or_focus_existing() {
         return;
+    }
+
+    // a few threads wait for the network, not one for every core of the processor
+    if let Ok(few) = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build() {
+        tauri::async_runtime::set(few.handle().clone());
+        // (as long as the app)
+        std::mem::forget(few);
     }
 
     tauri::Builder::default()

@@ -162,6 +162,13 @@ pub fn listen(app: &tauri::AppHandle) {
                         std::thread::spawn(move || crate::background::for_momo(&app, &v));
                         continue;
                     }
+                    // you asked him for something the Hub knows how to do
+                    #[cfg(windows)]
+                    if v["do"].is_string() {
+                        let app = app.clone();
+                        std::thread::spawn(move || crate::momo_do::handle(&app, &v));
+                        continue;
+                    }
                     let Some(n) = v.get("island") else { continue };
                     let title = n["title"].as_str().unwrap_or("Momo");
                     let body = n["body"].as_str().unwrap_or("");

@@ -179,6 +179,10 @@ pub fn ask(history: Vec<(String, String)>, island: bool) {
                 return;
             }
         }
+        // something he brought up by himself
+        if let Some(t) = crate::helps::quick(&asked) {
+            return say(Said::Reply(t, island));
+        }
         if let Some(t) = crate::order::taught(&asked, fr) {
             return say(Said::Reply(t, island));
         }
@@ -321,6 +325,7 @@ fn one(asked: &str, island: bool) -> Step {
         "plan" if talk::when(&r).is_some() => (talk::keep(&r, fr), None),
         "notes" => (talk::listing(asked, fr), None),
         "note_done" => (talk::done(&r, fr), None),
+        "change_note" => (talk::change(&r, fr), None),
         w => talk::chat(w, asked, fr).unwrap_or_else(&give_up),
     };
     say(Said::Reply(text, island));

@@ -103,6 +103,26 @@ pub fn play_song(title: &str, artist: &str) -> Result<(), String> {
     done
 }
 
+/// Plays one of your playlists (or one Spotify finds by that name), as quietly. Its real name.
+#[cfg(windows)]
+pub fn play_list(name: &str) -> Result<String, String> {
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return Err("Spotify is busy".into());
+    }
+    let name = name.to_string();
+    let done = std::thread::spawn(move || uia::play_list(&name)).join().unwrap_or_else(|_| Err("Spotify didn't answer".into()));
+    crate::native_bar::genie::LEAVE.store(0, Ordering::SeqCst);
+    BUSY.store(false, Ordering::SeqCst);
+    done
+}
+
+/// Among the links of a search (name, address): the playlist called that, best first.
+fn pick_list(links: &[(String, String)], name: &str) -> Option<usize> {
+    let lists = || links.iter().enumerate().filter(|(_, l)| l.1.contains("/playlist/") && !l.0.trim().is_empty());
+    let low = |s: &str| s.trim().to_lowercase();
+    lists().find(|(_, l)| low(&l.0) == name).or_else(|| lists().find(|(_, l)| low(&l.0).starts_with(name))).or_else(|| lists().find(|(_, l)| name.split(' ').all(|w| low(&l.0).contains(w)))).map(|x| x.0)
+}
+
 #[cfg(windows)]
 mod uia {
     use super::*;
@@ -302,6 +322,83 @@ mod uia {
         }
     }
 
+    pub fn play_list(name: &str) -> Result<String, String> {
+        let want = name.trim().to_lowercase();
+        let was = crate::media_native::fetch_for("spotify").map(|m| (m.title, m.playing));
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let ui = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string())?;
+            let handle = |w: &IUIAutomationElement| w.CurrentNativeWindowHandle().ok();
+            let before = spotify_window(&ui).as_ref().and_then(handle);
+            let mut aside = Aside { front: GetForegroundWindow(), win: None, was_open: before.is_some_and(|h| !IsIconic(h).as_bool() && IsWindowVisible(h).as_bool()) };
+            if let Some(h) = before {
+                crate::native_bar::genie::LEAVE.store(h.0 as isize, Ordering::SeqCst);
+            }
+            let go = |to: String| {
+                let _ = ShellExecuteW(None, windows::core::w!("open"), &windows::core::HSTRING::from(to), None, None, SW_SHOWNOACTIVATE);
+            };
+            go(format!("spotify:search:{}", crate::song_search::enc(&want)));
+            let started = Instant::now();
+            let patience = Duration::from_secs(if before.is_some() { 10 } else { 25 });
+            let h = loop {
+                if started.elapsed() > patience {
+                    return Err("Spotify didn't open".into());
+                }
+                match before.or_else(|| spotify_window(&ui).as_ref().and_then(handle)) {
+                    Some(h) if !IsIconic(h).as_bool() && IsWindowVisible(h).as_bool() && (!aside.was_open || GetForegroundWindow() == h || started.elapsed() > Duration::from_millis(700)) => break h,
+                    _ => std::thread::sleep(Duration::from_millis(8)),
+                }
+            };
+            aside.down(h);
+            let win = ui.ElementFromHandle(h).map_err(|e| e.to_string())?;
+            let kind = |id: i32| ui.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::Win32::System::Variant::VARIANT::from(id)).map_err(|e| e.to_string());
+            let (is_button, is_link) = (kind(UIA_ButtonControlTypeId.0)?, kind(UIA_HyperlinkControlTypeId.0)?);
+            let every = |c: &IUIAutomationCondition| -> Vec<IUIAutomationElement> {
+                let Ok(all) = win.FindAll(TreeScope_Descendants, c) else { return Vec::new() };
+                (0..all.Length().unwrap_or(0)).filter_map(|i| all.GetElement(i).ok()).collect()
+            };
+            let (real, url) = loop {
+                if started.elapsed() > patience {
+                    return Err("Spotify doesn't have it".into());
+                }
+                std::thread::sleep(Duration::from_millis(150));
+                aside.keep_back(h);
+                let named: Vec<(String, String)> = every(&is_link).iter().map(|l| (l.CurrentName().map(|n| n.to_string()).unwrap_or_default(), goes_to(l))).collect();
+                if let Some(i) = pick_list(&named, &want) {
+                    break named[i].clone();
+                }
+            };
+            let id: String = url.split_once("/playlist/").map(|(_, r)| r.chars().take_while(|c| c.is_ascii_alphanumeric()).collect()).unwrap_or_default();
+            go(format!("spotify:playlist:{id}"));
+            // its page's own play button names it
+            let (asked, low) = (Instant::now(), real.trim().to_lowercase());
+            let mut pressed: Option<Instant> = None;
+            while asked.elapsed() < Duration::from_secs(9) {
+                std::thread::sleep(Duration::from_millis(200));
+                aside.keep_back(h);
+                if let Some(at) = pressed {
+                    let now = crate::media_native::fetch_for("spotify").filter(|m| m.playing).map(|m| (m.title, true));
+                    if now.is_some() && (now != was || at.elapsed() > Duration::from_millis(2500)) {
+                        return Ok(real.trim().into());
+                    }
+                }
+                if pressed.is_none_or(|t| t.elapsed() > Duration::from_secs(4)) {
+                    let named = |b: &IUIAutomationElement| {
+                        b.CurrentName().is_ok_and(|n| {
+                            let n = n.to_string().to_lowercase();
+                            PLAY.iter().any(|p| if p.starts_with(' ') { n.strip_suffix(p) == Some(&*low) } else { n.strip_prefix(p) == Some(&*low) })
+                        })
+                    };
+                    if let Some(b) = every(&is_button).into_iter().find(named) {
+                        press(&b);
+                        pressed = Some(Instant::now());
+                    }
+                }
+            }
+            Err("Spotify didn't start it".into())
+        }
+    }
+
     /// Spotify plays that song now.
     fn started_song(want: &str) -> bool {
         crate::media_native::fetch_for("spotify").is_some_and(|m| m.playing && plain(&m.title) == want)
@@ -387,6 +484,24 @@ mod tests {
         assert_eq!(pick(&links, "baby demo", "the band"), Some((6, 8)));
         assert_eq!(pick(&links, "baby demo 2", "the band"), Some((2, 3)));
         assert_eq!(pick(&links, "baby demo", "nobody"), None);
+    }
+
+    #[test]
+    fn finds_the_playlist() {
+        let l = |n: &str, u: &str| (n.to_string(), format!("https://x/{u}"));
+        let links = [l("chill", "track/1"), l("Very Chill Mix", "playlist/1"), l("Chill", "playlist/2")];
+        assert_eq!((pick_list(&links, "chill"), pick_list(&links, "chill mix"), pick_list(&links, "rap")), (Some(2), Some(1), None));
+    }
+
+    /// Plays a real playlist, then stops it: `LIST=name cargo test plays_a_list -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn plays_a_list() {
+        let r = play_list(&std::env::var("LIST").expect("LIST"));
+        println!("{}", if r.is_ok() { "it plays" } else { "it doesn't" });
+        std::thread::sleep(Duration::from_millis(600));
+        let _ = crate::media_native::transport_for("spotify", "pause");
+        r.unwrap();
     }
 
     /// Plays a real song in Spotify, then stops it: `SONG="title|artist" cargo test plays_whole -- --ignored --nocapture`.

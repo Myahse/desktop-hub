@@ -25,6 +25,11 @@ pub struct Read {
 }
 
 impl Read {
+    /// The whole sentence.
+    pub fn said(&self) -> String {
+        self.text.iter().collect()
+    }
+
     /// The words marked `tag`: I things, F from, T to, N new name, X what to note, W when.
     pub fn all(&self, tag: char) -> Vec<String> {
         self.spans(tag).into_iter().map(|(a, b)| self.text[a..b].iter().collect()).collect()
@@ -300,6 +305,7 @@ mod tests {
         exam(include_str!("../brain/exam.txt"), 97, 92);
         exam(include_str!("../brain/exam2.txt"), 90, 85);
         exam(include_str!("../brain/exam3.txt"), 95, 90);
+        exam(include_str!("../brain/exam4.txt"), 92, 85);
     }
 
     fn exam(lines: &str, least: i32, least_words: i32) {

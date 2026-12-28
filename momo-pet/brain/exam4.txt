@@ -1,0 +1,52 @@
+switch_on | turn on [I:bluetooth]
+switch_on | turn the [I:wifi] back on
+switch_on | active [I:le bluetooth]
+switch_on | mets [I:le mode avion]
+switch_off | turn off [I:the wifi] please
+switch_off | coupe [I:le wifi]
+switch_off | désactive [I:le bluetooth] stp
+connect | connect [I:my airpods]
+connect | connecte [I:mes écouteurs]
+connect | can you connect to [I:my headphones]
+disconnect | disconnect [I:my earbuds]
+disconnect | déconnecte [I:mon casque]
+left | put [I:chrome] on the left
+left | mets [I:spotify] à gauche
+right | snap [I:word] to the right
+right | place [I:discord] à droite
+tile | put [I:chrome] and [I:word] side by side
+tile | mets [I:excel] et [I:chrome] côte à côte
+tile | split the screen between [I:notion] and [I:youtube]
+big | maximize [I:chrome]
+big | mets [I:cette fenêtre] en plein écran
+small | minimize [I:discord]
+small | réduis [I:spotify]
+front | switch to [I:excel]
+front | bring up [I:slack]
+front | va sur [I:chrome]
+play_it | play [I:bohemian rhapsody]
+play_it | play [I:something just like this by coldplay]
+play_it | mets [I:papaoutai de stromae]
+play_it | je veux écouter [I:daft punk]
+play_it | let's play [I:rocket league]
+play_it | lance le jeu [I:minecraft]
+play_it | put on [I:my gym playlist]
+change_note | move [X:my dentist appointment] to [W:friday at 3pm]
+change_note | reschedule [X:the meeting with anna] to [W:tomorrow at 10]
+change_note | décale [X:la réunion] à [W:demain 15h]
+change_note | repousse le rappel pour [X:appeler maman] à [W:20h]
+move | move [I:my notes] to [T:the desktop]
+move | put [I:the report] in [T:documents]
+play | play some music
+play | mets de la musique
+open | open [I:spotify]
+other | turn off the lights
+other | play with me
+other | what is bluetooth
+other | don't turn off the wifi
+desktop | minimize everything
+pause | stop the music
+remind | remind me to call the dentist tomorrow at 9
+back | play the previous song
+dark | turn on dark mode
+find | find [I:my cv]

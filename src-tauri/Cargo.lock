@@ -864,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "desktop-hub"
-version = "0.3.26"
+version = "0.3.27"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -892,6 +892,7 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-opener",
  "thiserror 2.0.19",
+ "tokio",
  "url",
  "urlencoding",
  "walkdir",

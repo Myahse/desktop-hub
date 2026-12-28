@@ -482,7 +482,10 @@ mod imp {
                 return;
             }
             // (the lyrics lie between this window and the wallpaper)
-            let above = GetWindow(progman, GW_HWNDPREV).ok().and_then(|a| if a.0 as isize == crate::lyric_desk::window() { GetWindow(a, GW_HWNDPREV).ok() } else { Some(a) });
+            let mut above = GetWindow(progman, GW_HWNDPREV).ok();
+            while let Some(a) = above.filter(|a| crate::lyric_desk::is_ours(a.0 as isize)) {
+                above = GetWindow(a, GW_HWNDPREV).ok();
+            }
             match above {
                 Some(a) if a == hwnd => {}
                 Some(a) if !a.0.is_null() => {

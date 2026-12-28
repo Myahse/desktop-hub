@@ -69,29 +69,38 @@ fn radio_on(kind: RadioKindPick) -> Option<bool> {
     Some(r.State().ok()? == RadioState::On)
 }
 
+/// Switches "wifi" or "bluetooth", or "airplane" (every radio off, and back on).
 #[cfg(windows)]
-fn set_radio(kind: RadioKindPick, on: bool) -> Result<(), String> {
-    use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioState};
+pub(crate) fn switch_radio(id: &str, on: bool) -> Result<(), String> {
+    use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
+    let (kinds, on): (&[RadioKind], bool) = match id {
+        "wifi" => (&[RadioKind::WiFi], on),
+        "bluetooth" => (&[RadioKind::Bluetooth], on),
+        "airplane" => (&[RadioKind::WiFi, RadioKind::Bluetooth, RadioKind::MobileBroadband], !on),
+        _ => return Err(format!("No such radio: {id}")),
+    };
     let access = Radio::RequestAccessAsync().map_err(|e| e.to_string())?.get().map_err(|e| e.to_string())?;
     if access != RadioAccessStatus::Allowed {
         return Err("Windows didn't allow switching the radio".into());
     }
-    let r = radio(kind).ok_or("No such radio on this PC")?;
     let target = if on { RadioState::On } else { RadioState::Off };
-    let result = r.SetStateAsync(target).map_err(|e| e.to_string())?.get().map_err(|e| e.to_string())?;
-    if result != RadioAccessStatus::Allowed {
-        return Err("Windows refused to switch the radio".into());
+    let radios = Radio::GetRadiosAsync().map_err(|e| e.to_string())?.get().map_err(|e| e.to_string())?;
+    let mut result = Err("No such radio on this PC".to_string());
+    for r in radios.into_iter().filter(|r| r.Kind().is_ok_and(|k| kinds.contains(&k))) {
+        match r.SetStateAsync(target).and_then(|a| a.get()) {
+            Ok(RadioAccessStatus::Allowed) => result = Ok(()),
+            // one that won't switch: an error, unless another one did
+            Ok(_) if result.is_err() => result = Err("Windows refused to switch the radio".into()),
+            Err(e) if result.is_err() => result = Err(e.to_string()),
+            _ => {}
+        }
     }
-    Ok(())
+    result
 }
 
 #[cfg(not(windows))]
 fn radio_on(_kind: RadioKindPick) -> Option<bool> {
     None
-}
-#[cfg(not(windows))]
-fn set_radio(_kind: RadioKindPick, _on: bool) -> Result<(), String> {
-    Err("Windows only".into())
 }
 
 
@@ -103,10 +112,7 @@ pub(crate) fn quick_toggle(app: &AppHandle, id: &str) -> Result<QuickState, Stri
             "wifi" | "bluetooth" => {
                 let kind = if id == "wifi" { RadioKindPick::WiFi } else { RadioKindPick::Bluetooth };
                 let on = radio_on(kind).ok_or("No such radio on this PC")?;
-                if set_radio(kind, !on).is_err() {
-                    // fall back on the older (slower) PowerShell route
-                    crate::network::apply_connectivity_toggle(&id, !on)?;
-                }
+                switch_radio(&id, !on)?;
                 std::thread::sleep(Duration::from_millis(300));
             }
             "dark" => set_dark_mode(!dark_mode())?,
@@ -754,5 +760,25 @@ fn pick_color() {
         let hex = format!("#{:02X}{:02X}{:02X}", c & 0xff, (c >> 8) & 0xff, (c >> 16) & 0xff);
         let _ = crate::shelf::copy_text_now(0, &hex);
         crate::native_bar::notch_toast("Colour copied", &hex, "palette");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    /// Switches on only what is on already: nothing changes, but Windows says whether we may.
+    #[test]
+    #[ignore = "asks this PC's own radios"]
+    fn radios_answer() {
+        for (id, kind) in [("wifi", super::RadioKindPick::WiFi), ("bluetooth", super::RadioKindPick::Bluetooth)] {
+            if super::radio_on(kind) == Some(true) {
+                super::switch_radio(id, true).unwrap();
+                println!("{id}: ok");
+            }
+        }
+        let t = std::time::Instant::now();
+        let c = crate::network::connectivity_snapshot();
+        println!("read in {:?}", t.elapsed());
+        println!("reads wifi {} bluetooth {}", c.wifi_enabled, c.bluetooth.enabled);
+        assert_eq!(Some(c.wifi_enabled), super::radio_on(super::RadioKindPick::WiFi));
     }
 }

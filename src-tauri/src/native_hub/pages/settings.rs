@@ -49,12 +49,13 @@ const ISLAND: [(&str, &str, &str, bool); 4] = [
     ("islandWeather", "Weather and rain alerts", "Uses the weather city, or this PC's location (rounded)", true),
 ];
 
-const LOOK: [(&str, &str, &str, bool); 9] = [
+const LOOK: [(&str, &str, &str, bool); 10] = [
     ("hubGlass", "Glass windows", "The Hub, Music, Games and Tasks let your desktop show through", true),
     ("musicOpens", "Open Music when a song plays", "Closed, it stays closed until the music stops", true),
     ("ambient", "Music colours", "The bar glows in the album's colours", true),
     ("lyrics", "Live lyrics", "In the island and the player", true),
     ("lyricDesk", "Lyrics on the desktop", "Behind your icons while a song plays; then your wallpaper is back", true),
+    ("lyricMore", "Lyrics on every screen", "Another screen shows the same song in another look", true),
     ("reserve", "Keep windows above the bar", "Maximized windows stop above it", true),
     ("sleepScreen", "Music sleep screen", "The lyrics, full screen, after 5 minutes away", true),
     ("snow", "Snow on the desktop", "Piles up on icons and the taskbar. By itself 1 Dec – 6 Jan", true),

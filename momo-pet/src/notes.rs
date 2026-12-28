@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Note {
     pub id: u64,
     pub text: String,
@@ -25,6 +25,9 @@ pub struct Note {
     /// events: the "in 15 minutes" heads-up was given
     #[serde(default)]
     pub early: bool,
+    /// he may ask once whether it was done (notes from before he did: not)
+    #[serde(default)]
+    pub check: bool,
 }
 
 fn yes() -> bool {
@@ -46,11 +49,17 @@ pub struct Store {
     /// background apps he leaves alone, until when (you said no)
     #[serde(default)]
     pub leave: std::collections::HashMap<String, i64>,
+    /// he says good morning, and asks about what was left undone or what you usually open
+    #[serde(default = "yes")]
+    pub helps: bool,
+    /// the last day he said good morning
+    #[serde(default)]
+    pub greeted: i64,
 }
 
 impl Default for Store {
     fn default() -> Self {
-        Store { notes: Vec::new(), next_id: 1, watch: false, talk: false, leave: Default::default() }
+        Store { notes: Vec::new(), next_id: 1, watch: false, talk: false, leave: Default::default(), helps: true, greeted: 0 }
     }
 }
 
@@ -104,6 +113,7 @@ impl Store {
             done: false,
             reminded: false,
             early: false,
+            check: true,
         };
         self.next_id += 1;
         self.notes.push(n.clone());
@@ -143,9 +153,22 @@ impl Store {
     pub fn set_done(&mut self, id: u64, done: bool) {
         if let Some(n) = self.notes.iter_mut().find(|n| n.id == id) {
             n.done = done;
+            n.check &= !done;
             if !done && n.due.as_deref().and_then(parse).is_some_and(|d| d > now()) {
                 n.reminded = false;
                 n.early = false;
+            }
+            self.save();
+        }
+    }
+
+    /// Not done after all: he reminds you again then.
+    pub fn again(&mut self, id: u64, when: i64) {
+        if let Some(n) = self.notes.iter_mut().find(|n| n.id == id) {
+            (n.done, n.reminded, n.early, n.check) = (false, false, false, true);
+            n.due = Some(fmt(when));
+            if n.kind != "event" {
+                n.kind = "reminder".into();
             }
             self.save();
         }

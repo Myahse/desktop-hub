@@ -31,6 +31,8 @@ pub struct App {
     pub opened: i64,
     pub times: u32,
     pub secs: u64,
+    /// The last times you opened it (minutes of local time since 1970), one a day.
+    pub days: Vec<i64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -75,6 +77,12 @@ impl Memory {
             if before.is_some_and(|b| !b.contains(key)) {
                 a.opened = now;
                 a.times += 1;
+                let local = local_minutes(now);
+                if a.days.last().is_none_or(|d| d.div_euclid(1440) != local.div_euclid(1440)) {
+                    a.days.push(local);
+                    let extra = a.days.len().saturating_sub(14);
+                    a.days.drain(..extra);
+                }
             } else if new {
                 a.opened = now;
             }
@@ -87,6 +95,18 @@ impl Memory {
             let Some(oldest) = self.apps.iter().min_by_key(|(_, a)| a.used.max(a.opened)).map(|(k, _)| k.clone()) else { break };
             self.apps.remove(&oldest);
         }
+    }
+
+    /// What you open at about this hour nearly every day, and didn't today: Momo offers it.
+    fn usual(&self, open: &HashSet<String>, now: i64) -> Option<&App> {
+        let (day, minute) = (now.div_euclid(1440), now.rem_euclid(1440));
+        self.apps
+            .iter()
+            .filter(|(k, a)| !open.contains(*k) && a.days.iter().all(|d| d.div_euclid(1440) != day))
+            .map(|(_, a)| (a.days.iter().filter(|d| day - d.div_euclid(1440) <= 8 && (d.rem_euclid(1440) - minute).abs() <= 45).count(), a))
+            .filter(|x| x.0 >= 4)
+            .max_by_key(|x| (x.0, x.1.times))
+            .map(|x| x.1)
     }
 
     fn hear(&mut self, song: Song) {
@@ -241,6 +261,21 @@ pub fn apps(app: &AppHandle) -> Vec<(App, bool)> {
     .unwrap_or_default()
 }
 
+/// Minutes since 1970 on the clock on the wall.
+fn local_minutes(secs: i64) -> i64 {
+    use chrono::TimeZone;
+    let off = chrono::Local.timestamp_opt(secs, 0).single().map_or(0, |d| d.offset().local_minus_utc() as i64);
+    (secs + off).div_euclid(60)
+}
+
+/// The app you usually open about now (none while it is paused).
+pub fn usual(app: &AppHandle) -> Option<String> {
+    if !on(app) {
+        return None;
+    }
+    with(app, |l| l.open.as_ref().and_then(|o| l.memory.usual(o, local_minutes(chrono::Local::now().timestamp()))).map(|a| a.name.clone())).flatten()
+}
+
 pub fn songs(app: &AppHandle) -> Vec<Song> {
     // (web pages kept as songs by an earlier version have no artist)
     with(app, |l| l.memory.songs.iter().filter(|s| !s.artist.trim().is_empty()).cloned().collect()).unwrap_or_default()
@@ -291,6 +326,21 @@ mod tests {
 
     fn seen(key: &str, front: bool) -> Seen {
         (key.into(), key.into(), format!("C:\\{key}.exe"), front)
+    }
+
+    #[test]
+    fn knows_your_habits() {
+        let mut m = Memory::default();
+        let nine = 20_000 * 1440 + 540;
+        let at = |days: &[i64], off: i64| days.iter().map(|d| nine + d * 1440 + off).collect::<Vec<_>>();
+        m.apps.insert("mail".into(), App { name: "Mail".into(), days: at(&[-6, -4, -2, -1], 20), ..Default::default() });
+        m.apps.insert("chat".into(), App { name: "Chat".into(), days: at(&[-3, -2, -1], 0), ..Default::default() });
+        let none = HashSet::new();
+        assert_eq!(m.usual(&none, nine).map(|a| a.name.as_str()), Some("Mail"));
+        assert!(m.usual(&none, nine + 300).is_none()); // another hour
+        assert!(m.usual(&HashSet::from(["mail".to_string()]), nine).is_none()); // open already
+        m.apps.get_mut("mail").unwrap().days.push(nine - 10);
+        assert!(m.usual(&none, nine).is_none()); // had it today
     }
 
     #[test]

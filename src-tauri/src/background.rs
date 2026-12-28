@@ -368,7 +368,7 @@ fn report(app: &AppHandle, long: bool) {
         .take(4)
         .map(|(name, ram, cpu, by, _)| serde_json::json!({ "name": name, "mb": ram >> 20, "cpu": cpu, "by": by }))
         .collect();
-    crate::momo_link::send_json(serde_json::json!({ "event": "pc", "apps": apps, "heavy": heavy }));
+    crate::momo_link::send_json(serde_json::json!({ "event": "pc", "apps": apps, "heavy": heavy, "text": crate::recent::usual(app) }));
 }
 
 /// Every minute, while he is there.

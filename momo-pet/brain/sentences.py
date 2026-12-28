@@ -234,6 +234,21 @@ def files(act, fr):
     return R.choice([f"{v(p,q)} {a()}"]*6+[f"{p}-moi {a()}",f"tu peux m'ouvrir {a()}",f"tu peux me lancer {I(R.choice(APPS))}",f"ouvre {i()}{frm(1)}",f"montre-moi {i(allk=False)}",f"je veux (voir|ouvrir) {a()}",f"ouvre{le()}",f"{clit()}ouvrir",f"fais-moi voir {i(allk=False)}"])
 
 NUM=lambda: str(R.choice([R.randint(0,100),10,20,30,40,50,60,70,80,100]))
+RAD_EN=["wifi","wi-fi","the wifi","the wi-fi","my wifi","bluetooth","the bluetooth","bluetooth","airplane mode","flight mode","the hotspot","mobile hotspot"]
+RAD_FR=["le wifi","le wi-fi","wifi","mon wifi","le bluetooth","bluetooth","le mode avion","le partage de connexion","le point d'accès"]
+DEV_EN=["my earbuds","my airpods","airpods","my headphones","the headphones","my headset","the speaker","my bluetooth speaker","my galaxy buds","my buds","the jbl speaker","my sony headphones","my earphones"]
+DEV_FR=["mes écouteurs","mes airpods","les airpods","mon casque","le casque","l'enceinte","mon enceinte bluetooth","mes galaxy buds","mes buds","l'enceinte jbl","mon casque sony"]
+GAMES=["minecraft","fortnite","valorant","roblox","elden ring","hades","stardew valley","rocket league","gta 5","gta v","cyberpunk 2077","the witcher 3","fifa 26","ea fc 26","league of legends","counter strike 2","cs2","hollow knight","celeste","terraria","among us","overwatch","apex legends","genshin impact","sea of thieves","forza horizon 5","the sims 4","portal 2","red dead redemption 2","baldur's gate 3","palworld","helldivers 2","assassin's creed","call of duty","god of war","resident evil 4"]
+ARTISTS=["the demo band","daft punk","adele","stromae","queen","coldplay","rihanna","drake","the weeknd","beyoncé","angèle","aya nakamura","jul","gims","billie eilish","eminem","kendrick lamar","taylor swift","bad bunny","ed sheeran","michael jackson","the beatles","dj snake","soolking","cheb khaled","bruno mars","arctic monkeys","metallica","hans zimmer","mozart"]
+def song(fr):
+    """what one wants to hear or play"""
+    r=R.random(); a=R.choice(ARTISTS)
+    t=R.choice([noun(fr)+" "+noun(fr),pseudo()+" "+pseudo(),R.choice(["the ",""])+R.choice(["night","river","summer","city","fire","rain","moon","heart","road","blue","dream"])+" "+R.choice(["song","light","dance","story","again","drive","lover","eyes"]),pseudo()])
+    if r<.3: return a
+    if r<.62: return t+(" de " if fr else " by ")+a
+    if r<.78: return t
+    if r<.9: return R.choice(GAMES)
+    return (R.choice(["ma playlist ","la playlist "])+R.choice(["chill","sport","du matin","rap",noun(fr)])) if fr else R.choice(["my chill playlist","my workout playlist","my "+noun(fr)+" playlist","the playlist "+noun(fr),"some jazz","some lofi"])
 def query(fr):
     """what one looks for on the web"""
     n,w=noun(fr),R.choice(PEOPLE); t=R.choice(TOP_FR if fr else TOP_EN)
@@ -246,7 +261,21 @@ def simple(fr):
     song_e="(song|track|one|music|tune|)"; pc_e="(computer|pc|laptop|machine|screen)"; pc_f="(l'ordinateur|l'ordi|le pc|mon pc|mon ordi|l'écran)"
     ap='<I:%s>'%R.choice(APPS+[noun(fr),pseudo()]); q='<I:%s>'%query(fr)
     pc=R.choice(["le pc","l'ordi","l'ordinateur","mon pc","mon ordi","mon ordinateur","windows","la machine","le portable"] if fr else ["the pc","my pc","the computer","my computer","the laptop","my laptop","windows","this computer","the machine"])
+    A=lambda:'<I:%s>'%R.choice(APPS); rad='<I:%s>'%R.choice(RAD_FR if fr else RAD_EN); dev='<I:%s>'%(R.choice(DEV_FR if fr else DEV_EN) if R.random()<.85 else pseudo()+' '+R.choice(["buds","pro","speaker"])); sg='<I:%s>'%song(fr); gm='<I:%s>'%R.choice(GAMES)
+    wn=A() if R.random()<.8 else '<I:%s>'%(R.choice(["cette fenêtre","ça","la fenêtre"]) if fr else R.choice(["this window","this","it","the window"])); wq=when(fr)
     if fr: return {
+    'switch_on':[f"(active|allume|mets|rallume|remets|lance|réactive) {rad}",f"(tu peux|peux-tu) (activer|allumer|mettre|remettre) {rad}",f"{rad} (on|activé)",f"je veux {rad} (allumé|activé|en marche)"],
+    'switch_off':[f"(désactive|éteins|coupe|enlève|arrête) {rad}",f"(tu peux|peux-tu) (désactiver|éteindre|couper|enlever) {rad}",f"{rad} off",f"plus besoin (de|du) {rad}"],
+    'connect':[f"(connecte|branche|relie|reconnecte|associe) {dev}",f"(connecte|branche)-toi à {dev}",f"(tu peux|peux-tu) connecter {dev}",f"mets le son (sur|dans) {dev}",f"je veux écouter (avec|sur) {dev}"],
+    'disconnect':[f"(déconnecte|débranche|dissocie) {dev}",f"(tu peux|peux-tu) déconnecter {dev}"],
+    'left':[f"(mets|place|colle|range|déplace|cale) {wn} (à|sur la) gauche(| de l'écran)",f"{wn} à gauche"],
+    'right':[f"(mets|place|colle|range|déplace|cale) {wn} (à|sur la) droite(| de l'écran)",f"{wn} à droite"],
+    'tile':[f"(mets|place|affiche|range) {A()} et {A()} côte à côte",f"{A()} et {A()} côte à côte",f"(partage|divise|coupe) l'écran (entre|avec) {A()} et {A()}",f"(mets|place) {A()} à côté de {A()}",f"{A()} à gauche et {A()} à droite"],
+    'big':[f"(agrandis|maximise) {wn}",f"(mets|passe) {wn} en (plein écran|grand)",f"{wn} en (plein écran|grand)"],
+    'small':[f"(réduis|minimise|cache) {wn}",f"(mets|range) {wn} dans la barre des tâches",f"cache-moi {wn}"],
+    'front':[f"(passe|va|bascule|retourne|reviens) (sur|à|vers) {A()}",f"(mets|ramène|affiche) {A()} (devant|au premier plan)",f"montre-moi {A()}, (il est caché|je ne le vois plus)"],
+    'play_it':[f"(joue|mets|lance|passe)(-moi|) {sg}",f"(joue|mets|lance|passe)(-moi|) (la chanson|le morceau|le titre|la musique) {sg}",f"je veux (écouter|entendre) {sg}",f"(tu peux|peux-tu) (jouer|mettre|passer) {sg}",f"(on joue à|jouons à|lance le jeu|je veux jouer à) {gm}",f"mets du {'<I:%s>'%R.choice(ARTISTS)}"],
+    'change_note':[f"(décale|déplace|repousse|reporte|avance|change|mets) (mon rappel|le rappel) (pour|de|d') {x(t)} (à|au|pour|) {wq}",f"(décale|déplace|repousse|reporte|avance|change) {x(th)} (à|au|pour|) {wq}",f"(rappelle-moi|préviens-moi) plutôt {wq} (de|d'|pour) {x(t)}",f"finalement {x(th)} c'est {wq}",f"{x(th)} est (décalé|reporté|repoussé) (à|au|pour|) {wq}, change mon rappel"],
     'close':[f"(ferme|quitte|coupe|tue|arrête|éteins) {ap}",f"(ferme|quitte|arrête)(-moi|) (l'appli|l'application|le programme|la fenêtre|le logiciel|la fenêtre de) {ap}",f"(tu peux|peux-tu|tu pourrais) (fermer|quitter|couper|arrêter) {ap}",f"j'ai (fini avec|plus besoin de) {ap}(|, ferme-le|, ferme)",f"je n'ai plus besoin de {ap}, (ferme|quitte)-(le|la)",f"(ferme|quitte|vire) {R.choice(['<I:cette fenêtre>','<I:ça>','<I:cette appli>','<I:la fenêtre>','<I:ce programme>','<I:cette application>'])}","(ferme|quitte)-<I:(le|la)>"],
     'web':[f"(cherche|recherche|trouve|regarde)(-moi|) {q} sur (internet|google|le web|le net|youtube)",f"(cherche|recherche|regarde|va voir) sur (internet|google|le web|le net|youtube) {q}",f"(google|googlise) {q}",f"(fais|lance) une recherche (google |internet |web |)(sur|:) {q}",f"(tu peux|peux-tu) (chercher|rechercher|regarder) {q} sur (internet|google|le web|youtube)",f"(renseigne-toi|cherche des infos) sur {q}"],
     'brighter':["(monte|augmente|hausse) (un peu |encore |)la luminosité(| de l'écran| un peu| stp)","(plus de|un peu plus de) (luminosité|lumière à l'écran)","(l'écran est|c'est) trop (sombre|foncé|noir)(| là)","(éclaire|éclaircis|illumine) (l'écran|mon écran)","(écran|un écran|mets l'écran) plus (lumineux|clair)","je (vois|distingue) rien (à|sur) l'écran, (éclaire|monte la luminosité)"],
@@ -296,6 +325,18 @@ def simple(fr):
     'weather':["(quel temps|il fait quel temps|il fait beau|la météo|c'est quoi la météo|quelle est la météo|donne-moi la météo|il fait froid|il fait combien dehors)(| fait-il| dehors| aujourd'hui| demain| à paris| ce week-end)","(il va|est-ce qu'il va|va-t-il) (pleuvoir|neiger|faire beau|faire chaud|faire froid)(| demain| aujourd'hui| ce soir| ce week-end)","(je prends|j'ai besoin d') un (parapluie|manteau)(| aujourd'hui| demain)"],
     'plan':plans(fr)}
     return {
+    'switch_on':[f"(turn on|switch on|enable|activate|put on) {rad}",f"turn {rad} (on|back on)",f"(can you|could you) turn on {rad}",f"{rad} on",f"i need {rad} on"],
+    'switch_off':[f"(turn off|switch off|disable|deactivate|kill|cut) {rad}",f"turn {rad} off",f"(can you|could you) turn off {rad}",f"{rad} off"],
+    'connect':[f"(connect|reconnect|pair|hook up) (to |){dev}",f"connect to {dev}",f"(can you|could you) connect {dev}",f"(play the sound|put the sound|send the sound) (on|through|to) {dev}",f"i want to listen (on|with) {dev}",f"use {dev}"],
+    'disconnect':[f"(disconnect|unpair|unplug) {dev}",f"(can you|could you) disconnect {dev}",f"stop using {dev}"],
+    'left':[f"(put|move|snap|place|dock|stick) {wn} (on|to) the left(| side| half| of the screen)",f"{wn} on the left",f"snap {wn} left"],
+    'right':[f"(put|move|snap|place|dock|stick) {wn} (on|to) the right(| side| half| of the screen)",f"{wn} on the right",f"snap {wn} right"],
+    'tile':[f"(put|show|place|open|arrange) {A()} and {A()} side by side",f"{A()} and {A()} side by side",f"split the screen (between|with) {A()} and {A()}",f"(put|show|place) {A()} next to {A()}",f"{A()} on the left and {A()} on the right",f"tile {A()} and {A()}"],
+    'big':[f"(maximize|maximise|enlarge|expand) {wn}",f"make {wn} (full screen|fullscreen|bigger|big)",f"(put|set) {wn} (in|to) full screen",f"{wn} full screen"],
+    'small':[f"(minimize|minimise|hide) {wn}",f"(put|send) {wn} (away|to the taskbar|in the taskbar)",f"get {wn} out of the way"],
+    'front':[f"(switch|go|jump|change) (to|back to|over to) {A()}",f"(bring|get) {A()} (up|to the front|forward|back up)",f"bring up {A()}",f"show me {A()}, (it's hidden|i can't see it)",f"focus (on |){A()}"],
+    'play_it':[f"play {sg}",f"play (me |)(the song |the track |){sg}",f"(put on|throw on) {sg}",f"i (want to|wanna) (hear|listen to) {sg}",f"(can you|could you) play {sg}",f"(let's play|i want to play|i wanna play|start the game|launch the game|run the game) {gm}",f"put {sg} on"],
+    'change_note':[f"(move|push|change|reschedule|shift|postpone|delay) (my|the) reminder (to|about|for) {x(t)} to {wq}",f"(move|push|change|reschedule|shift|postpone) {x(th)} to {wq}",f"(move|push|reschedule|postpone) {x(th)} {wq}",f"remind me (instead|rather) {wq} to {x(t)}",f"actually {x(th)} is {wq}",f"make (the|my) reminder (about|to) {x(t)} {wq} instead"],
     'close':[f"(close|quit|exit|kill|shut|stop|end|shut down) {ap}",f"(close|quit|exit) (the app|the program|the window|the application) {ap}",f"(close|quit|exit) (the |my |){ap} (window|app|program)",f"(can you|could you|please|go ahead and) (close|quit|shut|exit) {ap}",f"(i'm done with|i am finished with|i don't need) {ap}(, close it| anymore, close it| any more, quit it)",f"get rid of the {ap} window",f"(close|quit|exit|shut) {R.choice(['<I:this window>','<I:it>','<I:this app>','<I:the window>','<I:that window>','<I:this program>','<I:that app>','<I:this>'])}"],
     'web':[f"(search|look) (the web|google|online|the internet|youtube|the net) for {q}",f"(google|search for|look up) {q} (online|on google|on the web|on the internet|on youtube)",f"google {q}",f"look up {q}",f"(do|run) a (google|web) search (for|on|about) {q}",f"(can you|could you) (google|look up|search the web for) {q}",f"(search|find) (me |){q} on (the web|the internet|google|youtube)",f"look {q} up (online|on google|)"],
     'brighter':["(turn up|raise|increase|bump up) (the |my |)(brightness|screen brightness)(| a bit| a little| please)","turn the (brightness|screen) up(| a bit)","(make|get) (the|my) screen (brighter|a bit brighter|lighter|a little brighter)","(brighter|brighter screen|more brightness|brightness up|brighten the screen|brighten my screen|brighten it)","(the|my) screen is (too|way too|so) (dark|dim)","i can(not|'t) see (the|my) screen(|, it's too dark)"],
@@ -376,15 +417,15 @@ def other(fr):
     f"(raise|increase) (my salary|the prices)",f"(turn off|turn on|switch off) the (lights|tv|heating|oven|lamp|kitchen light)",f"(how much is|what does it cost to buy) (a {n}|a car|{t})",f"i (have to|need to) (go|work|eat|think)(| now)",f"i was (thinking|talking|reading) about (the {n}|{t}|{p})",f"(the|my) (folder|file|desktop|music|screen) (was|is) (already there|broken|nice|old)",f"(it|that) (worked|was fun|was weird|didn't work|is what i said)"])
 
 FILES=['move','copy','zip','unzip','rename','new_folder','delete','find','open']
-REST=['tidy','timer','no_timer','volume','louder','softer','mute','unmute','play','pause','next','back','shot','close','web','brighter','dimmer','brightness','shutdown','restart','sleep','empty_bin','dark','light','desktop','lock','report','party','remind','note','notes','note_done','hello','howareyou','thanks','bye','night','who','can','joke','time','date','love','insult','sad','bored','weather','plan']
+REST=['tidy','timer','no_timer','volume','louder','softer','mute','unmute','play','pause','next','back','shot','switch_on','switch_off','connect','disconnect','left','right','tile','big','small','front','play_it','change_note','close','web','brighter','dimmer','brightness','shutdown','restart','sleep','empty_bin','dark','light','desktop','lock','report','party','remind','note','notes','note_done','hello','howareyou','thanks','bye','night','who','can','joke','time','date','love','insult','sad','bored','weather','plan']
 INTENTS=FILES+REST+['other']
-WEIGHT={**{k:3.0 for k in FILES},**{k:1.0 for k in REST},'remind':4.0,'note':2.0,'plan':3.0,'report':1.5,'tidy':1.5,'timer':1.5,'close':2.0,'web':2.5,'note_done':1.5,'other':9.0}
+WEIGHT={**{k:3.0 for k in FILES},**{k:1.0 for k in REST},'remind':4.0,'note':2.0,'plan':3.0,'report':1.5,'tidy':1.5,'timer':1.5,'close':2.0,'web':2.5,'play_it':3.0,'change_note':2.0,'tile':1.5,'note_done':1.5,'other':9.0}
 _w=[WEIGHT[k] for k in INTENTS]
 PRE_EN=["hey momo ","momo ","momo, ","hey ","please ","can you ","could you ","can you please ","would you ","ok ","ok momo ","i want you to ","go ahead and ","now ","just ","hi momo, can you ","quickly "]
 PRE_FR=["momo ","momo, ","hey momo ","dis momo, ","s'il te plaît ","stp ","allez ","ok ","maintenant ","bon ","hé "]
 POST_EN=[" please"," for me"," now"," thanks"," momo"," ok"," please momo"," real quick"," when you can"," buddy"]
 POST_FR=[" stp"," s'il te plaît"," merci"," momo"," maintenant"," pour moi"," vite"," svp"," s'il te plait"]
-ORDER=set(FILES+['close','web','brighter','dimmer','brightness','shutdown','restart','sleep','empty_bin','dark','light','tidy','timer','volume','play','shot','lock','remind','note','desktop','notes','pause','mute','louder','softer','next'])
+ORDER=set(FILES+['switch_on','switch_off','connect','disconnect','left','right','tile','big','small','front','play_it','change_note','close','web','brighter','dimmer','brightness','shutdown','restart','sleep','empty_bin','dark','light','tidy','timer','volume','play','shot','lock','remind','note','desktop','notes','pause','mute','louder','softer','next'])
 def fold(c):
     import unicodedata
     return ''.join(x for x in unicodedata.normalize('NFD',c) if not unicodedata.combining(x))

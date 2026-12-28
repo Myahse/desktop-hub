@@ -40,7 +40,7 @@ fn choice_at(x: i32, y: i32) -> Option<String> {
 
 /// A question of his is open (buttons only then: not under a list, nor under old talk).
 fn asking() -> bool {
-    crate::care::waiting() || crate::tasks::waiting()
+    crate::care::waiting() || crate::tasks::waiting() || crate::helps::waiting()
 }
 
 /// The answers his question takes: "(yes / no)" at its end, or a numbered list.

@@ -17,6 +17,7 @@ mod errand;
 mod eyes;
 mod fx;
 mod hands;
+mod helps;
 mod life;
 mod memory;
 mod mind;
@@ -145,7 +146,7 @@ fn title_of(h: HWND) -> String {
     String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
 
-fn menu(hwnd: HWND, opens_folders: bool, watching: bool, talking: bool, dressed: bool) -> u32 {
+fn menu(hwnd: HWND, opens_folders: bool, watching: bool, talking: bool, dressed: bool, helps: bool) -> u32 {
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return 0 };
         let _ = AppendMenuW(m, MF_STRING, 20, w!("Talk to Momo..."));
@@ -153,6 +154,7 @@ fn menu(hwnd: HWND, opens_folders: bool, watching: bool, talking: bool, dressed:
         let _ = AppendMenuW(m, MF_STRING, 21, w!("What I remember..."));
         let _ = AppendMenuW(m, MF_STRING | if watching { MF_CHECKED } else { MF_UNCHECKED }, 22, w!("Momo reads my screen && messages"));
         let _ = AppendMenuW(m, MF_STRING | if talking { MF_CHECKED } else { MF_UNCHECKED }, 24, w!("Momo talks out loud"));
+        let _ = AppendMenuW(m, MF_STRING | if helps { MF_CHECKED } else { MF_UNCHECKED }, 26, w!("Momo helps by himself"));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(m, MF_STRING, 1, w!("Wave"));
         let _ = AppendMenuW(m, MF_STRING, 2, w!("Jump"));
@@ -188,6 +190,14 @@ fn load_soul() -> pet::Soul {
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_else(|| pet::Soul::roll(seed))
+}
+
+/// What he says out loud: without the answers in brackets at the end.
+fn aloud(t: &str) -> &str {
+    match t.rfind(" (") {
+        Some(i) if t.ends_with(')') && t[i..].contains(" / ") => &t[..i],
+        _ => t,
+    }
 }
 
 fn save_soul(s: &pet::Soul) {
@@ -539,6 +549,7 @@ fn main() {
         let mut chat = chat::Chat::new();
         let mut memory = memory::Memory::new();
         let mut last_due = Instant::now();
+        let mut helped = Instant::now();
         // his own island notes come back as "notify" from widget_desktop: don't jump at those
         let mut quiet_until = Instant::now();
 
@@ -640,7 +651,13 @@ fn main() {
                         }
                         down_at = None;
                     }
-                    Input::Menu => match menu(hwnd, momo.soul.opens_folders, brain::watching(), brain::store().talk, wearing) {
+                    Input::Menu => {
+                        // (read first: the notebook must be free again for what you choose)
+                        let (watch, talk, helps) = {
+                            let st = brain::store();
+                            (st.watch, st.talk, st.helps)
+                        };
+                        match menu(hwnd, momo.soul.opens_folders, watch, talk, wearing, helps) {
                         24 => {
                             let on = {
                                 let mut st = brain::store();
@@ -657,6 +674,20 @@ fn main() {
                                 voice::hush();
                                 chat.tell("Okay, I'll stay quiet and just write.");
                             }
+                        }
+                        26 => {
+                            let on = {
+                                let mut st = brain::store();
+                                st.helps = !st.helps;
+                                st.save();
+                                st.helps
+                            };
+                            chat.show((momo.x, momo.y), height, false);
+                            chat.tell(if on {
+                                "Okay! In the morning I'll tell you what your day holds, I'll ask about what was left undone, and offer the app you usually open. I only ever ask."
+                            } else {
+                                "Okay, I'll wait until you ask me."
+                            });
                         }
                         20 => {
                             chat.show((momo.x, momo.y), height, true);
@@ -698,7 +729,8 @@ fn main() {
                         }
                         9 => break 'run,
                         _ => {}
-                    },
+                    }
+                    }
                 }
             }
             if let Some((_, p)) = down_at {
@@ -752,7 +784,7 @@ fn main() {
                     }
                     // Desktop Hub's look at the PC, every minute: is there something to say?
                     "pc" => {
-                        let calm = !chat.open && !chat.waiting && !s.video && s.typing < 0.3 && user_idle() < 90.0 && errand.is_none() && !momo.is_held() && !tasks::waiting();
+                        let calm = !chat.open && !chat.waiting && !s.video && s.typing < 0.3 && user_idle() < 90.0 && errand.is_none() && !momo.is_held() && !tasks::waiting() && !helps::waiting();
                         if let Some(t) = calm.then(|| care::news(care::load(), tasks::in_french(chat.last_said()))).flatten() {
                             chat.show((momo.x, momo.y), height, false);
                             chat.reply(&t);
@@ -761,7 +793,7 @@ fn main() {
                                 fx.play(s);
                             }
                             if brain::store().talk {
-                                voice::say(t.split(" (").next().unwrap_or(&t));
+                                voice::say(aloud(&t));
                             }
                         }
                     }
@@ -979,6 +1011,20 @@ fn main() {
                     momo.command("remind", None);
                     if brain::store().talk {
                         voice::say(&line);
+                    }
+                }
+            }
+            // ideas of his own about your day: only when it's calm
+            if helped.elapsed() > Duration::from_secs(20) {
+                helped = Instant::now();
+                let calm = !chat.open && !chat.waiting && !s.video && s.typing < 0.3 && user_idle() < 60.0 && errand.is_none() && !momo.is_held() && !tasks::waiting() && !care::waiting() && !eyes::fullscreen(GetForegroundWindow());
+                if let Some(t) = calm.then(|| helps::news(tasks::in_french(chat.last_said()))).flatten() {
+                    chat.show((momo.x, momo.y), height, false);
+                    chat.reply(&t);
+                    spoke = Some(Instant::now());
+                    momo.command(if helps::waiting() { "remind" } else { "wave" }, None);
+                    if brain::store().talk {
+                        voice::say(aloud(&t));
                     }
                 }
             }

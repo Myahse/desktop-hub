@@ -97,6 +97,11 @@ sentence into several orders, knows "again" and "same for ...", and keeps the wo
   once a minute Desktop Hub sends which known apps sit in the background unused, and what works hard with no
   window. He brings it up at most every 2 hours (30 minutes when memory is nearly full), never in a game or
   video, and closes only after your yes. "No" is kept for a day (`leave` in notes.json).
+- **He helps by himself** (`src/helps.rs`): a good morning with your day in it, one question about a
+  reminder you may not have got to, and an offer to open what you open every day at about this hour
+  (Desktop Hub counts that, `recent.rs`). Calm moments only; the right-click menu turns it off.
+- **What the Hub does for him** (`ws::ask_hub`, the Hub's `momo_do.rs`): Wi-Fi, Bluetooth, earbuds, games,
+  songs and playlists. He sends `{"do":"play","id":7,...}` to the subscriber and gets `{"event":"did","id":7,...}` back.
 - **Called from anywhere**: Desktop Hub's shortcut (Ctrl+Alt+A) sends `{"event":"call"}`; kept down, he listens.
 - **He looks while you work** (right-click > *Momo reads my screen & messages*, off until you turn it on):
   every minute the new chat and mail notifications (WhatsApp, Telegram, Messenger, Discord, Outlook,

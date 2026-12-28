@@ -1,6 +1,6 @@
 [package]
 name = "desktop-hub"
-version = "0.3.26"
+version = "0.3.27"
 description = "Desktop Hub Widget — news, notes, music, morning brief, topic watch"
 authors = ["you"]
 edition = "2021"
@@ -19,6 +19,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon", "protocol-asset"] }
+# (only to give tauri a smaller pool of threads)
+tokio = { version = "1", features = ["rt-multi-thread"] }
 tauri-plugin-opener = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-dialog = "2"

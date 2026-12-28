@@ -30,7 +30,7 @@ const VERBS: &[&str] = &[
     "move", "put", "copy", "zip", "unzip", "rename", "delete", "remove", "open", "close", "quit", "create", "make", "find", "play", "pause", "stop", "mute", "unmute", "lock", "set", "turn", "empty", "restart", "reboot",
     "shut", "google", "search", "remind", "tidy", "show", "start", "launch", "take", "lower", "raise", "skip", "compress", "extract", "organize", "clean", "mets", "met", "deplace", "copie", "zippe", "dezippe", "renomme",
     "supprime", "efface", "ouvre", "ferme", "quitte", "cree", "lance", "coupe", "verrouille", "vide", "redemarre", "eteins", "cherche", "trouve", "rappelle", "range", "trie", "fais", "prends", "baisse", "monte", "arrete",
-    "passe", "joue", "compresse", "decompresse", "active", "montre",
+    "passe", "joue", "connect", "disconnect", "switch", "bring", "maximize", "minimize", "enable", "disable", "snap", "split", "cancel", "reschedule", "connecte", "deconnecte", "desactive", "allume", "agrandis", "reduis", "decale", "reporte", "annule", "compresse", "decompresse", "active", "montre",
 ];
 
 /// Does his model take this for something to do (not talk)?
@@ -46,7 +46,7 @@ pub fn split(text: &str) -> Vec<String> {
     let (raw, low): (Vec<char>, Vec<char>) = (text.chars().collect(), folded(text));
     let said = |a: usize, b: usize| low[a..b].iter().collect::<String>();
     // (what is remembered may hold an "and": "remind me to call Sam and send the report")
-    if crate::mind::read(text).is_some_and(|r| matches!(&*r.want, "remind" | "note" | "plan" | "note_done")) || plain(text).starts_with("remind") || plain(text).starts_with("rappelle") {
+    if crate::mind::read(text).is_some_and(|r| matches!(&*r.want, "remind" | "note" | "plan" | "note_done" | "change_note")) || plain(text).starts_with("remind") || plain(text).starts_with("rappelle") {
         return whole;
     }
     const GLUE: &[&str] = &[" and then ", " and also ", " after that ", " et ensuite ", " et apres ", " et puis ", " ensuite ", " puis ", " then ", " and ", " et ", ", ", "; ", ". "];

@@ -2,6 +2,9 @@
 //! lies between the wallpaper and the icons and widgets. The wallpaper itself is never
 //! touched: when the music stops, the window goes and it is there again.
 //!
+//! With another screen connected, that one shows the same song in another look: a second window,
+//! drawn by the same thread with the same device.
+//!
 //! It costs nothing when nobody sees it: no window without music, nothing drawn while an app
 //! covers the desktop, and none at all in a game or on battery saver.
 
@@ -22,11 +25,17 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const PAUSED: Duration = Duration::from_secs(8);
 /// More pixels than this are drawn smaller and spread out (a 4K screen has four times too many).
 const MOST: f32 = 2_000_000.0;
+/// The other screens are drawn with fewer.
+const MOST_MORE: f32 = 1_200_000.0;
+/// Never on more screens than this besides the main one.
+const MORE: usize = 2;
 
 /// Switched on in Settings.
 static WANTED: AtomicBool = AtomicBool::new(true);
+/// On the other screens too.
+static EVERYWHERE: AtomicBool = AtomicBool::new(true);
 static OPEN: AtomicBool = AtomicBool::new(false);
-static WINDOW: AtomicIsize = AtomicIsize::new(0);
+static WINDOWS: [AtomicIsize; 1 + MORE] = [const { AtomicIsize::new(0) }; 1 + MORE];
 /// It is seen, and whether it is light.
 static SHOWS: AtomicBool = AtomicBool::new(false);
 static LIGHT: AtomicBool = AtomicBool::new(false);
@@ -35,13 +44,17 @@ pub fn want(on: bool) {
     WANTED.store(on, Ordering::Relaxed);
 }
 
+pub fn want_everywhere(on: bool) {
+    EVERYWHERE.store(on, Ordering::Relaxed);
+}
+
 pub fn is_open() -> bool {
     OPEN.load(Ordering::SeqCst)
 }
 
-/// Its window (0: none).
-pub fn window() -> isize {
-    WINDOW.load(Ordering::SeqCst)
+/// Is that one of its windows?
+pub fn is_ours(hwnd: isize) -> bool {
+    hwnd != 0 && WINDOWS.iter().any(|w| w.load(Ordering::SeqCst) == hwnd)
 }
 
 /// Is it what lies behind the glass now, instead of the wallpaper?
@@ -82,7 +95,7 @@ fn open() {
     let made = std::thread::Builder::new().name("lyric-desk".into()).spawn(|| {
         let _ = run();
         SHOWS.store(false, Ordering::Relaxed);
-        WINDOW.store(0, Ordering::SeqCst);
+        WINDOWS.iter().for_each(|w| w.store(0, Ordering::SeqCst));
         OPEN.store(false, Ordering::SeqCst);
         crate::native_bar::gfx::trim();
     });
@@ -91,53 +104,133 @@ fn open() {
     }
 }
 
+/// The screens to cover: under the icons and widgets first, then the others.
+unsafe fn screens(desk: HWND) -> Vec<RECT> {
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+    unsafe extern "system" fn each(_: HMONITOR, _: HDC, r: *mut RECT, lp: LPARAM) -> windows::core::BOOL {
+        (*(lp.0 as *mut Vec<RECT>)).push(*r);
+        true.into()
+    }
+    let mut r = RECT::default();
+    if GetWindowRect(desk, &mut r).is_err() {
+        return Vec::new();
+    }
+    // LUCENT_PROBE_SPLIT=1 (testing): the right half of this screen plays the second one
+    if testing().is_some() && std::env::var_os("LUCENT_PROBE_SPLIT").is_some() {
+        let mid = (r.left + r.right) / 2;
+        return vec![RECT { right: mid, ..r }, RECT { left: mid, ..r }];
+    }
+    let mut out = vec![r];
+    if EVERYWHERE.load(Ordering::Relaxed) {
+        let mut all: Vec<RECT> = Vec::new();
+        let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut all as *mut _ as isize));
+        let apart = |m: &RECT| m.right <= r.left || m.left >= r.right || m.bottom <= r.top || m.top >= r.bottom;
+        out.extend(all.into_iter().filter(apart).take(MORE));
+    }
+    out
+}
+
+/// The lyrics on one screen.
+struct Screen {
+    hwnd: HWND,
+    layer: Layer,
+    stage: Stage,
+    steady: Steady,
+    r: RECT,
+    w: u32,
+    h: u32,
+    scale: f32,
+    away: bool,
+}
+
+impl Screen {
+    unsafe fn new(gfx: &Gfx, hinst: windows::Win32::Foundation::HINSTANCE, r: RECT, main: bool) -> windows::core::Result<Self> {
+        let hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+            CLASS,
+            w!("Desktop Hub lyrics"),
+            WS_POPUP,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+            None,
+            None,
+            Some(hinst),
+            None,
+        )?;
+        // layered + transparent: clicks go straight through
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+        let layer = match Layer::new(gfx, hwnd) {
+            Ok(l) => l,
+            Err(e) => {
+                let _ = DestroyWindow(hwnd);
+                return Err(e);
+            }
+        };
+        let (fw, fh) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+        let less = (if main { MOST } else { MOST_MORE } / (fw * fh)).sqrt().min(1.0);
+        let (w, h) = ((fw * less).round() as u32, (fh * less).round() as u32);
+        let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0 * less;
+        let _ = layer.root.SetTransform2(&windows_numerics::Matrix3x2 { M11: fw / w as f32, M12: 0.0, M21: 0.0, M22: fh / h as f32, M31: 0.0, M32: 0.0 });
+        let mut stage = Stage::new();
+        stage.clocked = false;
+        stage.pair(main);
+        Ok(Self { hwnd, layer, stage, steady: Steady::default(), r, w, h, scale, away: false })
+    }
+}
+
+const CLASS: windows::core::PCWSTR = w!("DesktopHubLyricDesk");
+
 fn run() -> windows::core::Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let hinst = GetModuleHandleW(None)?;
-        let class = w!("DesktopHubLyricDesk");
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc_), hInstance: hinst.into(), lpszClassName: class, ..Default::default() });
-        // exactly under the icons and widgets
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc_), hInstance: hinst.into(), lpszClassName: CLASS, ..Default::default() });
         let desk = HWND(crate::native_desk::window() as *mut _);
-        let mut r = RECT::default();
-        GetWindowRect(desk, &mut r)?;
-        let (w, h) = (r.right - r.left, r.bottom - r.top);
-        let hwnd = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT,
-            class,
-            w!("Desktop Hub lyrics"),
-            WS_POPUP,
-            r.left,
-            r.top,
-            w,
-            h,
-            None,
-            None,
-            Some(hinst.into()),
-            None,
-        )?;
-        // layered + transparent: clicks go straight through
-        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
-        WINDOW.store(hwnd.0 as isize, Ordering::SeqCst);
-        if let Ok((mut gfx, mut layer)) = Gfx::apart().and_then(|g| Layer::new(&g, hwnd).map(|l| (g, l))) {
-            under(hwnd, desk);
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            under(hwnd, desk);
-            play(hwnd, desk, &mut gfx, &mut layer, r);
-            crate::native_bar::gfx::forget_copies();
-            drop(layer);
-            gfx.settle();
+        let places = screens(desk);
+        let mut gfx = Gfx::apart()?;
+        let mut all: Vec<Screen> = Vec::new();
+        for (i, r) in places.iter().enumerate() {
+            if let Ok(s) = Screen::new(&gfx, hinst.into(), *r, i == 0) {
+                WINDOWS[i].store(s.hwnd.0 as isize, Ordering::SeqCst);
+                all.push(s);
+            } else if i == 0 {
+                break;
+            }
         }
-        let _ = DestroyWindow(hwnd);
+        if !all.is_empty() {
+            stack(&all, desk);
+            for s in &all {
+                let _ = ShowWindow(s.hwnd, SW_SHOWNOACTIVATE);
+            }
+            stack(&all, desk);
+            play(&mut all, desk, &mut gfx, &places);
+            crate::native_bar::gfx::forget_copies();
+        }
+        let hwnds: Vec<HWND> = all.iter().map(|s| s.hwnd).collect();
+        drop(all);
+        gfx.settle();
+        for h in hwnds {
+            let _ = DestroyWindow(h);
+        }
     }
     Ok(())
 }
 
-/// Keeps it right under the icons and widgets.
-unsafe fn under(hwnd: HWND, desk: HWND) {
-    if GetWindow(desk, GW_HWNDNEXT).ok() != Some(hwnd) {
-        let _ = SetWindowPos(hwnd, Some(desk), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+/// Keeps them right under the icons and widgets, one below the other.
+unsafe fn stack(all: &[Screen], desk: HWND) {
+    let mut above = desk;
+    for s in all {
+        under(s.hwnd, above);
+        above = s.hwnd;
+    }
+}
+
+unsafe fn under(hwnd: HWND, above: HWND) {
+    if GetWindow(above, GW_HWNDNEXT).ok() != Some(hwnd) {
+        let _ = SetWindowPos(hwnd, Some(above), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 }
 
@@ -171,21 +264,12 @@ unsafe fn hidden(desk: HWND, r: &RECT) -> bool {
     false
 }
 
-unsafe fn play(hwnd: HWND, desk: HWND, gfx: &mut Gfx, layer: &mut Layer, r: RECT) {
+unsafe fn play(all: &mut [Screen], desk: HWND, gfx: &mut Gfx, places: &[RECT]) {
     let opened = Instant::now();
-    let (fw, fh) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
-    let less = (MOST / (fw * fh)).sqrt().min(1.0);
-    let (w, h) = ((fw * less).round() as u32, (fh * less).round() as u32);
-    let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0 * less;
-    let _ = layer.root.SetTransform2(&windows_numerics::Matrix3x2 { M11: fw / w as f32, M12: 0.0, M21: 0.0, M22: fh / h as f32, M31: 0.0, M32: 0.0 });
     let made_up = testing().map(|s| (s, crate::lyric_styles::demo()));
-    let mut stage = Stage::new();
-    stage.clocked = false;
-    let mut steady = Steady::default();
     let mut silent: Option<Instant> = None;
     let mut closing: Option<Instant> = None;
     let mut checked: Option<Instant> = None;
-    let mut away = false;
     let mut next = Instant::now();
     loop {
         let mut msg = MSG::default();
@@ -196,20 +280,25 @@ unsafe fn play(hwnd: HWND, desk: HWND, gfx: &mut Gfx, layer: &mut Layer, r: RECT
         let mut over = false;
         if checked.is_none_or(|t| t.elapsed() > Duration::from_millis(700)) {
             checked = Some(Instant::now());
-            under(hwnd, desk);
-            away = hidden(desk, &r);
-            let mut now = RECT::default();
-            // (the screen changed: another one, of the right size, opens after this)
-            over = !allowed() || crate::lyric_screen::is_open() || GetWindowRect(desk, &mut now).is_err() || now != r;
-        }
-        let (pos, playing) = match &made_up {
-            Some((secs, words)) => {
-                stage.song("Paper Houses", "The Demo Band", Some(words));
-                over |= opened.elapsed().as_secs() >= *secs;
-                (opened.elapsed().as_millis() as i64 % 42_000, true)
+            stack(all, desk);
+            for s in all.iter_mut() {
+                s.away = hidden(desk, &s.r);
             }
-            None => song_now(&mut stage, gfx, &mut steady),
-        };
+            // (a screen came, went or changed: new ones, of the right size, open after this)
+            over = !allowed() || crate::lyric_screen::is_open() || screens(desk) != places;
+        }
+        let mut playing = false;
+        let mut pos = [0i64; 1 + MORE];
+        for (i, s) in all.iter_mut().enumerate() {
+            (pos[i], playing) = match &made_up {
+                Some((secs, words)) => {
+                    s.stage.song("Paper Houses", "The Demo Band", Some(words));
+                    over |= opened.elapsed().as_secs() >= *secs;
+                    (opened.elapsed().as_millis() as i64 % 42_000, true)
+                }
+                None => song_now(&mut s.stage, gfx, &mut s.steady),
+            };
+        }
         silent = if playing { None } else { silent.or(Some(Instant::now())) };
         if closing.is_none() && (over || silent.is_some_and(|t| t.elapsed() > PAUSED)) {
             closing = Some(Instant::now());
@@ -222,7 +311,8 @@ unsafe fn play(hwnd: HWND, desk: HWND, gfx: &mut Gfx, layer: &mut Layer, r: RECT
         if fade <= 0.0 {
             break;
         }
-        SHOWS.store(!away && closing.is_none() && up > Duration::from_millis(500), Ordering::Relaxed);
+        let away = all.iter().all(|s| s.away);
+        SHOWS.store(!all[0].away && closing.is_none() && up > Duration::from_millis(500), Ordering::Relaxed);
         if away {
             if closing.is_some() {
                 break;
@@ -235,17 +325,20 @@ unsafe fn play(hwnd: HWND, desk: HWND, gfx: &mut Gfx, layer: &mut Layer, r: RECT
             crate::native_bar::hear();
         }
         let mut busy = closing.is_some() || up < Duration::from_secs(1);
-        if let Ok(dc) = layer.begin(gfx, w, h, scale) {
-            let all = rect(0.0, 0.0, w as f32 / scale, h as f32 / scale);
+        for (i, s) in all.iter_mut().enumerate().filter(|(_, s)| !s.away) {
+            let Ok(dc) = s.layer.begin(gfx, s.w, s.h, s.scale) else { continue };
+            let area = rect(0.0, 0.0, s.w as f32 / s.scale, s.h as f32 / s.scale);
             dc.Clear(Some(&rgba(0, 0, 0, 0.0)));
-            let faded = fade < 1.0 && Gfx::push_opacity(&dc, all, fade);
-            busy |= stage.paint(gfx, &dc, all, pos, playing, crate::lyric_styles::choice());
+            let faded = fade < 1.0 && Gfx::push_opacity(&dc, area, fade);
+            // (a look you locked is for the main screen: the other one still shows another)
+            let lock = if i == 0 { crate::lyric_styles::choice() } else { 0 };
+            busy |= s.stage.paint(gfx, &dc, area, pos[i], playing, lock);
             if faded {
                 Gfx::pop_clip(&dc);
             }
-            let _ = layer.end(gfx);
+            let _ = s.layer.end(gfx);
         }
-        LIGHT.store(stage.bright, Ordering::Relaxed);
+        LIGHT.store(all[0].stage.bright, Ordering::Relaxed);
         // even steps, 30 a second like a film: it is there for as long as the music
         next += Duration::from_micros(if busy || playing { 33_300 } else { 250_000 });
         let now = Instant::now();

@@ -172,6 +172,10 @@ pub fn from(r: &crate::mind::Read, text: &str) -> Option<Deed> {
     if low.split(' ').any(|w| matches!(w, "never" | "jamais")) || crate::talk::refuses(&low) {
         return None;
     }
+    // ("play with me" isn't about music)
+    if r.want == "play" && ["with me", "with you", "avec moi", "with us"].iter().any(|w| low.contains(w)) {
+        return None;
+    }
     Some(match &*r.want {
         "timer" => Deed::Timer(span(&plain(&r.joined('W'))).or_else(|| span(&low))?),
         "no_timer" => Deed::NoTimer,
@@ -278,6 +282,13 @@ pub fn act(d: Deed, fr: bool, before: &dyn Fn()) -> Done {
         Deed::Report => say(report(fr) + &crate::care::check(fr), "report"),
         Deed::Party => say(t("Party time!".into(), "C'est la fête !".into()), "party"),
     }
+}
+
+/// Free on the disk, in GB.
+pub fn room() -> Option<u64> {
+    let mut free = 0u64;
+    unsafe { windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(windows::core::w!("C:\\"), Some(&mut free), None, None) }.ok()?;
+    Some(free >> 30)
 }
 
 /// (how loud now, muted)

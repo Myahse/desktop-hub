@@ -191,6 +191,7 @@ pub fn waiting() -> bool {
 /// His question went off the screen, or he asked something else: a later "yes" isn't for it.
 pub fn forget() {
     state().asked = None;
+    crate::helps::forget();
 }
 
 /// He says something else now (a reminder): no question of his is open any more.

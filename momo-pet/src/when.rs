@@ -7,6 +7,11 @@ pub fn read(text: &str) -> Option<i64> {
     from(text, notes::now())
 }
 
+/// Another moment for something at `old`: "to 4pm" keeps its day, "to Friday" its hour.
+pub fn moved(text: &str, old: Option<i64>) -> Option<i64> {
+    around(text, notes::now(), old)
+}
+
 fn number(w: &str) -> Option<i64> {
     const N: [(&str, i64); 40] = [
         ("one", 1), ("two", 2), ("three", 3), ("four", 4), ("five", 5), ("six", 6), ("seven", 7), ("eight", 8), ("nine", 9), ("ten", 10), ("eleven", 11), ("twelve", 12), ("fifteen", 15), ("twenty", 20), ("thirty", 30), ("forty", 40), ("fifty", 50),
@@ -38,6 +43,10 @@ fn date(y: i64, m: i64, d: i64) -> Option<i64> {
 }
 
 fn from(text: &str, now: i64) -> Option<i64> {
+    around(text, now, None)
+}
+
+fn around(text: &str, now: i64, old: Option<i64>) -> Option<i64> {
     // "6pm" is "6 pm", "18h30" is "18 h 30", "14:30" is "14 : 30"
     let mut s = String::new();
     let mut digit = false;
@@ -246,6 +255,8 @@ fn from(text: &str, now: i64) -> Option<i64> {
     }
     match (day, time) {
         (Some(d), Some(t)) => Some(d * 1440 + t),
+        (Some(d), None) if old.is_some_and(|o| d * 1440 + o.rem_euclid(1440) > now) => old.map(|o| d * 1440 + o.rem_euclid(1440)),
+        (None, Some(t)) if old.is_some_and(|o| o.div_euclid(1440) * 1440 + t > now) => old.map(|o| o.div_euclid(1440) * 1440 + t),
         (Some(d), None) if d == today => Some(now + 60),
         (Some(d), None) => Some(d * 1440 + 9 * 60),
         (None, Some(t)) => Some(if today * 1440 + t > now { today * 1440 + t } else { (today + 1) * 1440 + t }),
@@ -261,6 +272,13 @@ fn coming(today: i64, d: i64) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_moment_keeps_the_rest() {
+        let (now, old) = (notes::parse("2026-12-28 10:00").unwrap(), notes::parse("2027-01-01 15:00"));
+        let to = |s: &str| around(s, now, old).map(notes::fmt).unwrap();
+        assert_eq!((to("to 4pm"), to("saturday"), to("tomorrow at 9am")), ("2027-01-01 16:00".into(), "2027-01-02 15:00".into(), "2026-12-29 09:00".into()));
+    }
 
     #[test]
     fn days_and_times() {

@@ -35,8 +35,8 @@ fn t(fr: bool, en: &[&str], f: &[&str]) -> String {
 }
 
 pub const CAN: [&str; 2] = [
-    "I can move, copy, rename, zip, unzip, find, open, tidy and bin your files; set timers and reminders; keep notes; change the sound and the music; take a screenshot; close apps, search the web, change the brightness or dark mode, empty the bin, and put the PC to sleep, restart it or turn it off; and check what slows it. Several things at once is fine: \"close Word and open Spotify\". Teach me your own words: \"when I say cinema, open Netflix\". Just say it your way: \"put my report on the desktop\", \"remind me to call Sam tomorrow at 6\".",
-    "Je peux déplacer, copier, renommer, zipper, dézipper, trouver, ouvrir, ranger et jeter tes fichiers ; mettre des minuteurs et des rappels ; garder des notes ; régler le son et la musique ; faire une capture d'écran ; fermer des applis, chercher sur internet, régler la luminosité ou le mode sombre, vider la corbeille, mettre le PC en veille, le redémarrer ou l'éteindre ; et voir ce qui le ralentit. Plusieurs choses à la fois, ça va : « ferme Word et ouvre Spotify ». Apprends-moi tes mots : « quand je dis cinéma, ouvre Netflix ». Dis-le à ta façon : « mets mon rapport sur le bureau », « rappelle-moi d'appeler Sam demain à 18h ».",
+    "I can move, copy, rename, zip, unzip, find, open, tidy and bin your files; set timers, set, move or cancel reminders; keep notes; change the sound and the music; take a screenshot; close apps, put two windows side by side, switch Wi-Fi and Bluetooth, connect your earbuds, start a game, play a song or a playlist, search the web, change the brightness or dark mode, empty the bin, and put the PC to sleep, restart it or turn it off; and check what slows it. Several things at once is fine: \"close Word and open Spotify\". Teach me your own words: \"when I say cinema, open Netflix\". Just say it your way: \"put my report on the desktop\", \"remind me to call Sam tomorrow at 6\".",
+    "Je peux déplacer, copier, renommer, zipper, dézipper, trouver, ouvrir, ranger et jeter tes fichiers ; mettre des minuteurs, mettre, décaler ou annuler des rappels ; garder des notes ; régler le son et la musique ; faire une capture d'écran ; fermer des applis, mettre deux fenêtres côte à côte, couper le Wi-Fi ou le Bluetooth, connecter tes écouteurs, lancer un jeu, jouer une chanson ou une playlist, chercher sur internet, régler la luminosité ou le mode sombre, vider la corbeille, mettre le PC en veille, le redémarrer ou l'éteindre ; et voir ce qui le ralentit. Plusieurs choses à la fois, ça va : « ferme Word et ouvre Spotify ». Apprends-moi tes mots : « quand je dis cinéma, ouvre Netflix ». Dis-le à ta façon : « mets mon rapport sur le bureau », « rappelle-moi d'appeler Sam demain à 18h ».",
 ];
 
 /// The answer to small talk; the second is a little scene of his, if one fits.
@@ -241,7 +241,7 @@ fn cap(s: &str) -> String {
 }
 
 /// A moment, as he says it.
-fn nice(due: &str, fr: bool) -> String {
+pub fn nice(due: &str, fr: bool) -> String {
     if !fr {
         return notes::nice(due);
     }
@@ -321,28 +321,107 @@ pub fn listing(text: &str, fr: bool) -> String {
     format!("{}\n{}", if fr { "Voilà :" } else { "Here:" }, lines.join("\n"))
 }
 
-/// "I called the dentist": that note is done.
+/// "I called the dentist": that note is done. "Cancel the reminder about the bread": it goes.
 pub fn done(r: &Read, fr: bool) -> String {
-    // (small words don't count, and "called" is "call")
-    let roots = |s: &str| -> Vec<String> { plain(s).split(' ').filter(|w| w.chars().count() > 2 && !matches!(*w, "the" | "les" | "des" | "une" | "mon" | "mes" | "with" | "avec" | "pour" | "for" | "and")).map(|w| w.chars().take(4).collect()).collect() };
-    let said = roots(&r.whole('X'));
-    let found = {
-        let s = crate::brain::store();
-        let score = |n: &notes::Note| {
-            let v = roots(&n.text);
-            v.iter().filter(|w| said.contains(w)).count() as f32 / v.len().max(1) as f32
-        };
-        s.open().map(|n| (score(n), n.id)).filter(|x| x.0 >= 0.5).max_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
-    };
-    match found.and_then(|id| crate::brain::store().finish(id)) {
-        Some(t) => if fr { format!("\u{2713} Fait : {t}. Bravo !") } else { format!("\u{2713} Done: {t}. Well done!") },
-        None => if fr { "Bravo ! (Je n'avais pas ça dans mon carnet.)".into() } else { "Well done! (I didn't have that in my notebook.)".into() },
+    let off = plain(&r.said()).split(' ').any(|w| matches!(w, "cancel" | "delete" | "remove" | "forget" | "scratch" | "annule" | "annuler" | "supprime" | "oublie" | "enleve" | "retire" | "raye" | "efface"));
+    let mut s = crate::brain::store();
+    match (find(&s, &r.whole('X'), if off { 0.6 } else { 0.5 }, !off), off) {
+        (Found::One(id), _) => {
+            let t = s.notes.iter().find(|n| n.id == id).map(|n| n.text.clone()).unwrap_or_default();
+            s.set_done(id, true);
+            match (off, fr) {
+                (true, true) => format!("\u{2713} Annulé : {t}."),
+                (true, false) => format!("\u{2713} Cancelled: {t}."),
+                (_, true) => format!("\u{2713} Fait : {t}. Bravo !"),
+                (_, false) => format!("\u{2713} Done: {t}. Well done!"),
+            }
+        }
+        (Found::Some(v), _) => several(&v, fr),
+        (Found::None, true) => not_there(fr),
+        (Found::None, false) => if fr { "Bravo ! (Je n'avais pas ça dans mon carnet.)".into() } else { "Well done! (I didn't have that in my notebook.)".into() },
     }
+}
+
+fn not_there(fr: bool) -> String {
+    if fr { "Je n'ai pas ça dans mon carnet. Dis « mes rappels » pour voir ce qu'il y a.".into() } else { "I don't have that in my notebook. Say \"my reminders\" to see what's there.".into() }
+}
+
+fn several(v: &[String], fr: bool) -> String {
+    let v: Vec<String> = v.iter().map(|t| format!("\u{2022} {t}")).collect();
+    format!("{}\n{}", if fr { "Il y en a plusieurs comme ça. Redis-le avec les mots de l'un d'eux :" } else { "There are several like that. Say it again with the words of one of them:" }, v.join("\n"))
+}
+
+/// "move my dentist appointment to Friday at 3": that note, another moment.
+pub fn change(r: &Read, fr: bool) -> String {
+    let mut s = crate::brain::store();
+    let id = match find(&s, &r.whole('X'), 0.6, false) {
+        Found::One(id) => id,
+        Found::Some(v) => return several(&v, fr),
+        Found::None => return not_there(fr),
+    };
+    let Some((text, old)) = s.notes.iter().find(|n| n.id == id).map(|n| (n.text.clone(), n.due.as_deref().and_then(notes::parse))) else { return not_there(fr) };
+    let Some(when) = crate::when::moved(&r.joined('W'), old).filter(|t| *t >= notes::now()) else {
+        return if fr { "À quand ? Par exemple « décale le dentiste à vendredi 15h ».".into() } else { "To when? For example \"move the dentist to Friday at 3\".".into() };
+    };
+    s.again(id, when);
+    let d = nice(&notes::fmt(when), fr);
+    if fr { format!("\u{2713} Changé : {text}, {d}.") } else { format!("\u{2713} Moved: {text}, {d}.") }
+}
+
+#[derive(Debug, PartialEq)]
+enum Found {
+    None,
+    One(u64),
+    /// it could be any of these
+    Some(Vec<String>),
+}
+
+/// The same word, or nearly: "called" and "call", "appelé" and "appeler"; not "contract" and "contact".
+fn akin(a: &str, b: &str) -> bool {
+    let same = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
+    let (x, y) = (a.chars().count(), b.chars().count());
+    same == x.min(y) && (same >= 4 || x == y) || same >= 5
+}
+
+/// The note those words are about. `rung`: also one that rang lately and he may still ask about.
+fn find(s: &notes::Store, said: &str, least: f32, rung: bool) -> Found {
+    let words = |s: &str| -> Vec<String> { plain(s).split(' ').filter(|w| w.chars().count() > 2 && !matches!(*w, "the" | "les" | "des" | "une" | "mon" | "mes" | "with" | "avec" | "pour" | "for" | "and" | "about")).map(String::from).collect() };
+    let small = |w: &str| ["reminder", "rappel", "appointment", "meeting", "rdv", "rendez", "vous", "reunion"].iter().any(|s| w.starts_with(s));
+    let said = words(said);
+    // ("the dentist appointment" is "call the dentist"; "the meeting" alone may be any meeting)
+    let key: Vec<&String> = said.iter().filter(|w| !small(w)).collect();
+    let score = |n: &notes::Note| {
+        let v = words(&n.text);
+        let here = v.iter().filter(|w| said.iter().any(|x| akin(x, w))).count() as f32 / v.len().max(1) as f32;
+        let all = if key.is_empty() { 0.0 } else { key.iter().filter(|w| v.iter().any(|x| akin(x, w))).count() as f32 / key.len() as f32 };
+        here.max(all * 0.9) + 0.05 * here.min(all)
+    };
+    let mut v: Vec<(f32, &notes::Note)> = s.notes.iter().filter(|n| !n.done || rung && n.reminded && n.check).map(|n| (score(n), n)).filter(|x| x.0 >= least).collect();
+    v.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let Some(first) = v.first().map(|x| x.0) else { return Found::None };
+    let near: Vec<_> = v.iter().take_while(|x| first - x.0 < 0.04).map(|x| x.1).collect();
+    if near.len() == 1 { Found::One(near[0].id) } else { Found::Some(near.iter().take(4).map(|n| n.text.clone()).collect()) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_right_note_or_asks() {
+        let mut s = notes::Store::default();
+        let note = |id, text: &str| notes::Note { id, text: text.into(), kind: "reminder".into(), due: None, created: String::new(), source: "chat".into(), done: false, reminded: false, early: false, check: true };
+        s.notes = vec![note(1, "Call mom"), note(2, "Pay the dentist invoice"), note(3, "Contact Paul")];
+        assert_eq!(find(&s, "the call with Sam", 0.6, false), Found::None);
+        assert_eq!(find(&s, "the contract", 0.5, true), Found::None);
+        assert_eq!(find(&s, "my dentist appointment", 0.6, false), Found::One(2));
+        s.notes.push(note(4, "Call the dentist"));
+        assert!(matches!(find(&s, "my dentist appointment", 0.6, false), Found::Some(v) if v.len() == 2));
+        assert_eq!(find(&s, "called the dentist", 0.5, true), Found::One(4));
+        // it rang: "I called mom" still finds it
+        (s.notes[0].done, s.notes[0].reminded) = (true, true);
+        assert_eq!((find(&s, "called mom", 0.5, true), find(&s, "call mom", 0.6, false)), (Found::One(1), Found::None));
+    }
 
     #[test]
     fn small_sums_and_languages() {

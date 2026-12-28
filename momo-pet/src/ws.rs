@@ -32,6 +32,29 @@ pub fn to_hub(msg: serde_json::Value) -> bool {
     !subs.is_empty()
 }
 
+/// Desktop Hub's answers to `ask_hub`, by number.
+static DID: Mutex<Vec<Event>> = Mutex::new(Vec::new());
+
+/// Asks Desktop Hub to do something and waits for how it went (none: it isn't there, or is slow).
+pub fn ask_hub(mut msg: serde_json::Value, secs: u64) -> Option<Event> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    msg["id"] = id.into();
+    if !to_hub(msg) {
+        return None;
+    }
+    let t0 = std::time::Instant::now();
+    while t0.elapsed() < Duration::from_secs(secs) {
+        std::thread::sleep(Duration::from_millis(60));
+        if let Ok(mut d) = DID.lock() {
+            if let Some(i) = d.iter().position(|e| e.id == Some(id)) {
+                return Some(d.remove(i));
+            }
+        }
+    }
+    None
+}
+
 pub const PORT: u16 = 47321;
 
 #[derive(Deserialize, Debug, Clone)]
@@ -54,6 +77,11 @@ pub struct Event {
     pub apps: Option<Vec<crate::care::Spare>>,
     #[serde(default)]
     pub heavy: Option<Vec<crate::care::Heavy>>,
+    /// for "did": which question it answers, and in a word what came of it ("game", "no_song")
+    #[serde(default)]
+    pub id: Option<u64>,
+    #[serde(default)]
+    pub how: Option<String>,
 }
 
 pub const KNOWN: &[&str] = &["ping", "wave", "hello", "notify", "happy", "jump", "dance", "sleep", "hide", "open_folder", "guitar", "glasses", "music", "eat", "coffee", "walk_to", "game_start", "game_over", "usb", "download_done", "new_song", "drop", "quit", "subscribe", "say", "ask", "note", "memory", "widgets", "perch", "perch_end", "clothes", "scene", "pc", "closed", "call"];
@@ -121,7 +149,17 @@ pub fn start(tx: Sender<Event>) {
                             }
                             Ok(ev) if ev.event == "pc" => {
                                 crate::care::got(&ev);
+                                crate::helps::heard_usual(ev.text.as_deref());
                                 let _ = tx.send(ev);
+                                r#"{"ok":true}"#.to_string()
+                            }
+                            Ok(ev) if ev.event == "did" => {
+                                if let Ok(mut d) = DID.lock() {
+                                    // (answers nobody waits for any more)
+                                    let extra = d.len().saturating_sub(7);
+                                    d.drain(..extra);
+                                    d.push(ev);
+                                }
                                 r#"{"ok":true}"#.to_string()
                             }
                             Ok(ev) if KNOWN.contains(&ev.event.as_str()) => {

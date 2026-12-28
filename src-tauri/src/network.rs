@@ -869,20 +869,15 @@ mod windows_impl {
 
     const PS_PREAMBLE: &str = r#"
 $ErrorActionPreference = 'SilentlyContinue'
-function Initialize-AwaitHelper {
-  if (-not ('Await' -as [type])) {
-    Add-Type -AssemblyName System.Runtime.WindowsRuntime
-    $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-      $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and -not $_.IsGenericMethodDefinition -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
-    })[0]
-    function global:Await($WinRtTask, $ResultType) {
-      $net = $asTask.MakeGenericMethod($ResultType).Invoke($null, @($WinRtTask))
-      $net.Wait(-1) | Out-Null
-      $net.Result
-    }
-  }
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$global:asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+  $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+})[0]
+function global:Await($WinRtTask, $ResultType) {
+  $net = $global:asTask.MakeGenericMethod($ResultType).Invoke($null, @($WinRtTask))
+  $net.Wait(-1) | Out-Null
+  $net.Result
 }
-Initialize-AwaitHelper
 "#;
 
     fn is_elevated() -> bool {
@@ -893,7 +888,7 @@ Initialize-AwaitHelper
     fn toggle_needs_elevation(setting: &str) -> bool {
         matches!(
             setting.trim().to_ascii_lowercase().as_str(),
-            "hotspot" | "ethernet" | "vpn" | "airplane"
+            "hotspot" | "ethernet" | "vpn"
         )
     }
 
@@ -1048,7 +1043,8 @@ if ($eth) {
 
 $skip = 'Enumerator|Protocol|Service|Radio|Transport|Gatt|Device Identification|Personal Area Network|Bluetooth LE Generic|Microsoft Bluetooth Enumerator|Generic Attribute Profile|Generic Access Profile'
 $devices = @()
-Get-PnpDevice -Class Bluetooth | ForEach-Object {
+$pnp = @(Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue) # (slow: read once)
+$pnp | ForEach-Object {
   $name = $_.FriendlyName
   if (-not $name) { return }
   if ($name -match $skip) { return }
@@ -1057,7 +1053,7 @@ Get-PnpDevice -Class Bluetooth | ForEach-Object {
     connected = ($_.Status -eq 'OK')
   }
 }
-$btRadio = Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'Radio|Adapter' } | Select-Object -First 1
+$btRadio = $pnp | Where-Object { $_.FriendlyName -match 'Radio|Adapter' } | Select-Object -First 1
 $btAvailable = ($null -ne $btRadio) -or ($devices.Count -gt 0)
 
 [PSCustomObject]@{
@@ -1117,8 +1113,10 @@ $btAvailable = ($null -ne $btRadio) -or ($devices.Count -gt 0)
     }
 
     pub fn connectivity_snapshot() -> ConnectivitySnapshot {
-        let wifi = wifi_snapshot();
+        // (both ask slower Windows tools: at the same time)
+        let nearby = std::thread::spawn(wifi_snapshot);
         let extras = connectivity_extras();
+        let wifi = nearby.join().unwrap_or_else(|_| WifiSnapshot { current: status(), networks: Vec::new() });
         ConnectivitySnapshot {
             wifi_enabled: extras.wifi_enabled,
             bluetooth: BluetoothStatus {
@@ -1140,45 +1138,12 @@ $btAvailable = ($null -ne $btRadio) -or ($devices.Count -gt 0)
     }
 
     pub fn set_connectivity_toggle(setting: &str, enabled: bool) -> Result<(), String> {
+        // the radios: Windows' own switch, at once and without asking for an administrator
+        if let id @ ("wifi" | "bluetooth" | "airplane") = setting.trim().to_ascii_lowercase().as_str() {
+            return crate::notch_panel::switch_radio(id, enabled);
+        }
         let on = if enabled { "$true" } else { "$false" };
         let script = match setting.trim().to_ascii_lowercase().as_str() {
-            "wifi" => format!(
-                r#"
-[Windows.Devices.Radios.Radio,Windows.System.Devices,ContentType=WindowsRuntime] | Out-Null
-$target = [Windows.Devices.Radios.RadioState]::$(if ({on}) {{ 'On' }} else {{ 'Off' }})
-$radios = Await ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]])
-$radio = $radios | Where-Object {{ $_.Kind -eq 'WiFi' }} | Select-Object -First 1
-if (-not $radio) {{ throw 'Wi-Fi radio not found' }}
-$access = Await ($radio.SetStateAsync($target)) ([Windows.Devices.Radios.RadioAccessStatus])
-if ($access.ToString() -ne 'Allowed') {{ throw "Could not change Wi-Fi ($access)" }}
-"#
-            ),
-            "bluetooth" => format!(
-                r#"
-[Windows.Devices.Radios.Radio,Windows.System.Devices,ContentType=WindowsRuntime] | Out-Null
-$target = [Windows.Devices.Radios.RadioState]::$(if ({on}) {{ 'On' }} else {{ 'Off' }})
-$radios = Await ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]])
-$radio = $radios | Where-Object {{ $_.Kind -eq 'Bluetooth' }} | Select-Object -First 1
-if (-not $radio) {{ throw 'Bluetooth radio not found' }}
-$access = Await ($radio.SetStateAsync($target)) ([Windows.Devices.Radios.RadioAccessStatus])
-if ($access.ToString() -ne 'Allowed') {{ throw "Could not change Bluetooth ($access)" }}
-"#
-            ),
-            "airplane" => format!(
-                r#"
-[Windows.Devices.Radios.Radio,Windows.System.Devices,ContentType=WindowsRuntime] | Out-Null
-$target = [Windows.Devices.Radios.RadioState]::$(if ({on}) {{ 'Off' }} else {{ 'On' }})
-$kinds = @([Windows.Devices.Radios.RadioKind]::WiFi, [Windows.Devices.Radios.RadioKind]::Bluetooth, [Windows.Devices.Radios.RadioKind]::MobileBroadband)
-$radios = Await ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]])
-$changed = $false
-foreach ($radio in $radios) {{
-  if ($kinds -notcontains $radio.Kind) {{ continue }}
-  $access = Await ($radio.SetStateAsync($target)) ([Windows.Devices.Radios.RadioAccessStatus])
-  if ($access.ToString() -eq 'Allowed') {{ $changed = $true }}
-}}
-if (-not $changed) {{ throw 'Could not change airplane mode' }}
-"#
-            ),
             "hotspot" => format!(
                 r#"
 [Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime] | Out-Null
