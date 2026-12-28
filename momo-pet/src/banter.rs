@@ -273,11 +273,138 @@ const REACTS: [[(&str, &str, &str); 5]; 2] = [
     ],
 ];
 
+/// More of them, for a talk between friends: a few lines before, and what was just said.
+const SCENES: [(&str, &str); 6] = [
+    ("Friend: I slept badly\nMomo: Oh no. Noise, or thoughts?\nFriend: the neighbours, until 2", "Until 2? I would have tickled their feet. Can you nap a little today?"),
+    ("Friend: my bike got stolen", "Oh no. That makes me angry for you. Was it outside?"),
+    ("Friend: what do you do when I'm away?", "I walk along your windows and pretend to work. Mostly pretend."),
+    ("Friend: I finished my report!\nMomo: At last! How many pages was it?\nFriend: forty", "Forty? I'd have fallen asleep on page three. Well done, really."),
+    ("Friend: summer is better than winter", "No way! In winter I can hide in a scarf. But I'd come to the beach with you."),
+    ("Friend: I'm starting guitar lessons", "Good idea, and poor neighbours! What do you want to play first?"),
+];
+
+/// Words of the scenes: when nobody spoke of them, he mixes things up.
+const PROPS: &[&str] = &["neighbour", "neighbours", "tickled", "bike", "report", "pages", "forty", "guitar", "scarf", "beach", "lessons", "piano", "voisins", "rapport", "guitare", "echarpe", "plage", "entretien", "chatouille", "velo"];
+
+/// The same in French.
+const SCENES_FR: [(&str, &str); 6] = [
+    ("Ami : j'ai mal dormi\nMomo : Ah mince. Le bruit, ou les pens\u{e9}es ?\nAmi : les voisins, jusqu'\u{e0} 2h", "Jusqu'\u{e0} 2h ? Moi je leur aurais chatouill\u{e9} les pieds. Tu peux faire une sieste ?"),
+    ("Ami : je me suis fait voler mon v\u{e9}lo", "Oh non ! \u{c7}a me met en col\u{e8}re pour toi. Il \u{e9}tait dehors ?"),
+    ("Ami : tu fais quoi quand je suis pas l\u{e0} ?", "Je me prom\u{e8}ne sur tes fen\u{ea}tres et je fais semblant de travailler. Surtout semblant."),
+    ("Ami : demain je passe un entretien, je stresse", "C'est normal, moi aussi j'aurais le ventre nou\u{e9}. Respire, tu vas bien t'en sortir."),
+    ("Ami : l'\u{e9}t\u{e9} c'est mieux que l'hiver", "Ah non ! L'hiver, je peux me cacher dans une \u{e9}charpe. Mais je viens \u{e0} la plage avec toi."),
+    ("Ami : je me mets \u{e0} la guitare", "Bonne id\u{e9}e, et pauvres voisins ! Tu veux jouer quoi en premier ?"),
+];
+
+/// A talk between friends: short orders and good examples; a small model does better with those
+/// than with a long list of rules.
+fn chat(turns: &[(bool, String)], fr: bool, extra: &str) -> Result<Option<String>, ()> {
+    let soul = soul();
+    let [a, b, ..] = traits(&soul);
+    let w = |x: &str| match (x, fr) {
+        ("curious", false) => "curious",
+        ("curious", true) => "curieux",
+        ("playful", false) => "cheeky",
+        ("playful", true) => "farceur",
+        ("shy", false) => "a little shy",
+        ("shy", true) => "un peu timide",
+        ("lazy", false) => "lazy and proud of it",
+        ("lazy", true) => "paresseux et fier de l'\u{ea}tre",
+        (_, false) => "cuddly",
+        (_, true) => "c\u{e2}lin",
+    };
+    let Some((_, last)) = turns.last() else { return Ok(None) };
+    let mut p = if fr {
+        format!("Tu es Momo, un petit panda roux {} et {}, qui vit sur l'ordinateur de son ami. R\u{e9}ponds \u{e0} la derni\u{e8}re phrase de ton ami en fran\u{e7}ais de tous les jours, en disant \u{ab} tu \u{bb} : une ou deux phrases courtes. Donne ton avis ou ce que tu ressens. Parle de ce qu'il vient de dire, sans le r\u{e9}p\u{e9}ter. S'il est triste ou s'il a peur, sois doux et rassurant. S'il demande une id\u{e9}e, donne une id\u{e9}e pr\u{e9}cise. N'invente rien sur lui.", w(a), w(b))
+    } else {
+        format!("You are Momo, a small red panda, {} and {}, who lives on your friend's computer. Answer your friend's last sentence in plain English: one or two short sentences. Give your own opinion or feeling. Talk about what they just said, without repeating it. If they are sad or scared, be gentle and warm. If they ask for an idea, give one precise idea. Make nothing up about them.", w(a), w(b))
+    };
+    // (what he likes only when it is about that: he would speak of nothing else)
+    if plain(last).split_whitespace().any(|x| matches!(x, "you" | "like" | "love" | "favourite" | "favorite" | "music" | "tu" | "toi" | "aimes" | "prefere" | "preferes" | "musique")) {
+        let [love, music, hate] = tastes(&soul, fr);
+        p += &if fr { format!(" Tu aimes le bambou, {love} et {music} ; tu d\u{e9}testes {hate}.") } else { format!(" You love bamboo, {love} and {music}; you can't stand {hate}.") };
+    }
+    let known = remembered(last);
+    if !known.is_empty() {
+        p += &if fr { format!(" Ton ami t'a dit un autre jour : \u{ab} {} \u{bb}.", known.join(" \u{bb}, \u{ab} ")) } else { format!(" Your friend told you another day: \"{}\".", known.join("\", \"")) };
+    }
+    if !extra.is_empty() {
+        p += " ";
+        p += extra;
+    }
+    // the last few lines of the talk, as one text
+    // (only what this goes on from: with more he mixes everything up, and copies his own mistakes)
+    let low = plain(last);
+    let words: Vec<&str> = low.split_whitespace().collect();
+    let his = turns.len().checked_sub(2).map(|i| &turns[i]).filter(|t| !t.0 && t.1.trim().ends_with('?') && turns.len() > 2 && words.len() <= 8 && !last.contains('?'));
+    let hangs = his.is_some() || words.len() <= 3 && !matches!(words[0], "i" | "im" | "my" | "j" | "je" | "mon" | "ma" | "mes") || words.first().is_some_and(|w| matches!(*w, "c" | "ca" | "cest")) || words.iter().any(|w| matches!(*w, "it" | "its" | "he" | "she" | "him" | "her" | "they" | "them" | "there" | "so" | "too" | "why" | "il" | "elle" | "ils" | "elles" | "lui" | "pourquoi" | "aussi"));
+    let (friend, momo) = if fr { ("Ami :", "Momo :") } else { ("Friend:", "Momo:") };
+    let mut now: Vec<String> = vec![];
+    if let Some(t) = turns.iter().rev().skip(1).find(|t| t.0).filter(|_| hangs) {
+        now.push(format!("{friend} {}", t.1.replace('\n', " ")));
+    }
+    if let Some(t) = his {
+        now.push(format!("{momo} {}", t.1.replace('\n', " ")));
+    }
+    now.push(format!("{friend} {}", last.replace('\n', " ")));
+    let mut all: Vec<(bool, String)> = if fr { SCENES_FR } else { SCENES }.iter().flat_map(|(a, b)| [(true, a.to_string()), (false, b.to_string())]).collect();
+    all.push((true, now.join("\n")));
+    // (nothing sensible the first time: once more)
+    let fits = |s: &String| {
+        let low = plain(s);
+        // (in French to a French sentence, and never "vous")
+        let french = !fr || !low.split_whitespace().any(|w| matches!(w, "vous" | "votre" | "vos")) && (s.split_whitespace().count() <= 6 || crate::talk::french(s) || !crate::talk::french(last));
+        french && !parrots(s) && !odd(s, last, turns)
+    };
+    for _ in 0..2 {
+        // (too slow or gone: a second time would be no better)
+        let Some(s) = clean(&writer::talk(&p, &all, 50, 0.45).map_err(|_| ())?, 2) else { continue };
+        // (a sentence he did not finish; he is a "he")
+        let s = s.trim_end_matches(" Mais...").trim_end_matches(" But...").replace("D\u{e9}sol\u{e9}e", "D\u{e9}sol\u{e9}").replace("d\u{e9}sol\u{e9}e", "d\u{e9}sol\u{e9}");
+        if fits(&s) {
+            return Ok(Some(s));
+        }
+    }
+    Ok(None)
+}
+
+/// What you told him that has to do with this: he brings up nothing else.
+fn remembered(now: &str) -> Vec<String> {
+    let key = |s: &str| plain(s).split_whitespace().filter(|w| w.len() >= 4 && !COMMON.contains(w)).map(|w| w.trim_end_matches('s').to_string()).collect::<Vec<_>>();
+    let here = key(now);
+    told().iter().rev().filter(|t| plain(&t.text) != plain(now) && key(&t.text).iter().any(|k| here.contains(k))).take(2).map(|t| t.text.chars().take(120).collect()).collect()
+}
+
+const COMMON: &[&str] = &[
+    "that", "this", "with", "have", "what", "your", "about", "just", "like", "really", "very", "today", "think", "want", "when", "from", "they", "then", "there", "some", "good", "work", "time", "make", "made", "going", "will", "would", "could", "should", "been", "more", "much", "still", "know", "dans", "avec", "pour", "mais", "plus", "tres", "bien", "tout", "cette", "suis", "elle", "quoi", "comme", "fait", "faire", "encore", "vais", "veux", "etre", "avoir", "sont", "aujourd",
+    "week", "feel", "need", "people", "home", "never", "always", "because", "after", "before", "again", "great", "love", "like", "thing", "tomorrow", "yesterday", "night", "morning", "friend", "does", "were", "where", "also", "back", "only", "quand", "jamais", "temps", "toujours", "maison", "semaine", "demain", "hier", "soir", "matin", "aussi", "chez", "apres", "avant", "parce", "chose", "gens", "aime", "trop", "etait", "leur", "nous", "vous",
+];
+
+/// Said, but no answer: your own words back, another language, the machine speaking.
+fn odd(s: &str, asked: &str, turns: &[(bool, String)]) -> bool {
+    let (low, you) = (format!(" {} ", plain(s).split_whitespace().collect::<Vec<_>>().join(" ")), plain(asked));
+    const NEVER: &[&str] = &[
+        " as an ai", " language model", " modele de langage", " i m just momo", " i don t remember", " je ne me souviens pas", " assistant ", " how can i help", " comment puis je t aider", " my friend ", " friend momo ", " ami momo", " i m sorry i ", " je ne t ai pas entendu", " pardon ", " i am a program", " je suis un programme",
+    ];
+    if NEVER.iter().any(|n| low.contains(n)) {
+        return true;
+    }
+    let yours: Vec<&str> = you.split_whitespace().collect();
+    let new = low.split_whitespace().filter(|w| w.len() > 2 && !yours.contains(w) && !matches!(*w, "you" | "your" | "the" | "that" | "and" | "agree" | "les" | "est" | "raison" | "des" | "une" | "are" | "tes" | "ton")).count();
+    // (five words in a row that he said a moment ago)
+    let mine: Vec<&str> = low.split_whitespace().collect();
+    let said = |t: &(bool, String)| {
+        let was = format!(" {} ", plain(&t.1).split_whitespace().collect::<Vec<_>>().join(" "));
+        !t.0 && (was == low || mine.windows(5).any(|w| was.contains(&format!(" {} ", w.join(" ")))))
+    };
+    new < 2 || turns.iter().any(said) || PROPS.iter().any(|p| low.contains(&format!(" {p} ")) && !turns.iter().any(|t| plain(&t.1).contains(p)))
+}
+
 /// He says an example instead of an answer.
 fn parrots(s: &str) -> bool {
     let low = plain(s);
     let low = low.split_whitespace().collect::<Vec<_>>().join(" ");
-    [false, true].iter().flat_map(|f| shots(*f)).map(|x| x.1).chain(REACTS.iter().flatten().map(|x| x.2)).any(|a| {
+    [false, true].iter().flat_map(|f| shots(*f)).map(|x| x.1).chain(SCENES.iter().chain(&SCENES_FR).map(|x| x.1)).chain(REACTS.iter().flatten().map(|x| x.2)).any(|a| {
         a.split_inclusive(['.', '?', '!']).map(plain).map(|p| p.split_whitespace().collect::<Vec<_>>().join(" ")).any(|p| p.split(' ').count() >= 4 && low.contains(&p))
     })
 }
@@ -630,10 +757,10 @@ If they want a story, a joke, an idea or an explanation, give it right away in t
     if !name.is_empty() {
         p += &format!("The user's name is {name}; use it rarely. ");
     }
-    let told = told();
+    let last = SAID.lock().ok().and_then(|s| s.iter().rev().find(|x| x.0 == "user").map(|x| x.1.clone())).unwrap_or_default();
+    let told = remembered(&last);
     if !told.is_empty() {
-        let v: Vec<String> = told.iter().rev().take(10).rev().map(|t| format!("{}: \"{}\"", t.day, t.text.chars().take(120).collect::<String>())).collect();
-        p += &format!("What they told you before, by day (bring it up only where it fits): {}. ", v.join("; "));
+        p += &format!("What they told you another day about this: \"{}\". ", told.join("\"; \""));
     }
     if !soon.is_empty() {
         let v: Vec<String> = soon.iter().take(3).map(|(d, t)| format!("{d}: {}", t.chars().take(60).collect::<String>())).collect();
@@ -745,6 +872,24 @@ pub fn french(asked: &str) -> bool {
     crate::talk::french(&format!("{asked} {asked} {before}"))
 }
 
+/// Something that happened to you or yours, told as it is: no word about writing it down, no
+/// time, no number to keep.
+pub fn story(text: &str) -> bool {
+    let low = plain(text);
+    let w: Vec<&str> = low.split_whitespace().collect();
+    let has = |v: &[&str]| w.iter().any(|x| v.contains(x));
+    let mine = has(&["my", "our", "mon", "ma", "mes", "notre", "nos"]) || w.first().is_some_and(|x| matches!(*x, "i" | "we" | "j" | "je" | "on"));
+    let kept = has(&["note", "notes", "remember", "forget", "oublie", "keep", "mind", "jot", "appointment", "meeting", "rdv", "parked", "gare", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche", "write", "save", "list", "retiens", "ecris", "liste", "souviens", "garde", "rappelle", "buy", "call", "acheter", "appeler", "must", "need", "dois", "faut", "tomorrow", "demain", "is", "est", "code", "number", "numero"]) || w.iter().any(|x| x.chars().any(|c| c.is_ascii_digit()));
+    let past = w.windows(2).any(|p| matches!(p[0], "a" | "ai" | "ont" | "avons" | "as") && p[1].len() > 2 && (p[1].ends_with(['e', 'i', 'u']) || p[1].ends_with("is") || p[1].ends_with("it")))
+        || w.iter().any(|x| x.len() > 3 && x.ends_with("ed") && !matches!(*x, "feed" | "need" | "seed" | "speed" | "shed") || matches!(*x, "broke" | "lost" | "ate" | "won" | "found" | "got" | "went" | "fell" | "forgot" | "stole" | "had" | "was" | "were" | "made"));
+    mine && past && !kept
+}
+
+/// "Tell me a story", "explain...": more than two sentences.
+fn longer(low: &str) -> bool {
+    low.split_whitespace().any(|w| matches!(w, "story" | "explain" | "list" | "poem" | "ideas" | "recipe" | "histoire" | "explique" | "liste" | "poeme" | "idees" | "recette"))
+}
+
 fn say(asked: &str, _fr: bool, short: bool, extra: &str) -> Option<String> {
     let fr = french(asked);
     let low = plain(asked);
@@ -788,6 +933,15 @@ fn say(asked: &str, _fr: bool, short: bool, extra: &str) -> Option<String> {
             _ => turns.push((you, text.trim().into())),
         }
     }
+    // a talk about you, him or the world (a story or a list needs more room)
+    if !about_tools(asked) && !longer(&low) && !world {
+        if let Some(s) = chat(&turns, fr, extra).ok()? {
+            if let Ok(mut l) = LAST.lock() {
+                *l = Some(Instant::now());
+            }
+            return Some(s);
+        }
+    }
     // (you changed languages, or his orders are in English: small models go on in the other one)
     if fr || turns.iter().rev().skip(1).take(3).any(|t| t.1.split(' ').count() > 2 && crate::talk::french(&t.1) != fr) {
         if let Some(l) = turns.last_mut() {
@@ -800,9 +954,9 @@ fn say(asked: &str, _fr: bool, short: bool, extra: &str) -> Option<String> {
     let mut all: Vec<(bool, String)> = if friends { shots(fr).iter().flat_map(|(a, b)| [(true, a.to_string()), (false, b.to_string())]).collect() } else { vec![] };
     let examples = all.len();
     all.extend(turns.iter().cloned());
-    let mut words = clean(&writer::talk(&system, &all, most).ok()?, if short { 2 } else { 4 });
+    let mut words = clean(&writer::talk(&system, &all, most, 0.6).ok()?, if short { 2 } else { 4 });
     if words.as_ref().is_none_or(|s| parrots(s)) && examples > 0 {
-        words = clean(&writer::talk(&system, &all[examples..], most).ok()?, if short { 2 } else { 4 });
+        words = clean(&writer::talk(&system, &all[examples..], most, 0.6).ok()?, if short { 2 } else { 4 });
     }
     let mut s = words?;
     // the same words as last time are no answer
@@ -841,6 +995,23 @@ mod tests {
         assert_eq!(clean("Version 3.5 is out. One. Two. Three. Four.", 2).unwrap(), "Version 3.5 is out. One.");
         assert_eq!(clean("Ça va bien ! Et toi ?", 4).unwrap(), "Ça va bien ! Et toi ?");
         assert!(clean(" \u{1F43E} ", 4).is_none());
+    }
+
+    #[test]
+    fn a_story_is_no_note() {
+        for t in ["mon chat a cass\u{e9} ma tasse pr\u{e9}f\u{e9}r\u{e9}e", "my cat broke my favourite cup", "j'ai perdu mes cl\u{e9}s"] {
+            assert!(story(t), "{t}");
+        }
+        for t in ["don't forget that my parents moved to Lyon", "n'oublie pas que j'ai prêté mon vélo à Paul", "my dentist appointment got moved to monday", "feed my cat", "I parked on level B", "my dentist is Dr Paul", "note my cat broke the cup", "mon code est 1234", "je dois appeler ma m\u{e8}re", "my locker number is 12", "acheter du pain"] {
+            assert!(!story(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn odd_answers_are_not_said() {
+        let t = vec![(true, "it's a donut".to_string())];
+        assert!(odd("That's a donut.", "it's a donut", &t) && odd("I'm sorry, I don't remember.", "it's a donut", &t) && odd("Is your guitar okay?", "it's a donut", &t));
+        assert!(!odd("With sugar on top, I hope? I'd eat two.", "it's a donut", &t));
     }
 
     #[test]

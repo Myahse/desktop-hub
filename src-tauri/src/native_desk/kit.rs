@@ -361,6 +361,10 @@ impl<'a> Cx<'a> {
     pub fn svg(&mut self, markup: &str, area: D2D_RECT_F) {
         self.gfx.svg(self.dc, markup, area.left, area.top, area.right - area.left, area.bottom - area.top);
     }
+    /// The picture of a wireless device.
+    pub fn device(&mut self, d: &crate::bluetooth::BtDevice, x: f32, y: f32, size: f32) {
+        self.gfx.device(self.dc, d.look(), &d.name, false, x, y, size, 1.0);
+    }
     /// A text field: draws the box, the text (or placeholder) and the caret when focused.
     pub fn field(&mut self, id: u32, area: D2D_RECT_F, value: &str, placeholder: &str) {
         let focused = self.focus == Some(id);

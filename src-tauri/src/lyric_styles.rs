@@ -8,6 +8,7 @@
 
 mod more;
 mod motion;
+mod show;
 
 use crate::lyrics::Lyrics;
 use crate::native_bar::gfx::{rect, Gfx};
@@ -21,8 +22,8 @@ use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap1, ID2D1Brush, ID2D1DeviceCo
 use windows::Win32::Graphics::DirectWrite::*;
 use windows_numerics::{Matrix3x2, Vector2};
 
-pub const NAMES: [&str; 16] = ["Follow the song", "Poster", "Tunnel", "Split colour", "Shape", "Handwritten", "Neon", "Record", "Waves", "Comic", "Film", "Lights", "Ball", "Marker", "Dots", "Keyboard"];
-const KEYS: [&str; 16] = ["auto", "poster", "tunnel", "split", "shape", "hand", "neon", "record", "waves", "comic", "film", "lights", "ball", "marker", "dots", "keyboard"];
+pub const NAMES: [&str; 20] = ["Follow the song", "Poster", "Tunnel", "Split colour", "Shape", "Handwritten", "Neon", "Record", "Waves", "Comic", "Film", "Lights", "Ball", "Marker", "Dots", "Keyboard", "Cubes", "City", "Cut-outs", "Echo"];
+const KEYS: [&str; 20] = ["auto", "poster", "tunnel", "split", "shape", "hand", "neon", "record", "waves", "comic", "film", "lights", "ball", "marker", "dots", "keyboard", "cubes", "city", "cutout", "echo"];
 /// 0: they take turns; else the one you locked.
 static CHOICE: AtomicUsize = AtomicUsize::new(0);
 
@@ -86,6 +87,10 @@ const BALL: usize = 12;
 const MARKER: usize = 13;
 const DOTS: usize = 14;
 const KEYBOARD: usize = 15;
+const CUBES: usize = 16;
+const CITY: usize = 17;
+const CUTOUT: usize = 18;
+const ECHO: usize = 19;
 
 // ——— when each word is sung ———
 
@@ -280,6 +285,14 @@ fn suits(v: &Verse, cut: &Cut, c: &Palette, cover: bool, heat: f32, verse: usize
             DOTS => quick * 0.4 + 0.30 + loud * 0.2 + c.l * 0.1,
             // typed: quick words at night
             KEYBOARD => quick * 0.45 + (1.0 - c.l) * 0.35 + (v.long - 3.8) * 0.12,
+            // a wall that is pushed out: loud, a dark cover
+            CUBES => quick * 0.25 + loud * 0.55 + (1.0 - c.l) * 0.30 + chorus * 0.2 + 0.05,
+            // the towers are the bars: steady, at night
+            CITY => (1.0 - c.l) * 0.35 + 0.30 + loud * 0.2 + (6.0 - v.line).clamp(-3.0, 3.0) * 0.05,
+            // cut out by hand: cheerful, short words, a bright cover
+            CUTOUT => c.l * 0.45 + quick * 0.25 + (4.4 - v.long) * 0.12 + 0.15,
+            // one word at a time, as loud as it gets
+            ECHO => quick * 0.35 + loud * 0.6 + chorus * 0.2 + (4.6 - v.long) * 0.08,
             // written down quietly, with drawings
             _ => (1.0 - quick) * 0.6 + v.drawn * 0.75 - loud * 0.55,
         };
@@ -287,7 +300,7 @@ fn suits(v: &Verse, cut: &Cut, c: &Palette, cover: bool, heat: f32, verse: usize
         let turn = before.iter().rev().zip([1.8, 0.9, 0.45]).filter(|b| *b.0 == look).map(|b| b.1).sum::<f32>();
         fits + 0.7 * dice(cut.seed % 1_000_003 + verse, look + 40) - turn
     };
-    (POSTER..=KEYBOARD).filter(|l| *l != taken).max_by(|a, b| score(*a).total_cmp(&score(*b))).unwrap_or(POSTER)
+    (POSTER..=ECHO).filter(|l| *l != taken).max_by(|a, b| score(*a).total_cmp(&score(*b))).unwrap_or(POSTER)
 }
 
 impl Score {
@@ -464,17 +477,37 @@ impl Palette {
 // ——— the beat ———
 
 struct Beat {
-    at: Instant,
+    /// How loud its bass is, and each of its five bands (bass first).
     level: f32,
+    bands: [f32; 5],
     avg: f32,
-    /// 1 on a hit, then gone in a quarter second.
+    /// 1 on a hit of the drum, then gone in a quarter second; the same for a clap.
     kick: f32,
     since: f32,
+    snap: f32,
+    high: f32,
+    since_snap: f32,
+    /// The time between two beats, and how sure that is (0 to 1).
+    period: f32,
+    sure: f32,
+    /// The beats so far: it goes on evenly between two hits, and each hit sets it right.
+    count: f32,
+    /// 1 when the music breaks loose after a quiet part.
+    burst: f32,
+    since_burst: f32,
+    soon: f32,
+    before: f32,
     /// The last few seconds, and the song so far.
     lately: f32,
     usual: f32,
     /// Time that runs faster when it is loud: what drifts goes by it.
     flow: f32,
+}
+
+impl Default for Beat {
+    fn default() -> Self {
+        Self { level: 0.0, bands: [0.0; 5], avg: 0.0, kick: 0.0, since: 1.0, snap: 0.0, high: 0.0, since_snap: 1.0, period: 0.5, sure: 0.0, count: 0.0, burst: 0.0, since_burst: 0.0, soon: 0.3, before: 0.3, lately: 0.3, usual: 0.3, flow: 0.0 }
+    }
 }
 
 impl Beat {
@@ -483,26 +516,89 @@ impl Beat {
         (0.5 + (self.lately - self.usual) * 3.2).clamp(0.0, 1.0)
     }
 
-    fn hear(&mut self, playing: bool, t: f32) {
-        let dt = self.at.elapsed().as_secs_f32().min(0.1);
-        self.at = Instant::now();
-        let raw = match crate::spectrum::now() {
-            Some(b) if playing => (0.6 * b[0] + 0.4 * b[1]).min(1.0),
-            // not heard (another device): a calm one
-            _ if playing => 0.25 + 0.45 * (-(t * 1.9).fract() * 5.0).exp(),
-            _ => 0.0,
+    /// From one side to the other, a beat each way (-1 to 1): wide when the beat is clear.
+    fn sway(&self) -> f32 {
+        (self.count * std::f32::consts::PI).cos() * (0.25 + 0.75 * self.sure)
+    }
+
+    /// `dt` seconds later: the five bands as they are heard now (none: it can't be heard).
+    fn hear(&mut self, heard: Option<[f32; 5]>, playing: bool, t: f32, dt: f32) {
+        let bands = match heard {
+            Some(b) if playing => b,
+            // not heard (another device): a calm one, a clap on every second beat
+            _ if playing => {
+                let beat = t * 1.9;
+                let (hit, clap) = ((-beat.fract() * 5.0).exp(), if beat as i64 % 2 == 1 { (-beat.fract() * 7.0).exp() } else { 0.0 });
+                [0.25 + 0.45 * hit, 0.22 + 0.30 * hit, 0.30 + 0.14 * (t * 0.9).sin(), 0.20 + 0.30 * clap, 0.16 + 0.34 * clap]
+            }
+            _ => [0.0; 5],
         };
+        let raw = (0.6 * bands[0] + 0.4 * bands[1]).min(1.0);
         let near = |now: f32, to: f32, rate: f32| now + (to - now) * (1.0 - (-dt * rate).exp());
         self.level = near(self.level, raw, if raw > self.level { 34.0 } else { 9.0 });
+        for (b, to) in self.bands.iter_mut().zip(bands) {
+            *b = near(*b, to, if to > *b { 30.0 } else { 7.0 });
+        }
         self.avg = near(self.avg, self.level, 3.0);
         self.lately = near(self.lately, raw, 0.35);
         self.usual = near(self.usual, raw, 0.03);
         self.flow += dt * (0.55 + 0.7 * self.heat() + 1.3 * self.level);
         self.kick *= (-dt * 6.0).exp();
+        self.snap *= (-dt * 8.0).exp();
+        self.burst *= (-dt * 1.8).exp();
         self.since += dt;
+        self.since_snap += dt;
+        self.since_burst += dt;
+        if playing {
+            self.count += dt / self.period;
+        }
         if self.level > self.avg * 1.15 + 0.05 && self.since > 0.18 {
             self.kick = self.kick.max(((self.level - self.avg) * 2.6).clamp(0.3, 1.0));
+            self.keep_time(self.since);
             self.since = 0.0;
+        }
+        // a clap or a snare: high up, sudden
+        let high = 0.5 * bands[3] + 0.5 * bands[4];
+        if high > self.high * 1.25 + 0.07 && self.since_snap > 0.16 {
+            self.snap = ((high - self.high) * 3.0).clamp(0.3, 1.0);
+            self.since_snap = 0.0;
+        }
+        self.high = near(self.high, high, 6.0);
+        // much louder than the last seconds: it breaks loose
+        if playing {
+            self.soon = near(self.soon, raw, 2.2);
+            self.before = near(self.before, raw, 0.22);
+        }
+        if playing && self.soon > self.before * 1.45 + 0.05 && self.since_burst > 7.0 {
+            (self.burst, self.since_burst) = (1.0, 0.0);
+        }
+    }
+
+    /// A hit, `gap` seconds after the last one: how fast the song goes, and where its beats are.
+    fn keep_time(&mut self, gap: f32) {
+        if (0.24..2.2).contains(&gap) {
+            // (two, or four, beats may have passed, or half of one)
+            let mut one = gap;
+            while one > 0.80 {
+                one /= 2.0;
+            }
+            while one < 0.38 {
+                one *= 2.0;
+            }
+            if (one - self.period).abs() < 0.06 {
+                self.period += (one - self.period) * 0.18;
+                self.sure = (self.sure + 0.12).min(1.0);
+            } else {
+                self.sure -= 0.10;
+                if self.sure <= 0.0 {
+                    (self.period, self.sure) = (one, 0.10);
+                }
+            }
+        }
+        // the hit is where a beat is (a hit between two beats changes nothing)
+        let off = self.count - self.count.round();
+        if off.abs() < 0.28 || self.sure < 0.3 {
+            self.count -= off * 0.4;
         }
     }
 }
@@ -757,6 +853,8 @@ pub struct Stage {
     colours: Palette,
     faces: Faces,
     beat: Beat,
+    /// When the last picture was drawn, on the clock its background goes by.
+    last: Option<f32>,
     /// The look each verse was given.
     looks: Vec<usize>,
     /// On the desktop with others: is it the main screen's?
@@ -786,6 +884,11 @@ struct Pen<'a> {
     pos: i64,
     level: f32,
     kick: f32,
+    /// The five bands, a clap, from side to side with the beat, and the beats so far.
+    bands: [f32; 5],
+    snap: f32,
+    sway: f32,
+    beats: f32,
     flow: f32,
     cut: Cut,
 }
@@ -806,7 +909,8 @@ impl Stage {
             waits: None,
             colours: Palette::default(),
             faces: Faces::default(),
-            beat: Beat { at: Instant::now(), level: 0.0, avg: 0.0, kick: 0.0, since: 1.0, lately: 0.3, usual: 0.3, flow: 0.0 },
+            beat: Beat::default(),
+            last: None,
             looks: Vec::new(),
             pair: None,
             bright: false,
@@ -907,7 +1011,9 @@ impl Stage {
     /// Draws the moment `pos` ms into the song. True while something moves fast.
     pub fn paint(&mut self, gfx: &mut Gfx, dc: &ID2D1DeviceContext, a: D2D_RECT_F, pos: i64, playing: bool, lock: usize) -> bool {
         let t = self.clock.unwrap_or_else(|| self.born.elapsed().as_secs_f32());
-        self.beat.hear(playing, t);
+        let dt = self.last.map_or(0.0, |l| (t - l).clamp(0.0, 0.1));
+        self.last = Some(t);
+        self.beat.hear(crate::spectrum::now(), playing, t, dt);
         let flow = if self.clock.is_some() { t * 1.6 } else { self.beat.flow };
         let (line, verse) = self.score.at(pos);
         let mut wipe = self.score.wipe(pos).map(|(u, a, b)| (u, self.look(a), self.look(b))).filter(|w| w.1 != w.2);
@@ -920,17 +1026,18 @@ impl Stage {
             style = if u < 0.5 { from } else { to };
         }
         let on = line.or_else(|| self.score.lines.iter().rposition(|l| l.at <= pos)).unwrap_or(0);
-        self.bright = matches!(style, SPLIT | COMIC | MARKER) || (style == HAND && !by_night(on));
+        self.bright = matches!(style, SPLIT | COMIC | MARKER | CUTOUT) || (style == HAND && !by_night(on));
         let title = self.score.title_line(pos);
         let cut = self.faces.cut;
         let mut base = Matrix3x2::identity();
         unsafe { dc.GetTransform(&mut base) };
         let (w, h) = (a.right - a.left, a.bottom - a.top);
+        let moved = moving(style, &self.beat, a) * base;
         let mut p = Pen {
             gfx,
             dc,
             faces: &mut self.faces,
-            base,
+            base: moved,
             a,
             w,
             h,
@@ -941,10 +1048,15 @@ impl Stage {
             pos,
             level: self.beat.level,
             kick: self.beat.kick,
+            bands: self.beat.bands,
+            snap: self.beat.snap,
+            sway: self.beat.sway(),
+            beats: self.beat.count,
             flow,
             cut,
         };
         unsafe { dc.PushAxisAlignedClip(&a, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+        unsafe { dc.SetTransform(&moved) };
         // every word so far; between two verses, the title
         let (words, now): (&[Sung], usize) = match line {
             Some(i) => {
@@ -978,10 +1090,16 @@ impl Stage {
                 MARKER => p.marker(words, now),
                 DOTS => p.dots(words, now),
                 KEYBOARD => p.keyboard(words, now),
+                CUBES => p.cubes(words, now),
+                CITY => p.city(words, now),
+                CUTOUT => p.cutout(words, now),
+                ECHO => p.echo(words, now),
                 _ => p.hand(words, now),
             }
             pos - words[now].at < 650
         };
+        // (the small writing stands still)
+        p.camera_off(base);
         if line.is_none() && !self.score.artist.is_empty() {
             p.byline(&self.score.artist.clone(), style);
         }
@@ -1012,6 +1130,26 @@ struct Loose {
 }
 
 const PLACED: Loose = Loose { dx: 0.0, dy: 0.0, turn: 0.0, grow: 1.0, a: 1.0 };
+
+/// The whole picture goes with the music: from side to side with the beat, a push on every hit,
+/// a big one when the song breaks loose. Never so far that its edges show.
+fn moving(style: usize, b: &Beat, a: D2D_RECT_F) -> Matrix3x2 {
+    let much = match style {
+        // (its lamps would flicker)
+        LIGHTS => return Matrix3x2::identity(),
+        FILM | HAND | MARKER => 0.35,
+        RECORD | KEYBOARD | NEON => 0.6,
+        _ => 1.0,
+    } * (0.55 + 0.75 * b.heat());
+    let (w, h) = (a.right - a.left, a.bottom - a.top);
+    let sway = b.sway() * much;
+    let (turn, aside) = (0.0055 * sway, 0.0035 * sway);
+    let near = 1.0 + turn.abs() * (w / h).max(h / w) + 2.0 * aside.abs() + (0.016 * b.kick + 0.055 * b.burst) * much;
+    let mid = Vector2 { X: (a.left + a.right) / 2.0, Y: (a.top + a.bottom) / 2.0 };
+    let (sn, cs) = turn.sin_cos();
+    let (c, s) = (cs * near, sn * near);
+    Matrix3x2 { M11: c, M12: s, M21: -s, M22: c, M31: mid.X - mid.X * c + mid.Y * s + aside * w, M32: mid.Y - mid.X * s - mid.Y * c }
+}
 
 /// Which word of a group is the big one.
 fn hero(words: &[Sung]) -> usize {
@@ -1382,7 +1520,7 @@ impl Pen<'_> {
     fn plate(&self, style: usize, r: D2D_RECT_F) {
         let (paper, a, ink) = match style {
             COMIC => ((1.0, 1.0, 1.0), 1.0, Some((0.055, 0.045, 0.075))),
-            LIGHTS | KEYBOARD | DOTS | RECORD => (self.c.deep(0), 0.94, None),
+            LIGHTS | KEYBOARD | DOTS | RECORD | CUBES | CITY | ECHO => (self.c.deep(0), 0.94, None),
             _ => return,
         };
         if let Some(b) = self.brush(paper, a) {
@@ -1396,7 +1534,7 @@ impl Pen<'_> {
     /// Dark letters or light ones, at the edges of this style?
     fn dark_ink(&self, style: usize, line: usize) -> bool {
         match style {
-            SPLIT | COMIC | MARKER => true,
+            SPLIT | COMIC | MARKER | CUTOUT => true,
             HAND => !by_night(line),
             _ => false,
         }
@@ -2439,6 +2577,43 @@ mod tests {
     }
 
     #[test]
+    fn it_finds_the_beat() {
+        // 120 beats a minute, a clap on every second one, then twice as loud
+        let mut b = Beat::default();
+        let (dt, mut t, mut claps, mut bursts) = (1.0 / 30.0, 0.0f32, 0, 0);
+        while t < 24.0 {
+            let (beat, loud) = (t * 2.0, if t > 14.0 { 1.0 } else { 0.35 });
+            let hit = (-beat.fract() * 6.0).exp();
+            let clap = if beat as i32 % 2 == 1 { hit } else { 0.0 };
+            let (snap, burst) = (b.snap, b.burst);
+            b.hear(Some([loud * hit, 0.6 * loud * hit, 0.2, 0.7 * clap, 0.7 * clap]), true, t, dt);
+            claps += (b.snap > snap) as i32;
+            bursts += (b.burst > burst && t > 8.0) as i32;
+            t += dt;
+        }
+        assert!((b.period - 0.5).abs() < 0.03 && b.sure > 0.7, "{} {}", b.period, b.sure);
+        assert!((20..=26).contains(&claps), "{claps}");
+        assert_eq!(bursts, 1);
+        // on a beat it is at one end
+        let off = (b.count - b.count.round()).abs();
+        let real = (t * 2.0 - (t * 2.0).round()).abs();
+        assert!((off - real).abs() < 0.25, "{off} {real}");
+        // however it moves, no edge shows
+        let a = rect(10.0, 20.0, 960.0, 540.0);
+        for k in 0..40 {
+            (b.count, b.kick, b.burst) = (k as f32 / 20.0, (k % 3) as f32 / 2.0, (k % 2) as f32);
+            let m = moving(POSTER, &b, a);
+            let det = m.M11 * m.M22 - m.M12 * m.M21;
+            for (x, y) in [(a.left, a.top), (a.right, a.top), (a.right, a.bottom), (a.left, a.bottom)] {
+                // (where this corner of the screen is in the picture)
+                let (dx, dy) = (x - m.M31, y - m.M32);
+                let (u, v) = ((dx * m.M22 - dy * m.M21) / det, (dy * m.M11 - dx * m.M12) / det);
+                assert!(u > a.left - 0.6 && u < a.right + 0.6 && v > a.top - 0.6 && v < a.bottom + 0.6, "{k}: {u} {v}");
+            }
+        }
+    }
+
+    #[test]
     fn colours_can_be_read_whatever_the_cover() {
         for h in (0..360).step_by(15) {
             for (d, s) in [(120.0, 0.9), (165.0, 0.5), (40.0, 0.95)] {
@@ -2538,6 +2713,12 @@ mod tests {
         times.extend([-200, -100, 0, 100, 200].map(|t| (0, 16_000 + t)));
         times.retain(|t| only.is_empty() || only.contains(&t.0));
         for (i, (style, pos)) in times.iter().enumerate() {
+            // (the music of the second before it)
+            for k in (0..30).rev() {
+                let t = (*pos - k * 33) as f32 / 1000.0;
+                stage.beat.hear(None, true, t, 0.033);
+                stage.last = Some(t);
+            }
             stage.clock = Some(*pos as f32 / 1000.0);
             let t0 = Instant::now();
             let pic = gfx.picture(w, h, |g, dc| {

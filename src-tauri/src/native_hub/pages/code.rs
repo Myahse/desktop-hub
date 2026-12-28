@@ -6,7 +6,7 @@ use super::common::{open_url, section, segmented};
 use super::{Ctx, Slot};
 use crate::code::editor::{colours, Editor, Go, Kind};
 use crate::code::lessons::{self, Step, CHAPTERS};
-use crate::code::run::{self, End, Live, Verdict};
+use crate::code::run::{self, End, Live, Stop, Verdict};
 use crate::code::explain;
 use crate::db::{get_setting, set_setting, DbState};
 use crate::native_bar::gfx::{rect, rgba, MONO};
@@ -84,6 +84,13 @@ pub struct Code {
     /// What Momo said, and how often he was asked about this.
     momo: Option<String>,
     asked: usize,
+    /// Tries that went wrong on this step.
+    fails: usize,
+    /// Where the last run went, line by line, and which of them is looked at.
+    stops: Vec<Stop>,
+    /// There were more than those.
+    cut: bool,
+    walk: Option<usize>,
     /// The list of all steps, instead of the lesson.
     list: bool,
     /// In a narrow window: the lesson (0) or the code (1).
@@ -132,6 +139,10 @@ impl Code {
             verdict: None,
             momo: None,
             asked: 0,
+            fails: 0,
+            stops: vec![],
+            cut: false,
+            walk: None,
             list: false,
             tab: 0,
             wide: true,
@@ -167,7 +178,7 @@ impl Code {
             self.kept.free = Some(self.editor.text.clone());
         } else {
             let step = self.all[self.at].1;
-            if self.editor.text == step.start {
+            if self.editor.text == self.begin(self.at) && !self.kept.done.contains(step.id) {
                 self.kept.code.remove(step.id);
             } else {
                 self.kept.code.insert(step.id.into(), self.editor.text.clone());
@@ -179,10 +190,29 @@ impl Code {
         }
     }
 
+    /// What stands in the editor at first: a project goes on with your own program.
+    fn begin(&self, at: usize) -> String {
+        let step = self.all[at].1;
+        if step.carry && at > 0 {
+            let before = self.all[at - 1].1.id;
+            if let Some(mine) = self.kept.code.get(before).filter(|_| self.kept.done.contains(before)) {
+                return mine.clone();
+            }
+        }
+        step.start.into()
+    }
+
+    /// The steps that are lessons, or those of the projects.
+    fn first(&self, project: bool) -> usize {
+        let mine = |c: usize| CHAPTERS[c].project == project;
+        let left = self.all.iter().position(|(c, s)| mine(*c) && !self.kept.done.contains(s.id));
+        left.or_else(|| self.all.iter().position(|(c, _)| mine(*c))).unwrap_or(0)
+    }
+
     /// The editor and the rest, for the step (or the free page) you are on.
     fn open(&mut self) {
         self.halt();
-        let text = if self.kept.playing { self.kept.free.clone().unwrap_or_else(|| FREE.into()) } else { self.kept.code.get(self.step().id).cloned().unwrap_or_else(|| self.step().start.into()) };
+        let text = if self.kept.playing { self.kept.free.clone().unwrap_or_else(|| FREE.into()) } else { self.kept.code.get(self.step().id).cloned().unwrap_or_else(|| self.begin(self.at)) };
         self.editor = Editor::new(&text);
         self.follow = true;
         self.side = 0.0;
@@ -190,6 +220,9 @@ impl Code {
         self.note = None;
         self.bad = None;
         self.hints = 0;
+        self.fails = 0;
+        self.stops.clear();
+        self.walk = None;
         self.forget();
         self.over_at = None;
     }
@@ -231,6 +264,8 @@ impl Code {
         self.note = None;
         self.bad = None;
         self.forget();
+        self.stops.clear();
+        self.walk = None;
         self.over_at = None;
         self.typed.clear();
         let tries = if self.kept.playing { "" } else { self.step().tries };
@@ -262,25 +297,55 @@ impl Code {
             }
             self.asks = s.asks;
             if let Some(end) = s.end {
+                self.stops = live.stops();
+                self.cut = self.stops.len() >= 300;
+                // (the lines of mine that try your function aren't in your editor, nor are their
+                // boxes yours: the end is where they begin)
+                let lines = self.own_lines();
+                let then = self.stops.iter().find(|s| s.line > lines).map(|s| s.boxes.clone());
+                if let (Some(boxes), Some(last)) = (then, self.stops.last_mut().filter(|s| s.line == 0)) {
+                    last.boxes = boxes;
+                }
+                self.stops.retain(|s| s.line <= lines);
                 self.live = None;
-                self.ended(end);
+                self.ended(ui, end);
             }
         }
         let Some((slot, _)) = &self.checking else { return };
         if let Some(v) = slot.take() {
             self.checking = None;
-            self.judged(v);
+            self.judged(ui, v);
         }
     }
 
-    fn ended(&mut self, end: End) {
+    /// How many lines you wrote (empty ones at the end don't count: mine come after them).
+    fn own_lines(&self) -> usize {
+        self.editor.text.trim_end().lines().count()
+    }
+
+    /// It went wrong again: after the third time Momo has a look by himself.
+    fn failed(&mut self, ui: &mut Ui) {
+        self.fails += 1;
+        if self.fails >= 3 && !self.kept.playing {
+            self.asked = self.fails - 3;
+            self.ask();
+            self.show_end(ui);
+        }
+    }
+
+    fn ended(&mut self, ui: &mut Ui, end: End) {
         if let End::Error(o) = &end {
             // (a line of mine that tries your function isn't yours to look at)
-            self.bad = o.line.map(|l| l.saturating_sub(1)).filter(|l| *l < self.editor.lines());
+            self.bad = o.line.map(|l| l.saturating_sub(1)).filter(|l| *l < self.own_lines());
             self.show_bad = self.bad.is_some();
         }
-        if let Some(text) = explain::end(&end, &self.editor.text) {
+        // (a long game you stopped: its functions can be tried all the same)
+        let enough = end == End::Stopped && !self.kept.playing && !self.step().tries.is_empty() && !self.step().typed.is_empty();
+        if let Some(text) = explain::end(&end, &self.editor.text).filter(|_| !enough) {
             self.note = Some(Note { good: false, text });
+            if !matches!(end, End::Stopped | End::Gone) {
+                self.failed(ui);
+            }
             return;
         }
         let Python::Here(py) = &self.python else { return };
@@ -294,23 +359,30 @@ impl Code {
         self.checking = Some((slot, stop));
     }
 
-    fn judged(&mut self, v: Verdict) {
+    fn judged(&mut self, ui: &mut Ui, v: Verdict) {
         if let Verdict::Broke { end: End::Error(o), .. } = &v {
             self.bad = o.line.map(|l| l.saturating_sub(1)).filter(|l| *l < self.editor.lines());
             self.show_bad = self.bad.is_some();
         }
         if let Some(text) = explain::verdict(&v, &self.editor.text) {
             self.note = Some(Note { good: false, text });
+            let tried = v != Verdict::Unknown;
             self.verdict = Some(v);
+            if tried {
+                self.failed(ui);
+            }
             return;
         }
         let (chapter, step) = self.all[self.at];
         self.verdict = None;
+        self.fails = 0;
         let new = self.kept.done.insert(step.id.into());
         let whole = CHAPTERS[chapter].steps.iter().all(|s| self.kept.done.contains(s.id));
         let everything = self.kept.done.len() >= self.all.len();
         let text = if everything && new {
             "That was the last one. You can write programs now! Free play is yours.".to_string()
+        } else if whole && new && CHAPTERS[chapter].project {
+            format!("Right! \"{}\" is finished, and it's yours. You find it in Free play, to change it as you like.", CHAPTERS[chapter].title)
         } else if whole && new {
             format!("Right! And with that, \"{}\" is done.", CHAPTERS[chapter].title)
         } else {
@@ -405,22 +477,25 @@ impl Code {
         ui.text("Code", rect(x, a.top + 12.0, 120.0, 32.0), 22.0, 700, th::TEXT);
         if wide {
             let n = self.all.iter().filter(|(_, s)| self.kept.done.contains(s.id)).count();
-            let sub = format!("Python from zero, with Momo  ·  {n} of {} steps done", self.all.len());
+            let sub = format!("Python, with Momo  ·  {n} of {} steps done", self.all.len());
             ui.text(&sub, rect(x + 70.0, a.top + 15.0, (bx - x - 80.0).max(0.0), 28.0), 12.5, 500, th::MUTED);
         }
         let mut top = a.top + 54.0;
         let bottom = a.bottom - 14.0;
         self.wide = wide;
         let playing = self.kept.playing;
+        let project = CHAPTERS[self.all[self.at].0].project;
         let tabs: &[&str] = match (wide, playing) {
-            (true, _) => &["Lessons", "Free play"],
+            (true, _) => &["Lessons", "Projects", "Free play"],
             (_, false) => &["Lesson", "Code", "Free play"],
             _ => &["Ideas", "Code", "Lessons"],
         };
-        let on = if wide { playing as usize } else { self.tab.min(1) };
+        let on = if wide { if playing { 2 } else { project as usize } } else { self.tab.min(1) };
         if let (Some(t), _) = segmented(ui, x, top, tabs, on) {
-            let other = if wide { (t == 1) != playing } else { t == 2 };
-            if other {
+            let other = if wide { (t == 2) != playing } else { t == 2 };
+            if wide && t < 2 && (t == 1) != project {
+                self.go_to(ui, self.first(t == 1));
+            } else if other {
                 self.save();
                 self.kept.playing = !playing;
                 self.open();
@@ -458,13 +533,14 @@ impl Code {
                 Some(("hints", n)) => self.hints = n.parse().unwrap_or(0),
                 None if part == "free" => self.kept.playing = true,
                 None if part == "list" => self.list = true,
+                Some(("fails", n)) => self.fails = n.parse().unwrap_or(0),
                 None if part == "answer" => {}
                 _ => {}
             }
         }
-        let hints = self.hints;
+        let (hints, fails) = (self.hints, self.fails);
         self.open();
-        self.hints = hints;
+        (self.hints, self.fails) = (hints, fails);
         if p.contains("answer") {
             self.editor = Editor::new(self.step().answer);
         }
@@ -487,6 +563,9 @@ impl Code {
             if ui.icon_button(rect(bx, r.top + 14.0, 28.0, 28.0), icon, c) && fine {
                 if icon == "tasks" {
                     self.list = true;
+                    // (it opens where you are)
+                    let y = self.at as f32 * 34.0 + chapter as f32 * 40.0 - 80.0;
+                    ui.st.scroll.insert(id("code-steps"), (y.max(0.0), 1.0e5));
                     return;
                 }
                 return self.go_to(ui, to);
@@ -507,12 +586,26 @@ impl Code {
             y += 20.0;
             y += ui.para(h, x, y, w, 13.5, 450, th::SOFT) + 12.0;
         }
+        if self.hints > step.hints.len() {
+            ui.text("One way to do it", rect(x, y, w, 18.0), 12.0, 700, th::MUTED);
+            y += 22.0;
+            y += self.sample(ui, x, y, w, step.answer.trim_end()) + 8.0;
+            y += ui.para("There are others. Close it and write it yourself: that is how it stays in your head.", x, y, w, 13.0, 450, th::MUTED) + 14.0;
+        }
         y += self.momo_says(ui, x, y, w);
         ui.end_scroll("code-lesson", y - body.top + 6.0);
         let by = r.bottom - foot + 10.0;
-        let left = step.hints.len().saturating_sub(self.hints);
+        // (the answer: only once you have really tried, or when it is done)
+        let all = step.hints.len() + (self.fails >= 3 || self.hints > step.hints.len() || self.kept.done.contains(step.id)) as usize;
+        let left = all.saturating_sub(self.hints);
+        let label = match self.hints {
+            0 => "Hint",
+            1 => "One more hint",
+            _ if left > 0 => "Show me one way",
+            _ => "Hide the hints",
+        };
         let half = (w - 8.0) / 2.0;
-        if ui.button(rect(x, by, half, 34.0), match left { 2 => "Hint", 1 => "One more hint", _ => "Hide the hints" }, Btn::Ghost) {
+        if ui.button(rect(x, by, half, 34.0), label, Btn::Ghost) {
             self.hints = if left == 0 { 0 } else { self.hints + 1 };
             self.show_end(ui);
         }
@@ -568,7 +661,8 @@ impl Code {
         ui.begin_scroll("code-steps", body);
         let (mut y, mut i, mut go) = (body.top, 0, None);
         for c in CHAPTERS {
-            ui.text(c.title, rect(x, y, w, 24.0), 12.0, 700, th::MUTED);
+            let title = if c.project { format!("Project: {}", c.title) } else { c.title.to_string() };
+            ui.text(&title, rect(x, y, w, 24.0), 12.0, 700, if c.project { th::ACCENT } else { th::MUTED });
             y += 28.0;
             for s in c.steps {
                 let row = rect(x - 8.0, y, w + 10.0, 32.0);
@@ -598,6 +692,23 @@ impl Code {
         }
     }
 
+    /// Into the free page; what you wrote there stays, it comes under it.
+    fn put(&mut self, ui: &mut Ui, code: &str) {
+        let (yours, code) = (self.editor.text.trim_end().to_string(), code.trim_end());
+        let new = if yours.is_empty() || yours == FREE.trim_end() { format!("{code}\n") } else { format!("{yours}\n\n{code}\n") };
+        self.halt();
+        self.editor.replace_all(&new);
+        self.follow = true;
+        self.tab = 1;
+        self.dirty = Some(Instant::now());
+        self.note = None;
+        self.bad = None;
+        self.stops.clear();
+        self.walk = None;
+        self.forget();
+        ui.st.focus = Some(id("code-editor"));
+    }
+
     /// Beside the free page: what you could make.
     fn ideas(&mut self, ui: &mut Ui, r: D2D_RECT_F) {
         ui.card(r, 16.0, false);
@@ -608,6 +719,26 @@ impl Code {
         let mut y = body.top;
         y += ui.para("Free play", x, y, w, 20.0, 700, th::TEXT) + 10.0;
         y += ui.para("No task, nothing to get right. Write, press Run, change something, run again. What you write is kept.", x, y, w, 13.5, 450, th::SOFT) + 18.0;
+        // what you made yourself comes first
+        let (mut mine, mut first): (Option<String>, bool) = (None, true);
+        let mut from = 0;
+        for c in CHAPTERS {
+            from += c.steps.len();
+            let last = self.all[from - 1].1;
+            if c.project && self.kept.done.contains(last.id) {
+                if std::mem::take(&mut first) {
+                    ui.text("Your projects", rect(x, y - 4.0, w, 20.0), 12.0, 700, th::ACCENT);
+                    y += 20.0;
+                }
+                if section(ui, x, y, w, c.title, Some("Open it")) {
+                    mine = self.kept.code.get(last.id).cloned();
+                }
+                y += 34.0;
+            }
+        }
+        if let Some(code) = mine {
+            self.put(ui, &code);
+        }
         ui.text("Some ideas", rect(x, y, w, 20.0), 12.0, 700, th::ACCENT);
         y += 24.0;
         for (t, s) in [
@@ -616,18 +747,7 @@ impl Code {
             ("How long until New Year?", "import datetime\ntoday = datetime.date.today()\nnew = datetime.date(today.year + 1, 1, 1)\nprint((new - today).days, \"days\")"),
         ] {
             if section(ui, x, y, w, t, Some("Use it")) {
-                // (what you wrote stays: it comes under it)
-                let yours = self.editor.text.trim_end().to_string();
-                let new = if yours.is_empty() || yours == FREE.trim_end() { format!("{s}\n") } else { format!("{yours}\n\n{s}\n") };
-                self.halt();
-                self.editor.replace_all(&new);
-                self.follow = true;
-                self.tab = 1;
-                self.dirty = Some(Instant::now());
-                self.note = None;
-                self.bad = None;
-                self.forget();
-                ui.st.focus = Some(id("code-editor"));
+                self.put(ui, s);
             }
             y += 28.0;
             y += self.sample(ui, x, y, w, s) + 14.0;
@@ -648,6 +768,8 @@ impl Code {
         if self.editor(ui, ed) {
             self.dirty = Some(Instant::now());
             self.bad = None;
+            self.stops.clear();
+            self.walk = None;
             if self.live.is_none() {
                 self.note = None;
                 self.verdict = None;
@@ -672,7 +794,18 @@ impl Code {
         } else if !here {
             ui.text(if matches!(self.python, Python::Missing) { "Python is missing" } else { "Looking for Python…" }, rect(x, y, 170.0, 34.0), 13.0, 600, th::MUTED);
         }
-        let start = if self.kept.playing { FREE } else { self.step().start };
+        let start = if self.kept.playing { FREE.to_string() } else { self.begin(self.at) };
+        let mut told = x + 110.0;
+        if !running && self.stops.len() > 1 {
+            let on = self.walk.is_some();
+            if ui.button(rect(told, y, 118.0, 34.0), if on { "Back to result" } else { "Step by step" }, Btn::Ghost) {
+                self.walk = (!on).then_some(0);
+                self.follow = false;
+                self.show_bad = !on;
+                ui.scroll_top("code-out");
+            }
+            told += 128.0;
+        }
         let sure = self.over_at.is_some_and(|t| t.elapsed() < Duration::from_secs(5));
         let label = if sure { "Yes, start over" } else { "Start over" };
         let bw = if sure { 130.0 } else { 100.0 };
@@ -680,7 +813,9 @@ impl Code {
             if sure {
                 self.halt();
                 self.forget();
-                self.editor.replace_all(start);
+                self.editor.replace_all(&start);
+                self.stops.clear();
+                self.walk = None;
                 self.dirty = Some(Instant::now());
                 self.note = None;
                 self.bad = None;
@@ -689,10 +824,71 @@ impl Code {
                 self.over_at = Some(Instant::now());
             }
         }
-        if here && !running && w > 420.0 {
-            ui.text(if self.checking.is_some() { "Looking at it…" } else { "F5 runs it too" }, rect(x + 110.0, y, w - 250.0, 34.0), 12.0, 500, th::MUTED);
+        if here && !running && r.right - bw - told > 90.0 {
+            ui.text(if self.checking.is_some() { "Looking at it…" } else { "F5 runs it too" }, rect(told, y, r.right - bw - told - 8.0, 34.0), 12.0, 500, th::MUTED);
         }
-        self.result(ui, ctx, rect(x, ed.bottom + row, w, out_h));
+        let below = rect(x, ed.bottom + row, w, out_h);
+        if self.walk.is_some() { self.boxes(ui, below) } else { self.result(ui, ctx, below) }
+    }
+
+    /// One line of the run: what is in every box just before it.
+    fn boxes(&mut self, ui: &mut Ui, r: D2D_RECT_F) {
+        let last = self.stops.len() - 1;
+        let at = self.walk.unwrap_or(0).min(last);
+        ui.sheet(r, 14.0, WELL);
+        let was = on_picture();
+        let (x, w) = (r.left + 16.0, r.right - r.left - 32.0);
+        let stop = &self.stops[at];
+        let head = match (stop.line, stop.inside.as_str()) {
+            (0, _) => "The end".to_string(),
+            (n, "") => format!("Next: line {n}"),
+            (n, f) => format!("Next: line {n}, in {f}"),
+        };
+        ui.text(&head, rect(x, r.top + 10.0, w - 190.0, 30.0), 14.0, 650, th::TEXT);
+        ui.text(&format!("{} / {}", at + 1, last + 1), rect(r.right - 180.0, r.top + 10.0, 90.0, 30.0), 12.0, 600, th::MUTED);
+        let mut to = at;
+        for (icon, bx, other) in [("chevron-left", r.right - 84.0, at.saturating_sub(1)), ("chevron-right", r.right - 48.0, (at + 1).min(last))] {
+            let c = if other != at { th::TEXT } else { (235, 235, 245, 0.25) };
+            if ui.icon_button(rect(bx, r.top + 10.0, 32.0, 30.0), icon, c) {
+                to = other;
+            }
+        }
+        for &k in &ui.input.keys {
+            if k == VK_F10.0 {
+                to = if ui.input.shift { at.saturating_sub(1) } else { (at + 1).min(last) };
+            }
+        }
+        let body = rect(r.left + 8.0, r.top + 46.0, r.right - r.left - 16.0, (r.bottom - r.top - 54.0).max(1.0));
+        ui.begin_scroll("code-boxes", body);
+        let mut y = body.top;
+        // (the boxes as they were in the same function, to see what the last line did)
+        let before = self.stops[..at].iter().rev().find(|s| s.inside == stop.inside);
+        if stop.boxes.is_empty() {
+            let t = if stop.line == 0 { "No boxes were used." } else { "No boxes yet. Press the arrow, or F10, to do this line." };
+            ui.text(t, rect(x, y, w, 24.0), 13.0, 500, th::MUTED);
+            y += 24.0;
+        }
+        let name_w = stop.boxes.iter().map(|b| ui.width(&b.0, 13.5, MONO)).fold(40.0, f32::max).min(w * 0.4) + 18.0;
+        for (name, value) in &stop.boxes {
+            let new = at > 0 && before.is_none_or(|b| !b.boxes.iter().any(|(n, v)| n == name && v == value));
+            let h = ui.gfx.wrapped_height(value, 13.5, MONO, w - name_w - 16.0).max(18.0) + 8.0;
+            if new {
+                ui.sheet(rect(x - 6.0, y, w + 6.0, h), 7.0, fade(th::ACCENT, 0.2));
+            }
+            ui.text(name, rect(x + 2.0, y, name_w - 8.0, 26.0), 13.5, MONO, (124, 226, 180, 1.0));
+            ui.para(value, x + name_w, y + 4.0, w - name_w - 16.0, 13.5, MONO, (226, 230, 240, 1.0));
+            y += h + 2.0;
+        }
+        if at == last && stop.line != 0 {
+            y += ui.para(if self.bad.is_some() { "Here it stopped." } else { if self.cut { "I follow the first 300 lines only." } else { "Here it ended." } }, x, y + 6.0, w, 12.5, 500, th::MUTED) + 8.0;
+        }
+        ui.end_scroll("code-boxes", y - body.top + 4.0);
+        off_picture(was);
+        if to != at {
+            self.walk = Some(to);
+            self.show_bad = true;
+            ui.wake_in(16);
+        }
     }
 
     fn result(&mut self, ui: &mut Ui, ctx: &mut Ctx, r: D2D_RECT_F) {
@@ -819,7 +1015,8 @@ impl Code {
         let (line, _) = self.editor.place(self.editor.caret);
         let start = self.editor.start_of(line);
         let cx = width_of(ui, &self.editor.text[start..self.editor.caret], mono);
-        let wrong = self.bad.filter(|_| std::mem::take(&mut self.show_bad));
+        let next = self.walk.and_then(|i| self.stops.get(i)).filter(|s| s.line > 0).map(|s| s.line - 1);
+        let wrong = next.or(self.bad).filter(|_| std::mem::take(&mut self.show_bad));
         if std::mem::take(&mut self.follow) || wrong.is_some() {
             let see = wrong.unwrap_or(line) as f32 * LINE;
             let tall = inner.bottom - inner.top;
@@ -839,7 +1036,10 @@ impl Code {
         let mut s = self.editor.start_of(first);
         for (i, l) in self.editor.text[s..].split('\n').enumerate().take(page + 2) {
             let (n, y) = (first + i, inner.top + (first + i) as f32 * LINE);
-            let bad = self.bad == Some(n);
+            let bad = self.bad == Some(n) && next.is_none();
+            if next == Some(n) {
+                ui.sheet(rect(inner.left, y, inner.right - inner.left - 10.0, LINE), 5.0, fade(th::ACCENT, 0.28));
+            }
             if bad {
                 ui.sheet(rect(inner.left, y, inner.right - inner.left - 10.0, LINE), 5.0, (255, 90, 80, 0.2));
             }

@@ -199,11 +199,11 @@ pub fn snow_swept() {
 }
 
 #[cfg(windows)]
-pub use imp::{hear, momo_toast, notch_toast, notch_toast_action};
+pub use imp::{device_card, hear, momo_toast, notch_toast, notch_toast_action};
 
 #[cfg(windows)]
 mod imp {
-    pub use island::{momo_toast, notch_toast, notch_toast_action};
+    pub use island::{device_card, momo_toast, notch_toast, notch_toast_action};
     mod bulge;
     mod chips;
     mod clear;
@@ -1582,6 +1582,9 @@ mod imp {
                     self.hide_at = None;
                     self.set_shown(false);
                 }
+            } else {
+                // (hidden already, by something else: nothing to wait for)
+                self.hide_at = None;
             }
         }
 
@@ -1801,7 +1804,12 @@ mod imp {
                 let asked = std::env::var("LUCENT_PROBE_PANELS").unwrap_or_default();
                 let some: Vec<Kind> = all.iter().copied().filter(|k| asked.split(',').any(|a| a == format!("{k:?}"))).collect();
                 let kinds: Vec<Kind> = if some.is_empty() { all.to_vec() } else { (0..12).map(|i| some[i % some.len()]).collect() };
-                let step = (t - 15) / 3;
+                // (with LUCENT_PROBE_DEVICES they stay longer: what is connected is read first)
+                let hold = if std::env::var_os("LUCENT_PROBE_DEVICES").is_some() { 9 } else { 3 };
+                if (t - 15) % hold != 0 {
+                    return;
+                }
+                let step = (t - 15) / hold;
                 if asked == "tasks" {
                     use crate::native_hub::own_window::TASKS;
                     match step {
@@ -1830,7 +1838,7 @@ mod imp {
                 } else if let Some(k) = kinds.get(step as usize / 2) {
                     let at = self.rects.start;
                     if step % 2 == 0 {
-                        self.open_popover(*k, at, 0);
+                        self.open_popover(*k, at, 0); self.probe_outputs();
                         what = format!("open {k:?}");
                     } else {
                         self.close_popover();
@@ -1877,11 +1885,17 @@ mod imp {
                 (&m.title, &m.artist, m.playing, m.artwork.as_ref().map(|a| a.len())).hash(&mut h);
                 // the progress hairline moves while it plays
                 if m.playing {
-                    (m.position_ms.unwrap_or(0) / 1500).hash(&mut h);
+                    ((self.progress().unwrap_or(0.0) * 250.0) as i32).hash(&mut h);
                 }
             }
             if let Some(s) = &self.stats {
-                (s.cpu_pct.round() as i32, s.gpu_pct.map(|g| g.round() as i32), s.ram_used >> 24).hash(&mut h);
+                // (only what is there to see: an open card shows all of it)
+                if self.rects.system.is_some() || self.popover.is_some() {
+                    (s.cpu_pct.round() as i32).hash(&mut h);
+                }
+                if self.popover.is_some() {
+                    (s.gpu_pct.map(|g| g.round() as i32), s.ram_used >> 24).hash(&mut h);
+                }
             }
             self.volume.map(|(v, m)| ((v * 100.0).round() as i32, m)).hash(&mut h);
             format!("{:?}", self.net).hash(&mut h);
@@ -1891,6 +1905,9 @@ mod imp {
             self.clock.hash(&mut h);
             crate::native_desk::snow::changed(crate::native_desk::snow::On::Bar).hash(&mut h);
             format!("{:?}", self.live_vals).hash(&mut h);
+            // (a timer counts down in the clock)
+            crate::notch_native::timer().map(|(end, _)| end.saturating_duration_since(Instant::now()).as_secs()).hash(&mut h);
+            (self.trash, self.badge.is_some(), self.note.is_some(), self.visible, chrono::Local::now().date_naive()).hash(&mut h);
             h.finish()
         }
 
@@ -2032,7 +2049,8 @@ mod imp {
             self.update_visibility();
             self.moving = self.step();
             self.update_preview();
-            if self.preview_grace.is_some() || self.hover_since.is_some() && !self.preview_open() {
+            // (waiting for a preview to open says so itself; resting on an icon that has none doesn't)
+            if self.preview_grace.is_some() {
                 self.moving = true;
             }
             self.place();
@@ -2271,10 +2289,13 @@ mod imp {
         fn update_preview(&mut self) {
             let now = Instant::now();
             if let Some(at) = self.preview_grace {
-                if now >= at && self.preview_open() {
+                if now >= at {
+                    // (also when it closed by itself: this keeps the bar drawing)
                     self.preview_grace = None;
-                    self.preview_app = None;
-                    self.close_popover();
+                    if self.preview_open() {
+                        self.preview_app = None;
+                        self.close_popover();
+                    }
                 }
             }
             let Some((i, since)) = self.hover_since else { return };
@@ -3851,7 +3872,13 @@ mod imp {
                     }
                     self.update_visibility();
                     self.place();
-                    self.render();
+                    // (nothing new to see: the picture that is there stays; now and then it is
+                    // drawn again all the same)
+                    let sig = self.draw_sig();
+                    if sig != self.drawn_sig || self.badge.is_some() || self.note.is_some() || self.popover.is_some() || self.content_drawn.is_none_or(|c| c.0.elapsed() > Duration::from_secs(5)) {
+                        self.drawn_sig = sig;
+                        self.render();
+                    }
                     Some(LRESULT(0))
                 }
                 WM_APP_DATA => {
@@ -4295,7 +4322,7 @@ mod imp {
                     // second): about 60 a second while you interact, 30 when only the music
                     // moves. Each wait lines up with a composition pass.
                     let music_only = with_bar(|b| {
-                        b.wave_only
+                        (b.wave_only || !bar_moves && b.island.as_ref().is_some_and(|i| i.calm))
                             && b.island.as_ref().is_none_or(|i| i.resting())
                             && b.drag_out.is_none()
                     })

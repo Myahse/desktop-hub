@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, MonitorFro
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_F10, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const WM_WAKE: u32 = WM_APP + 81;
@@ -633,6 +633,11 @@ impl App {
                     Some(c) => self.input.chars.push(c),
                     None => return DONE,
                 },
+                // (Windows keeps F10 for menus: here it is a key like the others)
+                WM_SYSKEYDOWN if wparam.0 as u16 == VK_F10.0 => {
+                    self.input.shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+                    self.input.keys.push(VK_F10.0);
+                }
                 WM_KEYDOWN => {
                     // (AltGr says Ctrl + Alt: it writes { and [, it is no shortcut)
                     self.input.ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0 && GetKeyState(VK_MENU.0 as i32) >= 0;

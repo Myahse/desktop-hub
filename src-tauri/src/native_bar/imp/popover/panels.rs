@@ -601,9 +601,7 @@ impl Popover {
             }
             for d in ctx.bt_others {
                 let r = rect(PAD - 4.0, y, inner + 8.0, super::OUT_ROW - 4.0);
-                let l = d.name.to_lowercase();
-                let icon = if l.contains("keyboard") || l.contains("f75") { "keyboard" } else if d.kind == "input" { "mouse" } else { "bluetooth" };
-                gfx.icon(dc, icon, r.left + 8.0, r.top + 8.0, 18.0, th.text);
+                gfx.device(dc, d.look(), &d.name, false, r.left, r.top + (super::OUT_ROW - 4.0 - 28.0) / 2.0, 28.0, 1.0);
                 let mut right = r.right - 8.0;
                 if let Some(b) = d.battery {
                     Self::text(gfx, dc, &format!("{b}%"), rect(right - 40.0, r.top, 40.0, super::OUT_ROW - 4.0), 11.5, 600, false, if b <= 20 { (255, 105, 97, 1.0) } else { fade(th.text, 0.8) });
@@ -697,7 +695,16 @@ impl Popover {
             Self::fill(gfx, dc, r, 10.0, self.veil(0.12));
         }
         let ink = if o.active { th.text } else { fade(th.text, 0.55) };
-        gfx.icon(dc, if o.bluetooth { "headphones" } else { "volume" }, r.left + 8.0, r.top + 8.0, 18.0, ink);
+        use crate::device_art::Look;
+        // (headphones on a cable or a receiver have their picture too; the PC's own speakers don't)
+        let known = crate::device_art::look(&o.name, "");
+        if o.bluetooth || matches!(known, Look::SpaceBuds | Look::Headphones | Look::BoomPop | Look::BoomPopPro | Look::PodsMax | Look::Buds) {
+            // as it looks (what Windows calls it when it is away)
+            let look = crate::bluetooth::find(&o.name).map_or_else(|| crate::device_art::look(&o.name, "headphones"), |d| d.look());
+            gfx.device(dc, look, &o.name, false, r.left, r.top + (super::OUT_ROW - 4.0 - 28.0) / 2.0, 28.0, if o.active { 1.0 } else { 0.8 });
+        } else {
+            gfx.icon(dc, "volume", r.left + 8.0, r.top + 8.0, 18.0, ink);
+        }
         let mut right = r.right - 8.0;
         // connect / disconnect
         if o.bluetooth && !o.active {

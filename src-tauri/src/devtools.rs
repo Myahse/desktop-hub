@@ -93,7 +93,7 @@ pub fn start_build_watch() {
         .spawn(|| {
             let mut unity_pos: u64 = unity_log().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0);
             loop {
-                std::thread::sleep(Duration::from_secs(3));
+                std::thread::sleep(Duration::from_secs(5));
                 // a build tool starts or stops
                 let now = running_builder();
                 let mut b = BUILD.lock().unwrap_or_else(|e| e.into_inner());

@@ -160,14 +160,14 @@ pub fn think(system: &str, shots: &[(&str, &str)], user: &str, most: usize, heat
 
 /// His next words in a talk (true: yours). Another way each time; "stop" is for his pen, not
 /// for this.
-pub fn talk(system: &str, turns: &[(bool, String)], most: usize) -> Result<String, String> {
+pub fn talk(system: &str, turns: &[(bool, String)], most: usize, heat: f32) -> Result<String, String> {
     let mut p = format!("<|im_start|>system\n{}<|im_end|>\n", safe(system));
     for (you, t) in turns {
         p += &if *you { format!("<|im_start|>user\n{}<|im_end|>\n", safe(t)) } else { format!("<|im_start|>assistant\n<think>\n\n</think>\n\n{}<|im_end|>\n", safe(t)) };
     }
     p += "<|im_start|>assistant\n<think>\n\n</think>\n\n";
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_millis()).unwrap_or(7);
-    run(p, most, 0.6, seed, 45, false)
+    run(p, most, heat, seed, 45, false)
 }
 
 fn run(p: String, most: usize, heat: f32, seed: u32, secs: u64, stops: bool) -> Result<String, String> {

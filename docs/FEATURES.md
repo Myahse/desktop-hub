@@ -177,6 +177,34 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 
 - **Low-memory warning** in the island: when free RAM stays under 3 GB (a tenth of the RAM on smaller PCs), it says how much is left and which app uses the most; click it to free some. At most every 15 minutes, never over a full-screen app.
 
+## New in 0.3.31
+
+- **A bigger Code window**: seventy-eight steps now. Four new chapters (words, errors, lists, things
+  with a name), and **Projects**: hangman, secret messages, the locked garden and noughts and crosses,
+  each built piece by piece from your own program. A finished project can be opened in Free play to
+  change it. *Step by step* goes back through a run, line by line, and shows what is in every box
+  at that moment (F10 and Shift+F10). After three tries that don't work, Momo comes and says what he
+  sees; after the hints, *Show me one way* shows an answer.
+- **Momo talks better**: his answers fit what you just said, come a second or two sooner, and he
+  brings up what you told him another day only when it has to do with it. "My cat broke my cup" is a
+  story now, not a note to write down. (He is still a small model on your own PC: now and then he
+  says something odd, more often in French.)
+- **Livelier lyrics**: the words and pictures now hear the drum, the clap and the speed of the song
+  apart: the whole picture sways with the beat, pushes on every hit, and leaps when the song breaks
+  loose. Four new looks, nineteen in all: **Cubes** (a wall of cubes that pushes the words out),
+  **City** (a skyline whose towers are the music's bars), **Cut-outs** (letters cut out of paper that
+  hop on the beat) and **Echo** (one word, repeated, each row as tall as its part of the music).
+- **Your devices as they look**: when AirPods or other earbuds connect, the island opens a card like
+  on an iPhone, with a 3D picture of the earbuds and their case and the battery of each (left, right and
+  case for AirPods). Also headphones, speakers, Xbox, PlayStation and Switch controllers, mice,
+  keyboards, phones, pens and watches; Quick settings, the sound card and the Bluetooth widget show
+  the same pictures. Another picture for a device: put it in `%APPDATA%\com.widgetdesktop.app\device-pictures`,
+  named after a part of the device's name (`airpods pro.png`, and `airpods pro case.png` for the case),
+  then restart Desktop Hub.
+- **Lighter**: the taskbar draws itself again only when something on it changed. It could go on
+  drawing sixty pictures a second for nothing (after a window preview, or with the mouse resting on an
+  icon, or while it was hidden): fixed. While music plays, the resting island draws 25 a second instead of 60.
+
 ## New in 0.3.30
 
 - **Momo is curious about you**: when you have been at something for a while, he may ask one short

@@ -817,8 +817,12 @@ fn sky(s: &str, day: usize, fr: bool) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// What was spoken of last is kept in one place: one test at a time.
+    static ONE: Mutex<()> = Mutex::new(());
+
     #[test]
     fn units() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         for (s, want) in [
             ("convert 10 miles to km", "10 mi = 16.09 km."),
             ("how many grams in a pound", "1 lb = 453.6 g."),
@@ -840,6 +844,7 @@ mod tests {
 
     #[test]
     fn places() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(capital("what is the capital of italy", false).as_deref(), Some("Italy: Rome."));
         assert_eq!(capital("c est quoi la capitale du japon", true).as_deref(), Some("Japon : Tokyo."));
         assert_eq!(capital("capitale de la cote d ivoire", true).as_deref(), Some("Côte d'Ivoire : Yamoussoukro."));
@@ -856,6 +861,7 @@ mod tests {
 
     #[test]
     fn choices_and_the_sky() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         for (s, a, b) in [("choose between pizza and sushi", "Pizza", "Sushi"), ("should I take tea or coffee?", "Take tea", "Coffee"), ("tea or coffee?", "Tea", "Coffee")] {
             let r = chance(s, &plain(s), false).unwrap();
             assert!(r.starts_with(a) || r.starts_with(b), "{s}: {r}");
@@ -871,6 +877,7 @@ mod tests {
     /// Every order of the exams stays an order.
     #[test]
     fn orders_stay_orders() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let all = [include_str!("../brain/exam.txt"), include_str!("../brain/exam2.txt"), include_str!("../brain/exam3.txt"), include_str!("../brain/exam4.txt"), include_str!("../brain/exam5.txt")].join("\n");
         let mut wrong = Vec::new();
         for (want, marked) in all.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_once(" | ")) {
@@ -892,6 +899,7 @@ mod tests {
 
     #[test]
     fn small_talk_leaves_orders_alone() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         for no in ["play this sick song", "remind me to call mom she is sick", "rappelle moi d appeler paul il est malade", "open anecdotes docx", "find my anecdote file"] {
             assert_eq!(small(no, false), None, "{no}");
         }
@@ -903,6 +911,7 @@ mod tests {
 
     #[test]
     fn the_weather_goes_on() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         weather("weather in dakar", false);
         assert_eq!(*TOWN.lock().unwrap(), "dakar");
         assert!(follow("and tomorrow", false).is_some());

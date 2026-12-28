@@ -100,6 +100,8 @@ struct Incoming {
     probe_charge: bool,
     /// Earbuds (or another audio device) came on: name, battery.
     earbuds: Vec<(String, Option<u8>)>,
+    /// A device came on: its card, with its picture.
+    arrived: Vec<crate::bluetooth::BtDevice>,
     /// Momo says something (a reminder, a note, a nudge).
     momo: Vec<(String, String)>,
 }
@@ -129,6 +131,11 @@ fn momo_uri() -> &'static str {
         use base64::Engine;
         format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(include_bytes!("../../../../public/shijima/momo.png")))
     })
+}
+
+/// A wireless device came on: a card with its picture and batteries (from any thread).
+pub fn device_card(d: crate::bluetooth::BtDevice) {
+    incoming(move |inc| inc.arrived.push(d));
 }
 
 /// Shows a short note grown out of the notch (from any thread).
@@ -249,6 +256,18 @@ pub(super) fn start_feeds(app: &AppHandle) -> tauri::EventId {
             }
         });
     }
+    // LUCENT_PROBE_DEVICES=1: the cards of made-up devices, one after the other
+    if std::env::var("LUCENT_PROBE_DEVICES").is_ok_and(|v| v == "1") {
+        std::thread::spawn(|| {
+            use crate::bluetooth::{BtDevice, Pods};
+            std::thread::sleep(Duration::from_secs(12));
+            for (name, battery, kind) in [("Test AirPods Pro", None, "audio"), ("Test SpaceBuds 2", Some(80), "audio"), ("Test DualSense", Some(60), "input"), ("Test Xbox Controller", Some(25), "input"), ("Test BoomPop Pro", Some(90), "audio")] {
+                let pods = name.contains("AirPods").then_some(Pods { left: Some(80), right: Some(70), case: Some(50), charging: (false, false, true), model: "AirPods Pro" });
+                device_card(BtDevice { name: name.into(), battery, kind, pods, look: crate::device_art::look(name, ""), apple: None });
+                std::thread::sleep(Duration::from_secs(10));
+            }
+        });
+    }
     // LUCENT_PROBE_NOTIF=1: opens the notification centre (with made-up notifications)
     if std::env::var("LUCENT_PROBE_NOTIF").is_ok_and(|v| v == "1") {
         std::thread::spawn(|| {
@@ -298,7 +317,14 @@ pub(super) fn start_feeds(app: &AppHandle) -> tauri::EventId {
                     warned.remove(&d.name);
                 } else if step < was {
                     warned.insert(d.name.clone(), step);
-                    let icon = if d.kind == "audio" { "headphones" } else if d.name.to_lowercase().contains("keyboard") { "keyboard" } else { "mouse" };
+                    use crate::device_art::Look;
+                    let icon = match d.look() {
+                        Look::Keyboard | Look::KnobKeyboard => "keyboard",
+                        Look::Mouse => "mouse",
+                        l if l.is_pad() => "gamepad",
+                        _ if d.kind == "audio" => "headphones",
+                        _ => "bluetooth",
+                    };
                     notch_toast(&format!("{} battery low", d.name), &format!("{level}% left"), icon);
                 }
             }
@@ -619,9 +645,13 @@ pub(super) struct Island {
     /// Device toasts shown lately: a device that flaps, or one change Windows
     /// reports several times, shows once.
     devices_seen: HashMap<String, Instant>,
+    /// Devices whose card was shown lately.
+    arrived: Vec<(crate::bluetooth::BtDevice, Instant)>,
     born: Instant,
     last: Instant,
     pub busy: bool,
+    /// Only the music moves it (no animation of its own): fewer pictures will do.
+    pub calm: bool,
 }
 
 impl Island {
@@ -709,9 +739,11 @@ impl Island {
                 badges: HashMap::new(),
                 badges_seeded: false,
                 devices_seen: HashMap::new(),
+                arrived: Vec::new(),
                 born: now,
                 last: now,
                 busy: true,
+                calm: false,
             })
         }
     }
@@ -1018,7 +1050,9 @@ impl Bar {
         if isl.call.as_ref().is_some_and(|c| Some(c.id) != isl.call_hidden) && !self.fullscreen {
             return View::Call;
         }
-        if isl.level.is_some() {
+        // (headphones coming on bring their own volume: their card stays in front of it)
+        let card = isl.toasts.front().is_some_and(|t| t.svg == "device" && t.until.is_some_and(|u| t.dur.saturating_sub(u.saturating_duration_since(Instant::now())) < Duration::from_secs(5)));
+        if isl.level.is_some() && !card {
             return View::Level;
         }
         if crate::screen_rec::recording().is_some() && isl.grow != Grow::Open {
@@ -1093,6 +1127,9 @@ impl Bar {
             View::MediaOpen => (360.0, if isl.page == 0 && isl.has_lyrics() { 304.0 } else { 250.0 }, R_CARD),
             View::Toast => {
                 let Some(t) = isl.toasts.front() else { return (300.0, 60.0, R_PLAYER + 2.0) };
+                if t.svg == "device" {
+                    return (320.0, 168.0, R_CARD);
+                }
                 let words = self.gfx.text_width(&t.title, 13.5, 700).max(self.gfx.text_width(&t.body, 12.0, 500));
                 // a battery at the right needs its own room
                 let battery = if t.pct.is_some() && t.svg != "battery" { 70.0 } else { 0.0 };
@@ -1205,12 +1242,18 @@ impl Bar {
                 // Reading it: keep it a little longer.
                 Some(t) if isl.hover && t < now + Duration::from_millis(1500) => front.until = Some(now + Duration::from_millis(1500)),
                 Some(t) if now >= t => {
-                    isl.toasts.pop_front();
+                    if isl.toasts.pop_front().is_some_and(|t| t.svg == "device") {
+                        self.gfx.devices_done();
+                    }
                     isl.toast_gap = Some(now + Duration::from_millis(420));
                 }
                 _ => {}
             }
             busy |= isl.toast_gap.is_some();
+        }
+        // a device's picture springs up
+        if isl.toasts.front().is_some_and(|t| t.svg == "device" && t.until.is_some_and(|u| t.dur.saturating_sub(u.saturating_duration_since(now)) < Duration::from_millis(1400))) {
+            busy = true;
         }
         // Download progress glides to each new reading.
         if let Some(d) = isl.download.as_ref() {
@@ -1398,6 +1441,7 @@ impl Bar {
         }
 
         // While it plays and shows, the meter, glow and lyrics keep moving.
+        isl.calm = !busy;
         if playing && isl.shown && !hidden {
             busy = true;
             spawn_level_thread();
@@ -1407,10 +1451,12 @@ impl Bar {
         }
         if self.badge.as_ref().is_some_and(|(h, _, _)| *h == Hit::Music) {
             busy = true;
+            isl.calm = false;
         }
         // a call rings: its rings keep going out (for a minute at most)
         if isl.view == View::Call {
             busy = true;
+            isl.calm = false;
             if now.duration_since(isl.call_at) > Duration::from_secs(70) {
                 isl.call = None;
             }
@@ -1530,6 +1576,18 @@ impl Bar {
                 pct,
             });
         }
+        for d in inc.arrived {
+            // (Windows tells of one device twice: as a device, and as a place for the sound)
+            isl.arrived.retain(|(_, at)| at.elapsed() < Duration::from_secs(3600));
+            // (a mouse or a keyboard falls asleep and wakes all day: once an hour is enough)
+            let calm = if d.kind == "audio" || d.look().is_pad() { 20 } else { 3600 };
+            if isl.arrived.iter().any(|(o, at)| crate::bluetooth::key(&o.name) == crate::bluetooth::key(&d.name) && at.elapsed() < Duration::from_secs(calm)) {
+                continue;
+            }
+            isl.arrived.retain(|(o, _)| o.name != d.name);
+            isl.toasts.push_back(Toast { icon: Some(d.name.clone()), svg: "device", title: d.name.clone(), body: String::new(), tint: (255, 255, 255), dur: Duration::from_secs(if d.kind == "audio" { 9 } else { 6 }), until: None, open: None, pct: None });
+            isl.arrived.push((d, Instant::now()));
+        }
         for (title, body) in inc.momo {
             isl.toasts.push_back(Toast { icon: None, svg: "momo", title, body, tint: (255, 179, 64), dur: Duration::from_secs(7), until: None, open: None, pct: None });
         }
@@ -1598,25 +1656,25 @@ impl Bar {
             if connected && matches!(e.kind.as_str(), "AudioEndpoint" | "Bluetooth") {
                 let name = e.device.clone();
                 std::thread::spawn(move || {
-                    // read the devices again, and wait a little for the battery (AirPods: their signal)
+                    // read the devices again; the card comes as soon as it is known, and its
+                    // batteries on it once they are heard
                     crate::bluetooth::refresh_now();
-                    let mut found = None;
-                    for i in 0..10 {
-                        std::thread::sleep(Duration::from_millis(1000));
-                        found = crate::bluetooth::find(&name);
-                        if found.as_ref().is_some_and(|d| d.level().is_some()) || (i >= 3 && found.is_none()) {
-                            break;
+                    for _ in 0..10 {
+                        std::thread::sleep(Duration::from_millis(500));
+                        if let Some(d) = crate::bluetooth::find(&name) {
+                            return device_card(d);
                         }
                     }
-                    let (line, pct) = match &found {
-                        Some(d) => match &d.pods {
-                            Some(p) => (format!("{} · {}", d.name, p.line()), p.low()),
-                            None => (d.name.clone(), d.battery),
-                        },
-                        None => (name, None),
-                    };
-                    incoming(|inc| inc.earbuds.push((line, pct)));
+                    incoming(|inc| inc.earbuds.push((name, None)));
                 });
+                continue;
+            }
+            // a controller, a mouse, a keyboard: if it is a wireless one, its card
+            if connected && matches!(e.kind.as_str(), "HIDClass" | "Mouse" | "Keyboard") {
+                crate::bluetooth::refresh_now();
+            }
+            // (no name of its own: nothing to say)
+            if e.device == e.kind {
                 continue;
             }
             isl.toasts.push_back(Toast {
@@ -2455,6 +2513,9 @@ impl Bar {
         let (title, body, svg, tint) = (t.title.clone(), t.body.clone(), t.svg, t.tint);
         let pct = t.pct;
         let shown_for = t.until.map(|u| (t.dur.as_secs_f32() - u.saturating_duration_since(Instant::now()).as_secs_f32()).max(0.0)).unwrap_or(0.0);
+        if svg == "device" {
+            return self.paint_island_device(isl, &title, dc, tw, shown_for);
+        }
         if svg == "momo" {
             // Momo pops up from the island's bottom edge, bobbing a little
             if let Some(bmp) = self.icon_bitmap(momo_uri()) {
@@ -2517,6 +2578,61 @@ impl Bar {
         let title_color = if svg == "bell" { rgba(255, 255, 255, 1.0) } else { rgba(tint.0, tint.1, tint.2, 1.0) };
         text(&mut self.gfx, dc, &title, rect(58.0, 10.0, tw - 74.0, 21.0), 13.5, 700, false, title_color);
         text(&mut self.gfx, dc, &body, rect(58.0, 30.0, tw - 74.0, 19.0), 12.0, 500, false, rgba(235, 235, 245, 0.66));
+    }
+
+    /// A device that came on: its name, its picture springing up (earbuds beside their case),
+    /// and what is left in each battery.
+    fn paint_island_device(&mut self, isl: &Island, name: &str, dc: &ID2D1DeviceContext, tw: f32, t: f32) {
+        // (the batteries come a few seconds after it: the newest reading)
+        let Some(d) = crate::bluetooth::devices().into_iter().find(|d| d.name == name).filter(|d| d.level().is_some()).or_else(|| isl.arrived.iter().find(|a| a.0.name == name).map(|a| a.0.clone())) else { return };
+        let look = d.look();
+        text(&mut self.gfx, dc, name, rect(18.0, 13.0, tw - 36.0, 22.0), 15.0, 700, true, rgba(255, 255, 255, 1.0));
+        // it springs up, a little too far, and settles
+        let pop = |late: f32| {
+            let x = (t - late).max(0.0);
+            1.0 - (-x * 7.5).exp() * (x * 11.0).cos()
+        };
+        let case = look.has_case();
+        let mut thing = |s: &mut Self, cx: f32, size: f32, case: bool, late: f32| {
+            let k = pop(late);
+            if k > 0.05 {
+                let size = size * (0.55 + 0.45 * k);
+                s.gfx.device(dc, look, name, case, cx - size / 2.0, 80.0 - size / 2.0 + (1.0 - k) * 26.0, size, k.clamp(0.0, 1.0));
+            }
+        };
+        let mid = tw / 2.0;
+        let (a, b) = if case { (mid - 66.0, mid + 66.0) } else { (mid, mid) };
+        if case {
+            thing(self, b, 92.0, true, 0.10);
+        }
+        thing(self, a, if case { 96.0 } else { 104.0 }, false, 0.18);
+        let y = 139.0;
+        let mut level = |s: &mut Self, cx: f32, tag: &str, v: u8, charging: bool| {
+            let words = if tag.is_empty() { format!("{v}%") } else { format!("{tag} {v}%") };
+            let w = s.gfx.text_width(&words, 12.0, 600);
+            let x = cx - (w + 30.0) / 2.0;
+            text(&mut s.gfx, dc, &words, rect(x, y - 10.0, w + 4.0, 20.0), 12.0, 600, false, rgba(255, 255, 255, 0.92));
+            battery_glyph(&s.gfx, dc, x + w + 7.0, y, 20.0, v, charging);
+        };
+        match (&d.pods, d.battery) {
+            (Some(p), _) => {
+                match (p.left, p.right) {
+                    // (the same in both: once is enough)
+                    (Some(l), Some(r)) if l != r || p.charging.0 != p.charging.1 => {
+                        level(self, a - 36.0, "L", l, p.charging.0);
+                        level(self, a + 36.0, "R", r, p.charging.1);
+                    }
+                    (Some(v), _) => level(self, a, if p.right.is_none() && case { "L" } else { "" }, v, p.charging.0),
+                    (None, Some(v)) => level(self, a, if case { "R" } else { "" }, v, p.charging.1),
+                    _ => {}
+                }
+                if let Some(v) = p.case {
+                    level(self, b, "", v, p.charging.2);
+                }
+            }
+            (None, Some(v)) => level(self, a, "", v, false),
+            _ => text(&mut self.gfx, dc, "Connected", rect(18.0, y - 10.0, tw - 36.0, 20.0), 12.0, 600, true, rgba(143, 212, 168, 1.0)),
+        }
     }
 
     /// Someone calling: their picture with rings going out, who and how, Decline and Answer.

@@ -4,4 +4,5 @@
 pub mod editor;
 pub mod explain;
 pub mod lessons;
+pub mod more;
 pub mod run;

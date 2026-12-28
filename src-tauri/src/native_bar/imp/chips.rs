@@ -1271,6 +1271,11 @@ impl Bar {
         usize::from(self.brightness.is_some()) | (usize::from(self.battery.0.is_some()) << 1) | (usize::from(bt_on) << 2) | (wifi << 4) | (bt << 8)
     }
 
+    /// (testing) What a click on those cards also reads.
+    pub(super) fn probe_outputs(&mut self) {
+        refresh_outputs(0);
+    }
+
     /// New outputs and Bluetooth devices arrived: the open card grows or shrinks to fit.
     pub(super) fn take_outputs(&mut self) {
         let Some((outs, others)) = OUTPUTS_IN.lock().ok().and_then(|mut s| s.take()) else { return };

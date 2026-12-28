@@ -10,6 +10,7 @@
 //! A background thread reads the list every 30 seconds while desktop mode is on (or right
 //! away when a device connects).
 
+use crate::device_art::{by_number, look, Look};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -52,9 +53,18 @@ pub struct BtDevice {
     /// "audio", "input", "phone" or "other".
     pub kind: &'static str,
     pub pods: Option<Pods>,
+    /// what it looks like
+    pub look: Look,
+    /// Apple's number for this model of earbuds, when Windows kept it
+    pub apple: Option<u16>,
 }
 
 impl BtDevice {
+    /// Its picture: AirPods renamed by their owner are still the model they say they are.
+    pub fn look(&self) -> Look {
+        self.pods.as_ref().map_or(self.look, |p| if p.model == "AirPods" { self.look } else { crate::device_art::look(p.model, "") })
+    }
+
     /// The battery to show: the earbuds' lower one for AirPods.
     pub fn level(&self) -> Option<u8> {
         self.pods.as_ref().and_then(Pods::low).or(self.battery)
@@ -91,28 +101,44 @@ pub fn start() {
     }
     let _ = std::thread::Builder::new().name("bluetooth".into()).spawn(|| {
         let mut last = Instant::now() - Duration::from_secs(3600);
+        let mut first = true;
+        // something just came on: read often for a moment, its battery comes a little later
+        let mut lively = Instant::now();
         loop {
             std::thread::sleep(Duration::from_millis(500));
-            let due = WAKE.swap(false, Ordering::SeqCst) || last.elapsed() >= Duration::from_secs(30);
-            if !due || !crate::native::desktop_active() {
+            let woken = WAKE.swap(false, Ordering::SeqCst);
+            if woken {
+                lively = Instant::now() + Duration::from_secs(9);
+            }
+            let every = if Instant::now() < lively { 2 } else { 30 };
+            if !(woken || last.elapsed() >= Duration::from_secs(every)) || !crate::native::desktop_active() {
                 continue;
             }
             last = Instant::now();
             let mut list = read();
-            // AirPods / Beats connected here: listen for their batteries a few seconds
-            if list.iter().any(|d| is_apple_audio(&d.name)) {
-                let pods = scan_pods(Duration::from_secs(6));
-                if let Some(d) = list.iter_mut().find(|d| is_apple_audio(&d.name)) {
-                    if pods.is_some() {
-                        d.pods = pods;
-                    } else if let Some(old) = LIST.lock().ok().and_then(|l| l.iter().find(|o| o.name == d.name).and_then(|o| o.pods.clone())) {
-                        // keep the last reading a while (the case closes, the signal pauses)
-                        d.pods = Some(old);
-                    }
-                }
+            let old = devices();
+            // (known already, while the batteries are listened for)
+            for d in list.iter_mut() {
+                d.pods = old.iter().find(|o| o.name == d.name).and_then(|o| o.pods.clone());
             }
             if let Ok(mut l) = LIST.lock() {
-                *l = list;
+                *l = list.clone();
+            }
+            // what wasn't there before (not what is on when the desktop starts)
+            for d in list.iter().filter(|d| !first && !old.iter().any(|o| o.name == d.name)) {
+                lively = Instant::now() + Duration::from_secs(9);
+                crate::native_bar::device_card(d.clone());
+            }
+            first = false;
+            // AirPods / Beats connected here: listen for their batteries a few seconds
+            if let Some(d) = list.iter_mut().find(|d| d.kind == "audio" && (d.apple.is_some() || is_apple_audio(&d.name))) {
+                // (nothing heard: the last reading stays a while; the case closes, the signal pauses)
+                if let Some(p) = scan_pods(Duration::from_secs(6), d.apple) {
+                    d.pods = Some(p);
+                }
+                if let Ok(mut l) = LIST.lock() {
+                    *l = list;
+                }
             }
         }
     });
@@ -124,6 +150,29 @@ pub fn refresh_now() {
     WAKE.store(true, Ordering::SeqCst);
 }
 
+/// Who made a paired device and its model number (Windows keeps them), from its id's end
+/// ("...-aa:bb:cc:dd:ee:ff"): right even when it was given another name.
+#[cfg(windows)]
+fn made_by(id: &str) -> Option<(u16, u16)> {
+    use windows::core::{w, HSTRING};
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
+    let addr: String = id.rsplit('-').next()?.chars().filter(|c| c.is_ascii_hexdigit()).collect::<String>().to_lowercase();
+    if addr.len() != 12 {
+        return None;
+    }
+    let path = HSTRING::from(format!("SYSTEM\\CurrentControlSet\\Services\\BTHPORT\\Parameters\\Devices\\{addr}"));
+    let read = |name| {
+        let (mut v, mut len) = (0u32, 4u32);
+        unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, &path, name, RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as *mut _), Some(&mut len)) }.is_ok().then_some(v as u16)
+    };
+    Some((read(w!("VID"))?, read(w!("PID"))?))
+}
+
+/// Apple's number for its earbuds and headphones (0x20..).
+fn apple_model(made: Option<(u16, u16)>) -> Option<u16> {
+    made.filter(|(v, p)| matches!(v, 0x004C | 0x05AC) && p >> 8 == 0x20).map(|m| m.1)
+}
+
 fn is_apple_audio(name: &str) -> bool {
     let l = name.to_lowercase();
     l.contains("airpods") || l.contains("beats") || l.contains("powerbeats")
@@ -132,7 +181,8 @@ fn is_apple_audio(name: &str) -> bool {
 /// "Headphones (Galaxy Buds2 Hands-Free AG)" → "galaxybuds2": what two names of one device share.
 pub fn key(name: &str) -> String {
     let inner = match (name.find('('), name.rfind(')')) {
-        (Some(a), Some(b)) if b > a + 1 => &name[a + 1..b],
+        // (not the L of "Joy-Con (L)")
+        (Some(a), Some(b)) if b > a + 3 => &name[a + 1..b],
         _ => name,
     };
     let mut l = inner.to_lowercase();
@@ -146,7 +196,7 @@ pub fn key(name: &str) -> String {
 
 #[cfg(windows)]
 fn read() -> Vec<BtDevice> {
-    use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice, BluetoothMajorClass};
+    use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice, BluetoothMajorClass, BluetoothMinorClass};
     use windows::Devices::Enumeration::DeviceInformation;
     unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
@@ -176,12 +226,24 @@ fn read() -> Vec<BtDevice> {
                 if name.is_empty() {
                     continue;
                 }
-                let kind = di
-                    .Id()
-                    .and_then(|id| BluetoothDevice::FromIdAsync(&id))
-                    .and_then(|op| op.get())
-                    .and_then(|d| d.ClassOfDevice())
-                    .and_then(|c| c.MajorClass())
+                let made = di.Id().ok().and_then(|id| made_by(&id.to_string()));
+                let class = di.Id().and_then(|id| BluetoothDevice::FromIdAsync(&id)).and_then(|op| op.get()).and_then(|d| d.ClassOfDevice());
+                let major = class.as_ref().map_err(|e| e.clone()).and_then(|c| c.MajorClass());
+                let sort = match (&major, class.as_ref().ok().and_then(|c| c.MinorClass().ok()).unwrap_or_default()) {
+                    (Ok(BluetoothMajorClass::AudioVideo), BluetoothMinorClass::AudioVideoLoudspeaker | BluetoothMinorClass::AudioVideoPortableAudio | BluetoothMinorClass::AudioVideoHifiAudioDevice) => "speaker",
+                    (Ok(BluetoothMajorClass::AudioVideo), _) => "headphones",
+                    (Ok(BluetoothMajorClass::Peripheral), BluetoothMinorClass::PeripheralGamepad | BluetoothMinorClass::PeripheralJoystick) => "pad",
+                    (Ok(BluetoothMajorClass::Peripheral), BluetoothMinorClass::PeripheralDigitalPen | BluetoothMinorClass::PeripheralDigitizerTablet) => "pen",
+                    (Ok(BluetoothMajorClass::Phone), _) => "phone",
+                    // (what else is typed on or pointed with says so in two bits of its number)
+                    (Ok(BluetoothMajorClass::Peripheral), _) => match class.as_ref().ok().and_then(|c| c.RawValue().ok()).unwrap_or(0) >> 6 & 3 {
+                        1 | 3 => "keyboard",
+                        2 => "mouse",
+                        _ => "",
+                    },
+                    _ => "",
+                };
+                let kind = major
                     .map(|m| match m {
                         BluetoothMajorClass::AudioVideo => "audio",
                         BluetoothMajorClass::Peripheral => "input",
@@ -189,7 +251,7 @@ fn read() -> Vec<BtDevice> {
                         _ => guess(&name),
                     })
                     .unwrap_or_else(|_| guess(&name));
-                out.push(BtDevice { battery: battery(&name), kind, pods: None, name });
+                out.push(BtDevice { battery: battery(&name), kind, pods: None, look: by_number(made).unwrap_or_else(|| look(&name, sort)), apple: apple_model(made), name });
             }
         }
     }
@@ -200,14 +262,38 @@ fn read() -> Vec<BtDevice> {
                 if name.is_empty() || out.iter().any(|d| key(&d.name) == key(&name)) {
                     continue;
                 }
-                out.push(BtDevice { battery: battery(&name), kind: guess(&name), pods: None, name });
+                let made = di.Id().ok().and_then(|id| made_by(&id.to_string()));
+                // (the newer kind says what it is by a number: 15 is what you hold or type on)
+                let sort = di
+                    .Id()
+                    .and_then(|id| BluetoothLEDevice::FromIdAsync(&id))
+                    .and_then(|op| op.get())
+                    .and_then(|d| d.Appearance())
+                    .and_then(|a| Ok((a.Category()?, a.SubCategory()?)))
+                    .map_or("", |a| match a {
+                        (15, 1) => "keyboard",
+                        (15, 2) => "mouse",
+                        (15, 3 | 4) => "pad",
+                        (15, 5 | 7) => "pen",
+                        (3, _) => "watch",
+                        (1, _) => "phone",
+                        _ => "",
+                    });
+                let kind = if sort.is_empty() { guess(&name) } else if matches!(sort, "watch") { "other" } else if sort == "phone" { "phone" } else { "input" };
+                out.push(BtDevice { battery: battery(&name), kind, pods: None, look: by_number(made).unwrap_or_else(|| look(&name, sort)), apple: apple_model(made), name });
             }
         }
     }
     // Xbox controllers (their battery comes through XInput, not Bluetooth)
-    for (name, battery, _wired) in crate::gamer::controllers() {
-        if !out.iter().any(|d| d.name.to_lowercase().contains("xbox")) {
-            out.push(BtDevice { name, battery, kind: "input", pods: None });
+    // (those on Bluetooth are in the list already)
+    let listed = out.iter().filter(|d| d.look == Look::Xbox).count();
+    for (name, battery, _wired) in crate::gamer::controllers().into_iter().skip(listed) {
+        out.push(BtDevice { name, battery, kind: "input", pods: None, look: Look::Xbox, apple: None });
+    }
+    // LUCENT_PROBE_DEVICES=1 (testing): made-up ones
+    if std::env::var_os("LUCENT_PROBE_DEVICES").is_some() {
+        for (name, battery) in [("Test DualSense", Some(60)), ("Test Xbox Controller", Some(15)), ("Test Mouse", None), ("Test Keyboard", Some(90))] {
+            out.push(BtDevice { name: name.into(), battery, kind: "input", pods: None, look: look(name, ""), apple: None });
         }
     }
     // earbuds and headsets first
@@ -268,9 +354,9 @@ pub fn batteries() -> Vec<(String, u8)> {
     Vec::new()
 }
 
-/// Listens for AirPods' signal for `for_` and reads the closest one's batteries.
+/// Listens for AirPods' signal (of this `model`, if known) for up to `for_` and reads the closest one's batteries.
 #[cfg(windows)]
-fn scan_pods(for_: Duration) -> Option<Pods> {
+fn scan_pods(for_: Duration, model: Option<u16>) -> Option<Pods> {
     use windows::Devices::Bluetooth::Advertisement::{
         BluetoothLEAdvertisementReceivedEventArgs, BluetoothLEAdvertisementWatcher, BluetoothLEScanningMode,
     };
@@ -299,6 +385,10 @@ fn scan_pods(for_: Duration) -> Option<Pods> {
             if DataReader::FromBuffer(&buf).and_then(|r| r.ReadBytes(&mut v)).is_err() {
                 continue;
             }
+            // (somebody else's, of another model)
+            if model.is_some_and(|m| v.len() > 4 && u16::from_be_bytes([v[4], v[3]]) != m) {
+                continue;
+            }
             if let Some(p) = parse_pods(&v) {
                 if let Ok(mut g) = slot.lock() {
                     if g.as_ref().is_none_or(|(r, _)| rssi > *r) {
@@ -313,14 +403,22 @@ fn scan_pods(for_: Duration) -> Option<Pods> {
     if watcher.Start().is_err() {
         return None;
     }
-    std::thread::sleep(for_);
+    // until they are heard (and a moment more, for closer ones), or something else came on
+    let end = Instant::now() + for_;
+    while Instant::now() < end && !WAKE.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(400));
+        if best.lock().is_ok_and(|b| b.is_some()) {
+            std::thread::sleep(Duration::from_millis(400));
+            break;
+        }
+    }
     let _ = watcher.Stop();
     let _ = watcher.RemoveReceived(token);
     best.lock().ok().and_then(|mut g| g.take()).map(|(_, p)| p)
 }
 
 #[cfg(not(windows))]
-fn scan_pods(_: Duration) -> Option<Pods> {
+fn scan_pods(_: Duration, _: Option<u16>) -> Option<Pods> {
     None
 }
 

@@ -181,6 +181,36 @@ fn endless(code: &str) -> Option<(String, String)> {
     None
 }
 
+/// Lines that run, but never do what their writer meant.
+fn traps(code: &str) -> Option<String> {
+    for l in code.lines().map(without_note) {
+        let l = l.trim();
+        // if a == "x" or "y":
+        if let Some(ask) = ["if ", "elif ", "while "].iter().find_map(|w| l.strip_prefix(w)).filter(|a| a.contains("==")) {
+            if let Some(w) = ask.split(" or ").skip(1).map(|p| p.trim().trim_end_matches(':').trim()).find(|p| p.len() > 1 && p.starts_with(['"', '\'']) && p.ends_with(['"', '\'']) && !p.contains("==") && !p.contains(" in ")) {
+                return Some(format!("or {w} alone is always true for Python. Say the whole question again after or: the box, == and {w}."));
+            }
+        }
+        // names = names.append("x")
+        if let Some((n, r)) = l.split_once('=').map(|(a, b)| (a.trim(), b.trim())) {
+            for f in ["append", "sort", "remove", "reverse", "insert"] {
+                if !n.is_empty() && r.starts_with(&format!("{n}.{f}(")) {
+                    return Some(format!("{f} changes the list itself and gives nothing back. So {n} becomes None. Write only: {r}"));
+                }
+            }
+        }
+        // word.upper() on a line of its own
+        for f in ["upper", "lower", "strip", "replace", "title", "capitalize"] {
+            let whole = |s: &str| s.split_once('.').is_some_and(|(n, r)| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_') && r.starts_with(&format!("{f}(")) && r.ends_with(')') && r.matches('(').count() == 1);
+            if whole(l) {
+                let n = l.split('.').next().unwrap_or("");
+                return Some(format!("{f}() doesn't change {n}, it gives you a new word. Here nobody keeps it. Put it in the box: {n} = {l}"));
+            }
+        }
+    }
+    None
+}
+
 /// What he sees in the program itself. Only what can be told for sure.
 pub fn look(code: &str, step: Option<&Step>, v: Option<&Verdict>) -> Option<String> {
     if let Some((ask, n)) = endless(code) {
@@ -194,6 +224,9 @@ pub fn look(code: &str, step: Option<&Step>, v: Option<&Verdict>) -> Option<Stri
                 return Some(format!("There is a hole {{{h}}} in your words, but Python only fills holes when an f stands right before the quotes."));
             }
         }
+    }
+    if let Some(t) = traps(code) {
+        return Some(t);
     }
     let Some(Verdict::Other { typed, got, want }) = v else { return None };
     let (g, w) = (got.trim(), want.trim());
@@ -298,6 +331,20 @@ mod tests {
         assert!(differs("", "x").contains("Nothing"));
         assert!(differs("1\n2\n3", "1\n2").contains("too many"));
         assert!(differs("1", "1\n2").contains("missing"));
+    }
+
+    #[test]
+    fn momo_knows_the_traps() {
+        for (code, word) in [
+            ("if a == \"x\" or \"y\":\n    pass", "always true"),
+            ("names = names.append(\"x\")", "gives nothing back"),
+            ("word.upper()", "word = word.upper()"),
+        ] {
+            assert!(traps(code).unwrap_or_default().contains(word), "{code}");
+        }
+        for fine in ["if a == \"x\" or a == \"y\":", "if a == 1 or \"x\" in b:", "names.append(\"x\")", "word = word.upper()", "print(word.upper())", "new = names.copy()"] {
+            assert_eq!(traps(fine), None, "{fine}");
+        }
     }
 
     /// The messages of the Python that is here are known.

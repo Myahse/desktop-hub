@@ -368,6 +368,11 @@ fn one(asked: &str, island: bool) -> Step {
         say(Said::Reply("\u{1F43E}".into(), island));
         return Step::Talk;
     };
+    // "my cat broke my cup" is a story, nobody asked to write it down
+    let mut r = r;
+    if r.want == "note" && crate::banter::story(asked) {
+        r.want = "other".into();
+    }
     // not sure: maybe he knows it in other words
     let again = (r.sure < 0.6).then(|| talk::plainer(asked)).flatten().and_then(|p| mind::read(&p).map(|r| (p, r))).filter(|x| x.1.sure >= 0.6 && matches!(&*x.1.want, "remind" | "note"));
     let (asked, r) = match &again {

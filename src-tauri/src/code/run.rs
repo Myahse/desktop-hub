@@ -50,6 +50,16 @@ pub struct Seen {
     pub end: Option<End>,
 }
 
+/// Just before a line runs: what is in the boxes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stop {
+    /// From 1; 0 is the end of the program.
+    pub line: usize,
+    /// The function it is in ("": in none).
+    pub inside: String,
+    pub boxes: Vec<(String, String)>,
+}
+
 struct Job(HANDLE);
 unsafe impl Send for Job {}
 unsafe impl Sync for Job {}
@@ -103,6 +113,7 @@ impl Drop for Folder {
 /// A program that runs.
 pub struct Live {
     seen: Arc<Mutex<Seen>>,
+    stops: Arc<Mutex<Vec<Stop>>>,
     typed: Option<ChildStdin>,
     stop: Arc<AtomicBool>,
 }
@@ -147,10 +158,10 @@ impl Live {
             let _ = child.wait();
             return None;
         }
-        let live = Live { seen: Arc::default(), typed: child.stdin.take(), stop: Arc::default() };
-        let (seen, stop) = (live.seen.clone(), live.stop.clone());
+        let live = Live { seen: Arc::default(), stops: Arc::default(), typed: child.stdin.take(), stop: Arc::default() };
+        let (seen, stops, stop) = (live.seen.clone(), live.stops.clone(), live.stop.clone());
         std::thread::spawn(move || {
-            let end = watch(&mut child, &job, &seen, &stop, Arc::new(wake));
+            let end = watch(&mut child, &job, &seen, &stops, &stop, Arc::new(wake));
             // (its folder goes first: once it is over, nothing of it is left)
             let _ = child.wait();
             drop((job, folder));
@@ -166,6 +177,11 @@ impl Live {
         let mut s = lock(&self.seen).clone();
         s.out = s.out.replace(HERE, "");
         s
+    }
+
+    /// Where it went, line by line (once it is over).
+    pub fn stops(&self) -> Vec<Stop> {
+        std::mem::take(&mut *lock(&self.stops))
     }
 
     /// What you typed when it asked.
@@ -192,7 +208,7 @@ impl Drop for Live {
 }
 
 /// Follows it to its end.
-fn watch<W: Fn() + Send + Sync + 'static>(child: &mut Child, job: &Job, seen: &Arc<Mutex<Seen>>, stop: &AtomicBool, wake: Arc<W>) -> (End, Arc<W>) {
+fn watch<W: Fn() + Send + Sync + 'static>(child: &mut Child, job: &Job, seen: &Arc<Mutex<Seen>>, stops: &Arc<Mutex<Vec<Stop>>>, stop: &AtomicBool, wake: Arc<W>) -> (End, Arc<W>) {
     let much = Arc::new(AtomicBool::new(false));
     let reader = child.stdout.take().map(|mut out| {
         let (seen, much, wake) = (seen.clone(), much.clone(), wake.clone());
@@ -231,7 +247,7 @@ fn watch<W: Fn() + Send + Sync + 'static>(child: &mut Child, job: &Job, seen: &A
     });
     let told: Arc<Mutex<Option<End>>> = Arc::default();
     let teller = child.stderr.take().map(|err| {
-        let (seen, told, wake) = (seen.clone(), told.clone(), wake.clone());
+        let (seen, stops, told, wake) = (seen.clone(), stops.clone(), told.clone(), wake.clone());
         std::thread::spawn(move || {
             use std::io::BufRead;
             let mut err = std::io::BufReader::new(err);
@@ -246,6 +262,14 @@ fn watch<W: Fn() + Send + Sync + 'static>(child: &mut Child, job: &Job, seen: &A
                 if v["asks"] == true {
                     lock(&seen).asks = true;
                     wake();
+                } else if let Some(s) = v["stop"].as_array() {
+                    let word = |x: &serde_json::Value| x.as_str().unwrap_or("").to_string();
+                    let boxes = s.get(2).and_then(|b| b.as_array()).into_iter().flatten().map(|b| (word(&b[0]), word(&b[1]))).collect();
+                    let mut all = lock(&stops);
+                    // (your program could write such lines itself: no more than the helper sends)
+                    if all.len() < 400 {
+                        all.push(Stop { line: s.first().and_then(|n| n.as_u64()).unwrap_or(0) as usize, inside: s.get(1).map(word).unwrap_or_default(), boxes });
+                    }
                 } else if v["done"] == true {
                     *lock(&told) = Some(End::Done);
                 } else if let Some(kind) = v["kind"].as_str() {
@@ -438,7 +462,7 @@ mod tests {
         assert_eq!(ids.len(), all.len());
         let no = AtomicBool::new(false);
         std::thread::scope(|s| {
-            for part in all.chunks(8) {
+            for part in all.chunks(10) {
                 let (py, no) = (&py, &no);
                 s.spawn(move || {
                     for step in part {
@@ -458,6 +482,27 @@ mod tests {
         l.answer("Zoé");
         let s = wait(&l, |s| s.end.is_some());
         assert_eq!((s.out.as_str(), s.end), ("Who? Zoé\nHé Zoé\n", Some(End::Done)));
+    }
+
+    #[test]
+    fn remembers_every_line() {
+        let Some(py) = find() else { return };
+        let go = |code: &str| {
+            let l = Live::start(&py, code, "", false, || {}).unwrap();
+            let end = wait(&l, |s| s.end.is_some()).end.unwrap();
+            (l.stops(), end)
+        };
+        let (s, _) = go("a = 1\nfor n in [5, 6]:\n    a = a + n\n");
+        assert_eq!(s.iter().map(|x| x.line).collect::<Vec<_>>(), [1, 2, 3, 2, 3, 2, 0]);
+        assert_eq!(s.last().unwrap().boxes, [("a".to_string(), "12".to_string()), ("n".into(), "6".into())]);
+        let (s, _) = go("class Pet:\n    def __init__(self):\n        self.name = 'Mo'\n    def __repr__(self):\n        print('no')\n        return 'x'\np = Pet()\ndef f(x):\n    return x\nf([p])\n");
+        assert!(s.iter().any(|x| x.inside == "f" && x.boxes == [("x".to_string(), "[a Pet]".to_string())]), "{s:?}");
+        assert!(s.last().unwrap().boxes.contains(&("p".into(), "Pet: name = 'Mo'".into())));
+        // one that never ends still shows how it began; one that breaks, up to there
+        let (s, end) = go("n = 0\nwhile True:\n    n = n + 1\n");
+        assert_eq!((s.len(), end), (300, End::Slow));
+        let (s, _) = go("a = 1\nprint(b)\n");
+        assert_eq!(s.last().unwrap().line, 2);
     }
 
     #[test]

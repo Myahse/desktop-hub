@@ -48,11 +48,13 @@ English or French sentence and says what you want and which words are the thing,
 name, what to note and when; plain code does the rest.
 
 **Talking** (`src/banter.rs`): when the writing brain is there (a one-time 1.2 GB download, also used to
-fix your writing; "learn to talk" asks for it), he answers what is no order with it: about 4 seconds, on
+fix your writing; "learn to talk" asks for it), he answers what is no order with it: about 3 seconds, on
 the processor, nothing leaves the PC. It has no hands: only the code above ever does something, and
 sentences where it claims to have done something are dropped. What you say about your life is kept in
 `%APPDATA%\MomoPet\told.json` (the last 40, nothing that looks like a secret); "what do you know about me"
-shows it, "forget what I told you" or *Clear chat* erases it. Names, dates and numbers he offers to look up.
+shows it, "forget what I told you" or *Clear chat* erases it. He gets only what
+has to do with your sentence, never the whole talk: with more he mixes things up. Answers that repeat,
+echo you or make no sense are thrown away and he tries once more. Names, dates and numbers he offers to look up.
 
 **How it is made** (`brain/`): `sentences.py` makes up training sentences, `train.py` trains (two small
 GRU layers over pieces of words) and writes `momo.brain`, `exam.txt` is 221 sentences written by hand

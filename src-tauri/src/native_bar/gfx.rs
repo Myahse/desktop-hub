@@ -82,6 +82,8 @@ pub struct Gfx {
     formats: HashMap<(u32, u32, bool), IDWriteTextFormat>,
     svgs: HashMap<(&'static str, u32), Option<ID2D1SvgDocument>>,
     svg_docs: HashMap<u64, Option<ID2D1SvgDocument>>,
+    /// Pictures of wireless devices (small ones for lists, big ones for the card).
+    devices: HashMap<(crate::device_art::Look, String, bool, bool), Option<ID2D1Bitmap1>>,
     /// Text laid out already: shaping text is the costliest part of a frame, and the
     /// same labels are drawn every frame. Keyed by (text, format, box size).
     layouts: std::cell::RefCell<HashMap<(String, usize, u32, u32), IDWriteTextLayout>>,
@@ -860,7 +862,7 @@ impl Gfx {
                 )
                 .ok()
                 .map(|style| style.into());
-            Ok(Self { _device: shared, factory, dc, dwrite, wic, dcomp, formats: HashMap::new(), svgs: HashMap::new(), svg_docs: HashMap::new(), layouts: Default::default(), solids: Default::default(), stop_sets: Default::default(), round, side: None,
+            Ok(Self { _device: shared, factory, dc, dwrite, wic, dcomp, formats: HashMap::new(), svgs: HashMap::new(), svg_docs: HashMap::new(), devices: HashMap::new(), layouts: Default::default(), solids: Default::default(), stop_sets: Default::default(), round, side: None,
                 small: None, grain: None })
         }
     }
@@ -891,6 +893,31 @@ impl Gfx {
             dc5.DrawSvgDocument(doc);
             dc.SetTransform(&base);
         }
+    }
+
+    /// The picture of a wireless device, in a square of `size` DIPs at `x, y`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn device(&mut self, dc: &ID2D1DeviceContext, look: crate::device_art::Look, name: &str, case: bool, x: f32, y: f32, size: f32, opacity: f32) {
+        let small = size <= 44.0;
+        let key = (look, name.to_string(), case, small);
+        if !self.devices.contains_key(&key) {
+            if self.devices.len() >= 16 {
+                self.devices.clear();
+            }
+            let made = self.decode_max(&crate::device_art::picture(look, name, case), if small { 88 } else { 288 });
+            self.devices.insert(key.clone(), made);
+        }
+        let Some(Some(pic)) = self.devices.get(&key) else { return };
+        // (a picture of yours needn't be square)
+        let s = unsafe { pic.GetSize() };
+        let k = size / s.width.max(s.height).max(1.0);
+        let (w, h) = (s.width * k, s.height * k);
+        Self::draw_bitmap(dc, pic, rect(x + (size - w) / 2.0, y + (size - h) / 2.0, w, h), opacity, None);
+    }
+
+    /// Lets go of the big ones (the card is gone).
+    pub fn devices_done(&mut self) {
+        self.devices.retain(|k, _| k.3);
     }
 
     /// Draws any SVG markup (with its own viewBox) into `w`×`h` DIPs at `x, y`. Documents are

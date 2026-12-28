@@ -7,6 +7,7 @@ mod code;
 mod commands;
 mod connections;
 mod db;
+mod device_art;
 pub mod feed_service;
 mod game;
 mod game_mode;

@@ -1,4 +1,4 @@
-//! Learning Python from zero: eight chapters of five small steps. Each step explains one thing,
+//! Learning Python from zero: chapters of five small steps, then projects (`more.rs`). Each step explains one thing,
 //! shows it, and asks for a few lines. What is right is decided by running: your program must
 //! say what the model answer says, for the same input, and use what the step is about.
 
@@ -23,18 +23,23 @@ pub struct Step {
     pub free: bool,
     pub hints: [&'static str; 2],
     pub answer: &'static str,
+    /// goes on with the program you wrote in the step before (`start` is what it could look like)
+    pub carry: bool,
 }
 
 pub struct Chapter {
     pub title: &'static str,
+    /// one program that grows, step by step
+    pub project: bool,
     pub steps: &'static [Step],
 }
 
-const NONE: Step = Step { id: "", title: "", text: "", shows: "", task: "", start: "", must: &[], typed: &[], tries: "", free: false, hints: ["", ""], answer: "" };
+pub const NONE: Step = Step { id: "", title: "", text: "", shows: "", task: "", start: "", must: &[], typed: &[], tries: "", free: false, hints: ["", ""], answer: "", carry: false };
 
 pub const CHAPTERS: &[Chapter] = &[
     Chapter {
         title: "Hello, computer",
+        project: false,
         steps: &[
             Step {
                 id: "hello",
@@ -101,6 +106,7 @@ pub const CHAPTERS: &[Chapter] = &[
     },
     Chapter {
         title: "Boxes with names",
+        project: false,
         steps: &[
             Step {
                 id: "variable",
@@ -167,6 +173,7 @@ pub const CHAPTERS: &[Chapter] = &[
     },
     Chapter {
         title: "Numbers",
+        project: false,
         steps: &[
             Step {
                 id: "math",
@@ -234,6 +241,7 @@ pub const CHAPTERS: &[Chapter] = &[
     },
     Chapter {
         title: "Choices",
+        project: false,
         steps: &[
             Step {
                 id: "if",
@@ -304,6 +312,7 @@ pub const CHAPTERS: &[Chapter] = &[
     },
     Chapter {
         title: "Again and again",
+        project: false,
         steps: &[
             Step {
                 id: "for",
@@ -369,6 +378,7 @@ pub const CHAPTERS: &[Chapter] = &[
     },
     Chapter {
         title: "Lists",
+        project: false,
         steps: &[
             Step {
                 id: "list",
@@ -434,6 +444,7 @@ pub const CHAPTERS: &[Chapter] = &[
     },
     Chapter {
         title: "Your own orders",
+        project: false,
         steps: &[
             Step {
                 id: "def",
@@ -503,6 +514,7 @@ pub const CHAPTERS: &[Chapter] = &[
     },
     Chapter {
         title: "Real little programs",
+        project: false,
         steps: &[
             Step {
                 id: "dict",
@@ -558,7 +570,7 @@ pub const CHAPTERS: &[Chapter] = &[
             Step {
                 id: "words",
                 title: "Count the words",
-                text: "The last step. text.split() cuts a text into a list of words. With a dictionary you can count each one: this is how search engines began.\n\nAfter this you can write programs of your own. Free play is waiting for you.",
+                text: "text.split() cuts a text into a list of words. With a dictionary you can count each one: this is how search engines began.\n\nAfter this you can write programs of your own. The projects are waiting for you.",
                 shows: "counts = {}\ncounts[\"hi\"] = counts.get(\"hi\", 0) + 1",
                 task: "Make a function called count_words that takes a text and gives back a dictionary with how often each word is there.",
                 start: "def count_words(text):\n    counts = {}\n    \n",
@@ -570,6 +582,14 @@ pub const CHAPTERS: &[Chapter] = &[
             },
         ],
     },
+    super::more::WORDS,
+    super::more::ERRORS,
+    super::more::LISTS,
+    super::more::THINGS,
+    super::more::HANGMAN,
+    super::more::SECRETS,
+    super::more::HUNT,
+    super::more::NOUGHTS,
 ];
 
 /// Every step in order, with its chapter.
