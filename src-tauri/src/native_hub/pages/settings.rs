@@ -13,6 +13,11 @@ static BACKUP_NOTE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(Non
 /// Something changed from a worker: read the settings again.
 static RELOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The settings were changed somewhere else.
+pub fn reload() {
+    RELOAD.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
 fn backup_note(s: String) {
     if let Ok(mut n) = BACKUP_NOTE.lock() {
         *n = Some(s);
@@ -44,13 +49,14 @@ const ISLAND: [(&str, &str, &str, bool); 4] = [
     ("islandWeather", "Weather and rain alerts", "Uses the weather city, or this PC's location (rounded)", true),
 ];
 
-const LOOK: [(&str, &str, &str, bool); 8] = [
+const LOOK: [(&str, &str, &str, bool); 9] = [
     ("hubGlass", "Glass windows", "The Hub, Music, Games and Tasks let your desktop show through", true),
     ("musicOpens", "Open Music when a song plays", "Closed, it stays closed until the music stops", true),
     ("ambient", "Music colours", "The bar glows in the album's colours", true),
     ("lyrics", "Live lyrics", "In the island and the player", true),
+    ("lyricDesk", "Lyrics on the desktop", "Behind your icons while a song plays; then your wallpaper is back", true),
     ("reserve", "Keep windows above the bar", "Maximized windows stop above it", true),
-    ("sleepScreen", "Music sleep screen", "The lyrics, big on black, after 5 minutes away", true),
+    ("sleepScreen", "Music sleep screen", "The lyrics, full screen, after 5 minutes away", true),
     ("snow", "Snow on the desktop", "Piles up on icons and the taskbar. By itself 1 Dec – 6 Jan", true),
     ("lights", "Christmas lights", "Along the taskbar, blinking with the music. By itself 1 Dec – 6 Jan", true),
 ];
@@ -181,8 +187,23 @@ impl Settings {
             self.save(ctx.app, "corners", serde_json::Value::Array(list));
         }
 
+        // —— the big lyrics: one style, or all in turn ——
+        let words = rect(a.left, left.bottom.max(right.bottom) + 18.0, a.right - a.left, 96.0);
+        ui.card(words, 18.0, false);
+        ui.text("Lyrics style", rect(words.left + 18.0, words.top + 14.0, 300.0, 20.0), 14.5, 700, th::TEXT);
+        ui.text("On the desktop, in Music and on the sleep screen. Follow the song: its words, colours and beat choose the look.", rect(words.left + 18.0, words.top + 36.0, words.right - words.left - 36.0, 18.0), 11.5, 500, th::MUTED);
+        let mut x = words.left + 18.0;
+        for (i, name) in crate::lyric_styles::NAMES.iter().enumerate() {
+            let w = ui.width(name, 13.0, 600) + 28.0;
+            if ui.button(rect(x, words.top + 56.0, w, 30.0), name, if crate::lyric_styles::choice() == i { Btn::Primary } else { Btn::Ghost }) {
+                crate::lyric_styles::choose(i);
+                self.save(ctx.app, "lyricStyle", serde_json::Value::String(crate::lyric_styles::key(i).into()));
+            }
+            x += w + 8.0;
+        }
+
         // —— screens: which one the taskbar and island are on ——
-        let scr = rect(a.left, left.bottom.max(right.bottom) + 18.0, a.right - a.left, 96.0);
+        let scr = rect(a.left, words.bottom + 18.0, a.right - a.left, 96.0);
         ui.card(scr, 18.0, false);
         ui.text("Screens", rect(scr.left + 18.0, scr.top + 14.0, 300.0, 20.0), 14.5, 700, th::TEXT);
         let screens = unsafe { windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(windows::Win32::UI::WindowsAndMessaging::SM_CMONITORS) }.max(1) as usize;
@@ -275,13 +296,10 @@ impl Settings {
         let momo = rect(a.left, top, half, 128.0);
         ui.card(momo, 18.0, false);
         ui.text("Momo's brain", rect(momo.left + 18.0, momo.top + 14.0, half - 36.0, 20.0), 14.5, 700, th::TEXT);
-        ui.para_lines("He thinks on this PC only. Set it up once; he downloads what fits your PC.", momo.left + 18.0, momo.top + 38.0, half - 36.0, 11.5, 500, th::MUTED, 2);
-        if ui.button(rect(momo.left + 18.0, momo.bottom - 48.0, 160.0, 34.0), "Give Momo a brain", Btn::Ghost) {
-            crate::momo_link::send("brain_setup");
-            self.note = Some(if self.momo { "Momo is on it: look at his bubble".into() } else { "Turn Momo on first (Desktop card)".into() });
-        }
-        if ui.button(rect(momo.left + 186.0, momo.bottom - 48.0, 170.0, 34.0), "What he remembers", Btn::Ghost) {
+        ui.para_lines("A small brain of his own, inside him: nothing to install, no internet, all on this PC.", momo.left + 18.0, momo.top + 38.0, half - 36.0, 11.5, 500, th::MUTED, 2);
+        if ui.button(rect(momo.left + 18.0, momo.bottom - 48.0, 170.0, 34.0), "What he remembers", Btn::Ghost) {
             crate::momo_link::send("memory");
+            self.note = (!self.momo).then(|| "Turn Momo on first (Desktop card)".into());
         }
 
         let upd = rect(a.left + half + 18.0, top, half, 128.0);

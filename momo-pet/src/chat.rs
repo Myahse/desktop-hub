@@ -29,6 +29,35 @@ static MIC: [AtomicI32; 4] = [AtomicI32::new(0), AtomicI32::new(0), AtomicI32::n
 static MIC_FONT: AtomicIsize = AtomicIsize::new(0);
 /// the mic button is held down
 static MIC_HELD: AtomicBool = AtomicBool::new(false);
+/// Answers to click, when he asks something: what stands on it, and where it is.
+static CHOICES: std::sync::Mutex<Vec<(String, RECT)>> = std::sync::Mutex::new(Vec::new());
+static PICKED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn choice_at(x: i32, y: i32) -> Option<String> {
+    let c = CHOICES.lock().ok()?;
+    c.iter().find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|c| c.0.clone())
+}
+
+/// A question of his is open (buttons only then: not under a list, nor under old talk).
+fn asking() -> bool {
+    crate::care::waiting() || crate::tasks::waiting()
+}
+
+/// The answers his question takes: "(yes / no)" at its end, or a numbered list.
+fn answers(text: &str) -> Vec<String> {
+    let big = |s: &str| {
+        let mut c = s.chars();
+        c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+    };
+    if let Some(i) = text.trim_end().strip_suffix(')').and_then(|t| t.rfind('(').map(|i| (t, i))).map(|(t, i)| &t[i + 1..]) {
+        if i.starts_with("yes / ") || i.starts_with("oui / ") {
+            return i.split(" / ").map(big).collect();
+        }
+    }
+    let n = (1..=5).take_while(|n| text.contains(&format!("\n{n}. "))).count();
+    if n >= 2 { (1..=n).map(|n| n.to_string()).collect() } else { vec![] }
+}
+
 const READY: &str = "Enter to send \u{00B7} hold the mic to talk";
 
 fn mic_rect() -> RECT {
@@ -112,10 +141,41 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 DrawTextW(dc, &mut g, &mut mr, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
                 SelectObject(dc, of);
             }
+            let round = 14 * GetDpiForSystem() as i32 / 96;
+            for (label, r) in CHOICES.lock().map(|c| c.clone()).unwrap_or_default() {
+                // yes stands out, the others are like the input
+                let (fill, ink) = if matches!(label.as_str(), "Yes" | "Oui") { (ACCENT, BG) } else { (FIELD, TEXT) };
+                let b = CreateSolidBrush(rgb(fill));
+                let p = CreatePen(PS_SOLID, 1, rgb(fill));
+                let (ob, op) = (SelectObject(dc, b.into()), SelectObject(dc, p.into()));
+                let _ = RoundRect(dc, r.left, r.top, r.right, r.bottom, round, round);
+                SelectObject(dc, ob);
+                SelectObject(dc, op);
+                let _ = DeleteObject(b.into());
+                let _ = DeleteObject(p.into());
+                let of = SelectObject(dc, HGDIOBJ(TITLE_FONT.load(Ordering::Relaxed) as _));
+                SetTextColor(dc, rgb(ink));
+                let mut t: Vec<u16> = label.encode_utf16().collect();
+                let mut tr = r;
+                DrawTextW(dc, &mut t, &mut tr, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+                SelectObject(dc, of);
+            }
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
-        WM_MOUSEACTIVATE => LRESULT(MA_ACTIVATE as isize),
+        // (a click on an answer leaves the keyboard where you are working)
+        WM_MOUSEACTIVATE => {
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            let _ = ScreenToClient(hwnd, &mut p);
+            LRESULT(if choice_at(p.x, p.y).is_some() { MA_NOACTIVATE } else { MA_ACTIVATE } as isize)
+        }
+        WM_LBUTTONDOWN if choice_at((lp.0 & 0xffff) as i16 as i32, ((lp.0 >> 16) & 0xffff) as i16 as i32).is_some() => {
+            if let Ok(mut p) = PICKED.lock() {
+                *p = choice_at((lp.0 & 0xffff) as i16 as i32, ((lp.0 >> 16) & 0xffff) as i16 as i32);
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONDOWN if {
             let (x, y) = ((lp.0 & 0xffff) as i16 as i32, ((lp.0 >> 16) & 0xffff) as i16 as i32);
             let m = mic_rect();
@@ -143,6 +203,10 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             let _ = GetCursorPos(&mut p);
             let _ = ScreenToClient(hwnd, &mut p);
             let m = mic_rect();
+            if (wp.0 as isize) == hwnd.0 as isize && choice_at(p.x, p.y).is_some() {
+                let _ = SetCursor(LoadCursorW(None, IDC_HAND).ok());
+                return LRESULT(1);
+            }
             if (wp.0 as isize) == hwnd.0 as isize && p.x >= m.left && p.x < m.right && p.y >= m.top && p.y < m.bottom {
                 let _ = SetCursor(LoadCursorW(None, IDC_HAND).ok());
                 return LRESULT(1);
@@ -269,6 +333,9 @@ impl Chat {
 
     /// The line under the bubble: the setup's progress, or back to the usual hint ("").
     pub fn progress(&self, h: &str) {
+        if !h.is_empty() && HINT.lock().is_ok_and(|s| *s == h) {
+            return;
+        }
         if h.is_empty() {
             self.set_hint(if self.waiting { "thinking\u{2026}" } else { READY });
         } else {
@@ -282,6 +349,46 @@ impl Chat {
         }
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), None, true);
+        }
+    }
+
+    /// Puts these answers under the talk (none: they go away).
+    fn choices(&self, all: Vec<String>) {
+        let dpi = unsafe { GetDpiForSystem() } as i32;
+        let s = |v: i32| v * dpi / 96;
+        let row = if all.is_empty() { 0 } else { s(38) };
+        let (n, gap) = (all.len().max(1) as i32, s(8));
+        let w = (self.size.0 - s(24) - gap * (n - 1)) / n;
+        let top = self.size.1 - s(50) - s(32);
+        if let Ok(mut c) = CHOICES.lock() {
+            if c.is_empty() && all.is_empty() {
+                return;
+            }
+            *c = all
+                .into_iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    let x = s(12) + i as i32 * (w + gap);
+                    (l, RECT { left: x, top, right: x + w, bottom: top + s(30) })
+                })
+                .collect();
+        }
+        unsafe {
+            let _ = SetWindowPos(self.log, None, 0, 0, self.size.0 - s(18), self.size.1 - s(34) - s(52) - row, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            let _ = InvalidateRect(Some(self.hwnd), None, true);
+        }
+    }
+
+    /// The answer you clicked.
+    pub fn picked(&self) -> Option<String> {
+        PICKED.lock().ok()?.take()
+    }
+
+    /// Talking with the shortcut held down, as with the mic button.
+    pub fn hold(&self, on: bool) {
+        if MIC_HELD.swap(on, Ordering::Relaxed) != on {
+            crate::voice::listen(on);
+            self.set_hint(if on { "listening\u{2026} let go when you're done" } else { "hmm, let me see\u{2026}" });
         }
     }
 
@@ -300,6 +407,7 @@ impl Chat {
         if !self.shown.is_empty() {
             self.shown.push_str("\r\n\r\n");
         }
+        self.choices(if who == "Momo:" && asking() { answers(text) } else { vec![] });
         let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
         self.shown.push_str(&format!("{who}  {text}"));
         // keep the bubble's text short
@@ -315,9 +423,9 @@ impl Chat {
     pub fn show(&mut self, feet: (f32, f32), height: f32, focus: bool) {
         if self.shown.is_empty() {
             let greet = if crate::brain::watching() {
-                "Hi! I'm here. Ask me anything, or tell me what to remember. Say \"notes\" to see what I've written down."
+                "Hi! I'm here. Tell me what to do, or what to remember (\"notes\" shows it all). I can carry your files too: \"move report.pdf to Documents\", \"zip the folder School\"."
             } else {
-                "Hi! I'm here. Ask me anything, or tell me what to remember."
+                "Hi! I'm here. Tell me what to do, or what to remember. I can carry your files too: \"move report.pdf to Documents\", \"zip the folder School\"."
             };
             self.add("Momo:", greet);
         }
@@ -334,6 +442,8 @@ impl Chat {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             }
         }
+        // (what was added while it was away: a hidden box doesn't scroll)
+        self.refresh();
     }
 
     pub fn hide(&mut self) {
@@ -397,11 +507,6 @@ impl Chat {
             return;
         }
         self.add("You:", text);
-        // "yes" to setting up his brain
-        if crate::setup::OFFERED.load(std::sync::atomic::Ordering::SeqCst) && crate::setup::is_yes(text) {
-            crate::setup::start();
-            return;
-        }
         let low = text.to_lowercase();
         let low = low.trim_matches(|c: char| !c.is_alphanumeric());
         if matches!(low, "notes" | "my notes" | "show notes" | "reminders" | "list" | "todo" | "todos") {
@@ -459,12 +564,23 @@ impl Chat {
         self.history.clear();
         save_history(&self.history);
         self.shown.clear();
+        self.choices(vec![]);
         self.refresh();
     }
 
     /// his ears are done: back to the usual hint
     pub fn ready(&self) {
         self.set_hint(if self.waiting { "thinking\u{2026}" } else { READY });
+    }
+
+    /// how an errand went: kept in the talk
+    pub fn tell_kept(&mut self, text: &str) {
+        self.reply_quiet(text);
+    }
+
+    /// your last words (for the language he speaks)
+    pub fn last_said(&self) -> &str {
+        self.history.iter().rev().filter(|h| h.0 == "user" && h.1.split_whitespace().count() > 1).map(|h| h.1.as_str()).next().unwrap_or("")
     }
 
     /// something he wants to tell you (a reminder, a note he took)
@@ -496,5 +612,18 @@ fn save_history(h: &[(String, String)]) {
         if std::fs::write(&tmp, t).is_ok() {
             let _ = std::fs::rename(&tmp, &p);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn questions_come_with_their_answers() {
+        assert_eq!(answers("Shall I? (yes / no / always)"), ["Yes", "No", "Always"]);
+        assert_eq!(answers("J'y vais ? (oui / non)"), ["Oui", "Non"]);
+        assert_eq!(answers("Which one?\n1. a\n2. b\n3. c"), ["1", "2", "3"]);
+        assert!(answers("All good (for now)").is_empty() && answers("ok").is_empty());
     }
 }

@@ -142,18 +142,26 @@ fn drain(s: &mut TcpStream) {
 }
 
 /// Listens for Momo's notes and reminders and shows them in the island (started once).
-pub fn listen() {
+pub fn listen(app: &tauri::AppHandle) {
     static ON: AtomicBool = AtomicBool::new(false);
     if ON.swap(true, Ordering::SeqCst) {
         return;
     }
-    let _ = std::thread::Builder::new().name("momo-notes".into()).spawn(|| loop {
+    let app = app.clone();
+    let _ = std::thread::Builder::new().name("momo-notes".into()).spawn(move || loop {
         if let Some(mut s) = connect() {
             // Momo pings every 25 s: a minute of silence means he is gone
             let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
             if write_text(&mut s, r#"{"event":"subscribe"}"#).is_ok() {
                 while let Some(text) = read_text(&mut s) {
                     let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+                    // you asked him how the PC is, or said yes to closing something
+                    #[cfg(windows)]
+                    if v["check"] == true || v["close"].is_array() {
+                        let app = app.clone();
+                        std::thread::spawn(move || crate::background::for_momo(&app, &v));
+                        continue;
+                    }
                     let Some(n) = v.get("island") else { continue };
                     let title = n["title"].as_str().unwrap_or("Momo");
                     let body = n["body"].as_str().unwrap_or("");

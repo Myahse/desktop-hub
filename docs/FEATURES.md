@@ -83,7 +83,7 @@ A pixel-art red panda who walks on the taskbar and your windows, naps, dances to
 music, runs over when a message comes in, hides in folders, and can be picked up and
 thrown. Turn him on with the **Shijima** widget → **Let them out**. He hides during games.
 
-**His brain (optional, on your own PC):**
+**His brain (his own, inside him):**
 
 | Feature | How it works |
 |---|---|
@@ -93,9 +93,8 @@ thrown. Turn him on with the **Shijima** widget → **Let them out**. He hides d
 | **Memory page** | Right-click → **What I remember…**: edit, finish or delete notes, clear the chat. |
 | **Nudges** | After 1 h 40 of work without a break, he asks you to stretch. |
 
-Nothing leaves your computer: the AI runs locally through Ollama. Right-click Momo →
-**Give Momo a brain…** sets it all up out of sight (installs Ollama quietly if it's missing, wakes it hidden, downloads a model that fits
-the PC, shows the progress); see the README.
+Nothing leaves your computer: Momo thinks with a small model of his own, made and trained for
+him, inside the app. Nothing to install or download, no account, no internet.
 
 ## Light on the PC
 
@@ -176,6 +175,34 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 
 - **Low-memory warning** in the island: when free RAM stays under 3 GB (a tenth of the RAM on smaller PCs), it says how much is left and which app uses the most; click it to free some. At most every 15 minutes, never over a full-screen app.
 
+## New in 0.3.25
+
+- **The lyrics are your desktop**: while a music app plays, the song's words move behind your
+  icons and widgets, like a film made for that song. Your wallpaper is never touched: it is back
+  a few seconds after the music stops. Nothing is drawn while a window covers the desktop, in a
+  game, or on battery saver. Hub → Settings → Look → Lyrics on the desktop turns it off.
+- **Every song looks different**: the look follows the song. Its cover gives the colours, its
+  words, pace and loudness choose the look of each verse, and the chorus looks the same each
+  time it comes back. Five looks, also in the Music window and on the music sleep screen:
+  **Poster** (huge slanted 3D words over the cover), **Tunnel** (the sung word is big, the ones
+  before it shrink away), **Split colour** (two flat colours, the line between them swings on
+  each word), **Shape** (words packed into a turning block) and **Handwritten** (a clean line,
+  its key words circled, with small drawings). Hub → Settings → Lyrics style locks one; so does
+  the palette button in the Music window.
+
+- **Momo is your assistant now**: tell him what to do with your files, in English or French, by typing, with the mic, or from "Ask Momo": "move report.pdf to Documents", "zip the folder School", "put all the PDFs from Downloads in a folder Invoices", "find my budget", "open Spotify". Move, copy, rename, zip, unzip, new folder, delete, find, open.
+- **You see him do it**: the two folders open side by side, he runs to the file, takes it on his head, carries it over and puts it down. To zip something he jumps on it.
+- **Every job has its own act**: he hammers a zip together, unpacks with a wand and confetti, writes a new name with a pencil, builds a new folder, throws what you delete into a bin, and sweeps with a broom while the files fly.
+- **Tidy a folder**: "tidy my downloads" sorts the loose files into Pictures, Documents, Videos, Music, Archives and Apps, after your yes. Folders and shortcuts stay; "undo" puts everything back.
+- **More he can do**: timers with a countdown over his head, volume, pause / play / next song, a screenshot, show the desktop, lock the PC, a check-up of battery, memory and disk.
+- **He looks after the PC**: when apps you aren't using sit in the background and hold memory, he comes and asks: "Shall I close them?", with what stops without them. Click Yes, No (he leaves it for a day) or Always. "What's using my RAM?", "why is my PC slow?" or right-click → Check my PC asks him now. He never offers Windows, protection, file sync, your work tools or the laptop's own tools, and only mentions what works hard with no window.
+- **Call him from anywhere**: Ctrl+Alt+A and he comes to your screen, ready to type to; keep the keys down and talk instead. His questions have buttons to click.
+- **A brain of his own**: Momo no longer needs Ollama or a 5 GB download. A small model made and trained for him, in English and French, lives inside the app and reads a sentence in about a millisecond. He understands what to do, notes, reminders and small talk, and says so when something is beyond him.
+- **He lives in the computer**: he notices the power cord, a low battery, the network, a busy processor, a new hour, something copied (never what) and catches your downloads in a box. When nothing happens he sweeps, codes, fishes, gardens, blows bubbles, flies a kite, does magic, or watches the stars at night.
+- **Screen reading is off on a new install** until you turn it on (right-click Momo). A choice you already made stays.
+- **Careful with your things**: nothing is ever overwritten, deleting is always the Recycle Bin and only after your yes, he asks when several files fit, "undo" takes the last thing back and "stop" stops him. Windows, programs and app data are off limits.
+- Web pages can no longer talk to Momo's local port; only apps on this PC can.
+
 ## New in 0.3.24
 
 - **No more white sheet over dark apps**: the glass of the taskbar, its panels, the island, the Hub and Tasks now suits the app behind it: dark with white writing over a dark one, light with dark writing over a bright one.
@@ -232,7 +259,7 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 - **Music** has its own window (open it from the Hub's list, the taskbar's music card, the tray menu, or by typing "music" in the search): the album's colours fill the page, with a tall clock and the lyrics popping in word by word, big and glowing. At the left, your songs heard lately (or Spotify's queue, once Spotify is connected). The search button opens the covers, standing in a row that turns: the artist's albums, or whatever you type. The player at the bottom has the source (Spotify, YouTube Music, SoundCloud, Apple Music, Amazon Music, Deezer, your own files), the volume of each app and the outputs. It can fill the whole screen, with light along the edges that moves with the sound; Esc comes back.
 - **What a click on a song does**: your own files play right away. With Spotify connected (Premium), the song starts there; otherwise the source opens at that song. Covers and searches come from Apple's public music catalogue, which gets the words typed or the song's title and artist.
 - **Your files keep playing** when the Hub closes, and the keyboard's media keys, the island and the taskbar control them.
-- **Music sleep screen**: away for 5 minutes with a music app playing, the screen turns black with the clock and the lyrics. Any key or the mouse puts it away. The moon in the player opens it now; Hub → Settings → Look turns it off. Never over a video, a game or a full-screen app.
+- **Music sleep screen**: away for 5 minutes with a music app playing, the song's words fill the screen, with the hour in the corner. Any key or the mouse puts it away. The moon in the player opens it now; Hub → Settings → Look turns it off. Never over a video, a game or a full-screen app.
 - **Games center** (Hub → Games): the game going now, your whole library to search and start, this week's play time, game boost, controllers, Steam friends, free games, clips and freeing RAM.
 - **Tasks center** (Hub → Tasks): your to-dos (the same list as the To-do widget), the open apps with the RAM each one uses (switch, minimize, close), and the apps used lately, to open them again.
 - **It remembers what you use**: apps, songs and games, with when and how long. On this PC only, names and times, never window titles; the Tasks page pauses it or forgets it all.

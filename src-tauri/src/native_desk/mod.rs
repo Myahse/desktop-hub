@@ -335,6 +335,8 @@ mod imp {
         app_menu: Option<(String, f32, f32)>,
         app_drag: Option<(String, f32, f32, bool)>,
         last_click: Option<(String, Instant)>,
+        /// The lyrics on the desktop: there, and light.
+        words: Option<bool>,
         launching: Option<(String, Instant)>,
         /// Apps just dropped from the taskbar, gliding from the drop point into their
         /// cell: id → (start cell origin x, y, when).
@@ -424,6 +426,7 @@ mod imp {
                 app_drag: None,
                 last_click: None,
                 launching: None,
+                words: None,
                 arriving: HashMap::new(),
             };
             DESK.with(|d| *d.borrow_mut() = Some(desk));
@@ -478,7 +481,8 @@ mod imp {
             if progman.0.is_null() {
                 return;
             }
-            let above = GetWindow(progman, GW_HWNDPREV).ok();
+            // (the lyrics lie between this window and the wallpaper)
+            let above = GetWindow(progman, GW_HWNDPREV).ok().and_then(|a| if a.0 as isize == crate::lyric_desk::window() { GetWindow(a, GW_HWNDPREV).ok() } else { Some(a) });
             match above {
                 Some(a) if a == hwnd => {}
                 Some(a) if !a.0.is_null() => {
@@ -950,7 +954,11 @@ mod imp {
             let (ix, iy) = if padded { (x + PAD_X, y + PAD_Y) } else { (x, y) };
             let (iw, ih) = if padded { (w - 2.0 * PAD_X, h - 2.0 * PAD_Y) } else { (w, h) };
             let clipped = glass && self.gfx.push_rounded_clip(dc, rounded(card, RADIUS));
-            unsafe { dc.SetTransform(&(Matrix3x2::translation(ix, iy) * base)) };
+            // white on the light paper of some lyrics: it gets a shadow all round
+            let shade = if !glass && crate::lyric_desk::bright() == Some(true) { self.gfx.record() } else { None };
+            let onto = dc;
+            let dc = shade.as_ref().map_or(dc, |s| &s.1);
+            unsafe { dc.SetTransform(&if shade.is_some() { Matrix3x2::identity() } else { Matrix3x2::translation(ix, iy) * base }) };
             let hover = match &self.hover {
                 Some(Target::Widget(t, h)) if *t == id => Some(*h),
                 _ => None,
@@ -998,6 +1006,13 @@ mod imp {
                     }
                 }
                 local_hits = std::mem::take(&mut cx.hits);
+            }
+            let dc = onto;
+            if let Some((list, side)) = shade {
+                if Gfx::recorded(&list, &side) {
+                    unsafe { dc.SetTransform(&(Matrix3x2::translation(ix, iy) * base)) };
+                    self.gfx.draw_shaded(dc, &list, 7.0);
+                }
             }
             unsafe { dc.SetTransform(&base) };
             if clipped {
@@ -1288,11 +1303,13 @@ mod imp {
                 });
                 // the name, two lines at most, with a soft shadow
                 let name_area = rect(cx + 2.0, cy + 6.0 + APP_TILE + 6.0, APP_CELL_W - 4.0, 30.0);
-                if let Some(b) = self.gfx.solid(rgba(0, 0, 0, 0.45)) {
+                // (dark, on the light paper of some lyrics)
+                let on_light = crate::lyric_desk::bright() == Some(true);
+                if let Some(b) = self.gfx.solid(if on_light { rgba(255, 255, 255, 0.45) } else { rgba(0, 0, 0, 0.45) }) {
                     let brush: windows::Win32::Graphics::Direct2D::ID2D1Brush = b.into();
                     self.gfx.draw_text(dc, &a.name, D2D_RECT_F { top: name_area.top + 1.0, bottom: name_area.bottom + 1.0, left: name_area.left + 0.5, right: name_area.right + 0.5 }, 11.5, 600, true, &brush);
                 }
-                if let Some(b) = self.gfx.solid(rgba(255, 255, 255, 1.0)) {
+                if let Some(b) = self.gfx.solid(if on_light { rgba(24, 18, 34, 1.0) } else { rgba(255, 255, 255, 1.0) }) {
                     let brush: windows::Win32::Graphics::Direct2D::ID2D1Brush = b.into();
                     self.gfx.draw_text(dc, &a.name, name_area, 11.5, 600, true, &brush);
                 }
@@ -1797,6 +1814,13 @@ mod imp {
             if RELOAD_ASK.swap(false, Ordering::SeqCst) {
                 d.layout = load_layout(&d.app);
                 d.build_views();
+            }
+            // the lyrics came, went, or turned light or dark
+            let words = crate::lyric_desk::bright();
+            if d.words != words {
+                d.words = words;
+                d.bent.clear();
+                d.dirty = true;
             }
             let due = d.dirty
                 || d.gallery.is_some()

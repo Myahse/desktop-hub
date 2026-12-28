@@ -207,6 +207,7 @@ enum Why {
     Read,
     Message,
     Visit,
+    Errand,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -338,6 +339,16 @@ pub struct Pet {
     fall_top: f32,
     bonked: bool,
     user_was_away: bool,
+    /// on an errand (errand.rs says where to and what): no whims of his own
+    busy: bool,
+    /// he got where the errand sent him
+    there: bool,
+    /// he is doing / has done what it told him
+    doing: bool,
+    /// in a little scene of his (fx.rs draws the rest of it)
+    scene: bool,
+    /// just touched the ground
+    pub landed: bool,
 }
 
 impl Pet {
@@ -406,6 +417,11 @@ impl Pet {
             fall_top: y,
             bonked: false,
             user_was_away: false,
+            busy: false,
+            there: false,
+            doing: false,
+            scene: false,
+            landed: false,
         };
         p.set_anim("air");
         p
@@ -463,8 +479,50 @@ impl Pet {
     /// replace whatever he is doing with these steps
     fn plan(&mut self, steps: Vec<Step>) {
         self.mode = Mode::Seq;
+        self.scene = false;
         self.queue = steps.into();
         self.next_step();
+    }
+
+    /// Plays a little scene: (animation, seconds; 0: once). False when it isn't the moment.
+    pub fn play(&mut self, steps: &[(&'static str, f32)]) -> bool {
+        if self.busy || !self.on_ground() || self.hiding() || matches!(self.mode, Mode::Crouch { .. }) {
+            return false;
+        }
+        let mut s = if self.asleep { vec![once("wake"), once("stand_up")] } else { vec![] };
+        s.extend(steps.iter().map(|&(a, t)| if t > 0.0 { for_(a, t) } else { once(a) }));
+        self.goal = None;
+        self.boredom = 0.0;
+        self.plan(s);
+        self.scene = true;
+        true
+    }
+
+    pub fn in_scene(&self) -> bool {
+        self.scene && self.mode == Mode::Seq
+    }
+
+    /// Nothing on his mind: a good time for an idea of his own.
+    pub fn idle(&self) -> bool {
+        self.mode == Mode::Seq
+            && self.on_ground()
+            && !(self.busy || self.asleep || self.reading || self.scene)
+            && self.goal.is_none()
+            && matches!(self.anim_name(), "idle" | "sit" | "look_around" | "watch_l" | "watch_r" | "blink" | "bop" | "bop_cool" | "listen" | "guitar" | "guitar_cool")
+    }
+
+    pub fn asleep(&self) -> bool {
+        self.asleep
+    }
+
+    pub fn running(&self) -> bool {
+        matches!(self.mode, Mode::Walk { run: true, .. })
+    }
+
+    /// +1: what he holds is on his right (his tail is on the other side)
+    pub fn side(&self, look: &Look) -> f32 {
+        let front = self.views[self.anim] == View::Front;
+        if (look.sx > 0.0) == front { 1.0 } else { -1.0 }
     }
 
     fn next_step(&mut self) {
@@ -546,6 +604,7 @@ impl Pet {
 
     /// walk there; from a sitting (front) pose he gets up first ("rise")
     fn walk(&mut self, target: f32, run: bool, chase: bool) {
+        let run = run || self.busy; // (you are waiting for him)
         let sitting = self.views[self.anim] == View::Front && self.on.is_some() && !matches!(self.mode, Mode::Walk { .. });
         if sitting && !self.asleep {
             self.facing = if target < self.x { -1.0 } else { 1.0 };
@@ -775,6 +834,10 @@ impl Pet {
                 self.plan(vec![once("sit_down"), for_("read", 3.0)]);
             }
             Why::Message => self.plan(vec![once("sniff"), once("wave"), once("happy")]),
+            Why::Errand => {
+                self.there = true;
+                self.plan(vec![for_("idle", 0.2)]);
+            }
             Why::Visit => self.plan(vec![once("wave"), for_("watch", 2.5)]),
             Why::Explore => {
                 let mut s = vec![once("sniff"), once("look_around")];
@@ -806,9 +869,15 @@ impl Pet {
     // ------------------------------------------------------------ what next?
 
     fn decide(&mut self, w: &World) {
+        self.scene = false;
         let Some(g) = self.on else { return };
         let k = self.k;
         if self.pursue(w) {
+            return;
+        }
+        if self.busy {
+            self.doing = false;
+            self.plan(vec![for_("idle", 0.2)]);
             return;
         }
         // on the typing line: stay while the typing goes on, else hop back down
@@ -1187,6 +1256,9 @@ impl Pet {
     // ------------------------------------------------------------ from outside
 
     pub fn command(&mut self, ev: &str, x: Option<f32>) {
+        if self.busy {
+            return; // (he has work to do)
+        }
         let grounded = self.on_ground();
         let wake: Vec<Step> = if self.asleep { vec![once("wake"), once("stand_up")] } else { vec![] };
         if self.hiding() {
@@ -1305,6 +1377,80 @@ impl Pet {
         }
     }
 
+    /// You call him from another screen: he drops in there.
+    pub fn come(&mut self, x: f32, top: f32) {
+        if self.busy || self.is_held() {
+            return;
+        }
+        (self.x, self.y) = (x, top);
+        self.goal = None;
+        self.reading = false;
+        self.sink = 0.0;
+        self.sink_to = 0.0;
+        self.start_fall(0.0, 0.0, FallKind::Air);
+    }
+
+    // ------------------------------------------------------------ errands (errand.rs)
+
+    /// He has work to do: nothing else until `errand_end`.
+    pub fn errand_start(&mut self) {
+        self.busy = true;
+        self.goal = None;
+        self.pending_hide = None;
+        self.want = None;
+        self.open_req = false;
+        self.reading = false;
+        self.boredom = 0.0;
+        if self.hiding() {
+            self.come_out();
+        } else if self.on_ground() {
+            let mut s = if self.asleep { vec![once("wake"), once("stand_up")] } else { vec![] };
+            s.push(once("happy"));
+            self.plan(s);
+        }
+    }
+
+    /// Go to that place, near `x`.
+    pub fn errand_go(&mut self, id: isize, x: f32) {
+        self.there = false;
+        self.doing = false;
+        self.set_goal(id, x, Why::Errand);
+        // up from what he was doing, unless he is in the air or still coming out of hiding
+        if self.on_ground() && !self.hiding() && !self.asleep {
+            self.plan(vec![for_("idle", 0.05)]);
+        }
+    }
+
+    pub fn errand_there(&self) -> bool {
+        self.there
+    }
+
+    /// Still on his way, or still doing what he was told.
+    pub fn errand_moving(&self) -> bool {
+        self.goal.is_some() || self.doing || !self.on_ground() || self.hiding()
+    }
+
+    pub fn errand_do(&mut self, anims: &[&'static str]) {
+        if self.on_ground() && !self.hiding() {
+            self.doing = true;
+            self.facing = -1.0; // (his tail to the left: what he works on lies on the right)
+            self.plan(anims.iter().map(|a| once(a)).collect());
+        }
+    }
+
+    pub fn errand_did(&self) -> bool {
+        !self.doing && self.on_ground()
+    }
+
+    pub fn errand_end(&mut self, ok: bool) {
+        self.busy = false;
+        self.doing = false;
+        self.goal = None;
+        if self.on_ground() && !self.hiding() {
+            self.plan(if ok { vec![once("happy"), once("wave")] } else { vec![once("think"), once("look_around")] });
+        }
+    }
+
     fn come_out(&mut self) {
         if let Mode::Hide { id, .. } = self.mode {
             self.mode = Mode::Hide { id, until: self.clock };
@@ -1318,7 +1464,7 @@ impl Pet {
             self.come_out();
             return;
         }
-        if !self.on_ground() {
+        if !self.on_ground() || self.busy {
             return;
         }
         if self.asleep {
@@ -1445,6 +1591,7 @@ impl Pet {
     // ------------------------------------------------------------ every frame
 
     pub fn update(&mut self, anims: &[Anim], w: &World, dt: f32) {
+        self.landed = false;
         self.clock += dt;
         self.t += dt;
         let k = self.k;
@@ -1497,7 +1644,7 @@ impl Pet {
                                     self.plan(vec![once("land"), for_("sit", 1.0)]);
                                 }
                             }
-                        } else if (dx.abs() > 2.0 || dy.abs() > 2.0) && self.mode == Mode::Seq && !self.asleep && self.anim_name() != "teeter" {
+                        } else if (dx.abs() > 2.0 || dy.abs() > 2.0) && self.mode == Mode::Seq && !self.asleep && self.anim_name() != "teeter" && !self.busy {
                             self.plan(vec![for_("teeter", 0.7)]); // wobbles while the window moves
                         }
                     }
@@ -1523,7 +1670,7 @@ impl Pet {
         } else {
             self.hover = 0.0;
         }
-        if self.hover > 0.9 && self.clock - self.last_happy > 6.0 && self.mode == Mode::Seq {
+        if self.hover > 0.9 && !self.busy && self.clock - self.last_happy > 6.0 && self.mode == Mode::Seq {
             self.last_happy = self.clock;
             self.hover = 0.0;
             self.soul.pets += 1;
@@ -1539,6 +1686,7 @@ impl Pet {
         // the pointer zooms by close to the ground: a baby can't resist chasing it
         let low = cy > self.y - 160.0 * k && cy < self.y + 40.0 * k;
         if self.on_ground()
+            && !self.busy
             && !self.asleep
             && !self.hiding()
             && !self.reading
@@ -1561,6 +1709,7 @@ impl Pet {
         // a quick wave when the pointer arrives near him
         let close = (cx - self.x).abs() < 120.0 * k && cy > self.y - 260.0 * k && cy < self.y + 40.0 * k;
         if close
+            && !self.busy
             && self.clock - self.last_wave > 50.0 - 25.0 * self.soul.cuddly
             && self.mode == Mode::Seq
             && !self.asleep
@@ -1570,7 +1719,7 @@ impl Pet {
             self.plan(vec![once("wave"), for_("watch", 2.0)]);
         }
 
-        if !matches!(self.mode, Mode::Hide { .. }) {
+        if !self.busy && !matches!(self.mode, Mode::Hide { .. }) {
             self.react(w, dt);
         }
 
@@ -1602,6 +1751,16 @@ impl Pet {
             Mode::Hide { id, until } => self.update_hide(w, dt, id, until),
             Mode::Seq => {
                 self.swing.step(0.0, 60.0, 9.0, dt);
+                // (sweeping: to and fro)
+                if self.scene && self.anim_name() == "walk" {
+                    if let Some(g) = self.on {
+                        self.x += self.facing * 60.0 * k * dt;
+                        if self.x < g.x0 + 50.0 * k || self.x > g.x1 - 50.0 * k {
+                            self.facing = if self.x < g.mid() { 1.0 } else { -1.0 };
+                            self.x = self.x.clamp(g.x0, g.x1);
+                        }
+                    }
+                }
                 // "watch" = look at the pointer, on whichever side it is
                 if self.anim_name().starts_with("watch") {
                     let right = cx > self.x; // watch frames are never mirrored
@@ -1633,7 +1792,7 @@ impl Pet {
     fn update_walk(&mut self, anims: &[Anim], w: &World, dt: f32, target: f32, run: bool, chase: bool) {
         let k = self.k;
         let a = &anims[self.anim];
-        let speed = if a.speed > 0.0 { a.speed } else { 55.0 * k };
+        let speed = if a.speed > 0.0 { a.speed } else { 55.0 * k } * if self.busy { 1.7 } else { 1.0 };
         let (cx, _) = w.cursor;
         let target = if chase { cx } else { target };
         let dir = if target < self.x { -1.0 } else { 1.0 };
@@ -1860,6 +2019,7 @@ impl Pet {
             return;
         };
         self.pass_through = None;
+        self.landed = true;
         self.y = g.y;
         self.x = self.x.clamp(g.x0, g.x1.max(g.x0));
         self.on = Some(g);

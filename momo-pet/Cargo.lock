@@ -216,6 +216,7 @@ dependencies = [
 name = "momo-pet"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "image",
  "serde",
  "serde_json",

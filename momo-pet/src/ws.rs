@@ -9,7 +9,8 @@ use std::net::TcpListener;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Mutex;
 use std::time::Duration;
-use tungstenite::{accept, Message};
+use tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tungstenite::{accept_hdr, Message};
 
 /// Apps listening for Momo's island notes (widget_desktop sends {"event":"subscribe"}).
 static SUBSCRIBERS: Mutex<Vec<Sender<String>>> = Mutex::new(Vec::new());
@@ -21,6 +22,14 @@ pub fn island(title: &str, body: &str, icon: &str) {
     if let Ok(mut subs) = SUBSCRIBERS.lock() {
         subs.retain(|s| s.send(msg.clone()).is_ok());
     }
+}
+
+/// Something for Desktop Hub to do ({"check":true}, {"close":[names]}); false when it isn't there.
+pub fn to_hub(msg: serde_json::Value) -> bool {
+    let Ok(mut subs) = SUBSCRIBERS.lock() else { return false };
+    let msg = msg.to_string();
+    subs.retain(|s| s.send(msg.clone()).is_ok());
+    !subs.is_empty()
 }
 
 pub const PORT: u16 = 47321;
@@ -40,9 +49,25 @@ pub struct Event {
     /// for "clothes": his Christmas clothes on or off
     #[serde(default)]
     pub on: Option<bool>,
+    /// for "pc" / "closed": the apps in the background nobody uses, and what works hard there
+    #[serde(default)]
+    pub apps: Option<Vec<crate::care::Spare>>,
+    #[serde(default)]
+    pub heavy: Option<Vec<crate::care::Heavy>>,
 }
 
-pub const KNOWN: &[&str] = &["ping", "wave", "hello", "notify", "happy", "jump", "dance", "sleep", "hide", "open_folder", "guitar", "glasses", "music", "eat", "coffee", "walk_to", "game_start", "game_over", "usb", "download_done", "new_song", "drop", "quit", "subscribe", "say", "ask", "note", "memory", "brain_setup", "widgets", "perch", "perch_end", "clothes"];
+pub const KNOWN: &[&str] = &["ping", "wave", "hello", "notify", "happy", "jump", "dance", "sleep", "hide", "open_folder", "guitar", "glasses", "music", "eat", "coffee", "walk_to", "game_start", "game_over", "usb", "download_done", "new_song", "drop", "quit", "subscribe", "say", "ask", "note", "memory", "widgets", "perch", "perch_end", "clothes", "scene", "pc", "closed", "call"];
+
+/// Apps on this PC may talk to him, web pages may not: a browser always says which page is
+/// asking ("Origin"), an app doesn't. (He can move files: no website gets to ask for that.)
+fn no_web_pages(req: &Request, ok: Response) -> Result<Response, ErrorResponse> {
+    if req.headers().contains_key("origin") {
+        let mut no = ErrorResponse::new(None);
+        *no.status_mut() = tungstenite::http::StatusCode::FORBIDDEN;
+        return Err(no);
+    }
+    Ok(ok)
+}
 
 pub fn start(tx: Sender<Event>) {
     std::thread::spawn(move || {
@@ -58,7 +83,7 @@ pub fn start(tx: Sender<Event>) {
         for stream in listener.incoming().flatten() {
             let tx = tx.clone();
             std::thread::spawn(move || {
-                let Ok(mut ws) = accept(stream) else { return };
+                let Ok(mut ws) = accept_hdr(stream, no_web_pages) else { return };
                 while let Ok(msg) = ws.read() {
                     let reply = match msg {
                         Message::Text(t) => match serde_json::from_str::<Event>(&t) {
@@ -92,6 +117,11 @@ pub fn start(tx: Sender<Event>) {
                                     "perch" => crate::senses::set_perch(rects.first().copied()),
                                     _ => crate::senses::set_perch(None),
                                 }
+                                r#"{"ok":true}"#.to_string()
+                            }
+                            Ok(ev) if ev.event == "pc" => {
+                                crate::care::got(&ev);
+                                let _ = tx.send(ev);
                                 r#"{"ok":true}"#.to_string()
                             }
                             Ok(ev) if KNOWN.contains(&ev.event.as_str()) => {

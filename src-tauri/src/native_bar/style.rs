@@ -252,6 +252,7 @@ impl Default for Prefs {
 pub fn parse_prefs(always: Option<String>, json: Option<String>) -> Prefs {
     let mut p = Prefs { auto_hide: always.map(|v| v != "1").unwrap_or(true), ..Prefs::default() };
     if let Some(v) = json.and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok()) {
+        crate::lyric_styles::read(&v);
         let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
         if let Some(size) = s("size") {
             p.size = size;

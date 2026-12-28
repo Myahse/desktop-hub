@@ -22,6 +22,9 @@ shrinking into their icon.
   music widgets listen to what's playing (on the PC, nothing recorded or sent) from bass to
   treble: loud songs stand tall, quiet ones stay low, the glow pulses on the kick drum. Pull
   the music chip off the bar to get a floating player.
+- **Lyrics on the desktop**: while a song plays, its words move behind your icons, in a look
+  that follows the song (its cover, its words, its beat). Your wallpaper comes back when the
+  music stops.
 - **Any player**: Spotify and other music apps come first; music from YouTube and other sites
   shows the real song and artist (no "Official Video" or "VEVO"), with lyrics. When Spotify
   plays on your phone, the island offers to bring it to the PC.
@@ -116,23 +119,14 @@ Once out, he comes back by himself whenever desktop mode starts. Right-click him
 menu (wave, jump, dance, hide and seek, nap, guitar, about him…). While you play a game he
 tucks himself away.
 
-**Give him a brain (optional).** Momo can chat, take notes and remind you. He thinks on
-your own PC with [Ollama](https://ollama.com), so nothing you say or see leaves your
-computer, and there's no account or cost. He sets it up himself:
+**He has a brain of his own.** A small model made and trained just for him, in English and
+French. It's inside the app: nothing to install, no account, no internet, and nothing you say
+leaves your computer. Click him and say it your way: "put my report on the desktop", "remind
+me to call Sam tomorrow at 6", "timer 10 minutes", "why is my PC slow?".
 
-- Right-click Momo → **Give Momo a brain…** (or just chat with him: he offers, you type
-  *yes*).
-- If the engine his brain runs in (Ollama) isn't there, he downloads and installs it
-  quietly himself: no windows, no tray icon, nothing starting with Windows. If it's
-  installed but asleep, he wakes it hidden whenever you talk to him.
-- He downloads a model that fits the PC (qwen3:8b, about 5 GB, with 16 GB of RAM;
-  qwen3:4b, 2.5 GB, with 8 GB; qwen3:1.7b below that), showing the progress in his
-  bubble. A dropped download picks up where it stopped.
-
-By hand instead: install Ollama, then `ollama pull qwen3:8b`.
-
-Without Ollama he's still a pet: he walks, plays and reacts, and tells you how to give him
-a brain if you try to chat.
+He's an assistant for your PC, not a know-it-all: he understands what to do and small talk, and
+tells you when something is beyond him. How it's made and how to train it yourself:
+[`momo-pet/brain`](momo-pet/brain).
 
 More about how he's made and what he notices: [`momo-pet/README.md`](momo-pet/README.md).
 

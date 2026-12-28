@@ -13,7 +13,7 @@ mod imp;
 #[cfg(windows)]
 pub(crate) mod own_window;
 #[cfg(windows)]
-mod pages;
+pub(crate) mod pages;
 #[cfg(windows)]
 pub(crate) mod behind;
 #[cfg(windows)]

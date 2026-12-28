@@ -48,6 +48,8 @@ pub(super) struct Clear {
     /// Windows are looked at every frame until then.
     until: Option<Instant>,
     dragged: bool,
+    /// The lyrics on the desktop: there, and light.
+    words: Option<bool>,
     /// When the brightness behind was last looked at.
     gauged: Option<Instant>,
 }
@@ -216,7 +218,8 @@ impl Bar {
             let h = unsafe { SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, None, Some(on_window), 0, 0, WINEVENT_OUTOFCONTEXT) };
             self.clear.hook = (!h.is_invalid()).then_some(h);
         }
-        let mut changed = false;
+        let words = crate::lyric_desk::bright();
+        let mut changed = std::mem::replace(&mut self.clear.words, words) != words;
         let path = if self.clear.wall.is_none() || self.wall_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
             self.wall_checked = Some(Instant::now());
             Some(crate::native_hub::behind::which_wall())

@@ -1,0 +1,223 @@
+# The exam: written by hand before the training sentences, never trained on.
+# intent | sentence. I item, F from, T to, N new name, X what to remember, W when.
+move | put my [I:cv] in [T:documents]
+move | can you move [I:holiday_plan.docx] over to [T:the desktop] for me
+move | i need [I:the invoices] out of [F:downloads] and into [T:the Accounting folder]
+move | drag [I:IMG_2041.jpg] to [T:pictures] please
+move | hey momo take [I:all the mp3s] from [F:my desktop] and put them in [T:music]
+move | send [I:it] to [T:downloads]
+move | move the folder [I:Biology] into [T:School]
+move | déplace [I:mon cv] sur [T:le bureau]
+move | mets [I:toutes les photos] de [F:téléchargements] dans [T:images]
+move | tu peux mettre [I:rapport_final.pdf] dans [T:mes documents] stp
+move | range [I:la facture edf] dans [T:le dossier Maison]
+move | bouge [I:ça] vers [T:documents]
+copy | make a copy of [I:budget.xlsx] on [T:my desktop]
+copy | copy [I:thesis.docx] to [T:documents/backup]
+copy | duplicate [I:the logo] into [T:pictures]
+copy | i want a copy of [I:contract] in [T:downloads]
+copy | copie [I:devoir de maths] dans [T:documents]
+copy | fais une copie de [I:notes.txt] sur [T:le bureau]
+copy | tu peux copier [I:le dossier Photos] vers [T:téléchargements] ?
+zip | zip up the folder [I:Portfolio]
+zip | compress [I:my essay] for me
+zip | make a zip of [I:everything] in [F:downloads]
+zip | zip [I:a.txt] and [I:b.txt] together and call it [N:letters]
+zip | compresse le dossier [I:Stage]
+zip | fais un zip avec [I:mes photos]
+zip | tu peux me zipper [I:projet final]
+zip | zippe-[I:le]
+unzip | unzip [I:pack2.zip]
+unzip | extract [I:the archive] to [T:the desktop]
+unzip | can you unpack [I:fonts.rar]
+unzip | décompresse [I:archive.zip]
+unzip | extrais [I:musique.zip] dans [T:musique]
+rename | rename [I:scan001.pdf] to [N:passport]
+rename | call [I:this file] [N:final version] instead
+rename | change the name of [I:draft] to [N:chapter one]
+rename | rename the folder [I:New folder] as [N:Taxes 2026]
+rename | renomme [I:photo.png] en [N:logo]
+rename | change le nom de [I:test] en [N:examen]
+rename | renomme le dossier [I:Divers] [N:Archives]
+new_folder | make a new folder called [N:Recipes] in [T:documents]
+new_folder | create a folder on [T:my desktop] named [N:Trip to Rome]
+new_folder | i need a folder [N:Clients]
+new_folder | new folder [N:Music ideas]
+new_folder | crée un dossier [N:Impôts] sur [T:le bureau]
+new_folder | fais-moi un nouveau dossier [N:Recettes]
+new_folder | ajoute un dossier [N:Cours] dans [T:documents]
+delete | delete [I:old_backup.zip]
+delete | throw away [I:the blurry photos]
+delete | get rid of [I:setup.exe] in [F:downloads]
+delete | put [I:draft2.docx] in the bin
+delete | supprime [I:ancien cv]
+delete | jette [I:brouillon.txt] à la corbeille
+delete | tu peux effacer [I:le dossier Temp]
+find | where did i put [I:my resume]
+find | find [I:the tax return]
+find | i can't find [I:presentation.pptx]
+find | look for a file called [I:recipe]
+find | where's [I:my budget file]
+find | où est [I:mon passeport]
+find | cherche [I:facture orange]
+find | je ne trouve plus [I:mon devoir]
+open | open [I:discord]
+open | start [I:spotify] please
+open | can you launch [I:steam]
+open | open the folder [I:Homework]
+open | show me [I:report.pdf]
+open | ouvre [I:chrome]
+open | lance [I:minecraft]
+open | tu peux m'ouvrir [I:word]
+open | ouvre [I:le dossier Vacances]
+tidy | clean up [F:my downloads folder]
+tidy | my [F:desktop] is a mess, can you sort it out
+tidy | mets de l'ordre dans [F:mes téléchargements]
+tidy | organise [F:le bureau] s'il te plaît
+timer | set a timer for [W:12 minutes]
+timer | count down [W:30 seconds]
+timer | wake me up in [W:20 minutes]
+timer | lance un chrono de [W:5 minutes]
+timer | mets un minuteur de [W:1 heure 30]
+no_timer | cancel the timer
+no_timer | stop the countdown please
+no_timer | annule le minuteur
+volume | set the volume to 35
+volume | put the sound at 60 percent
+volume | mets le volume à 20
+volume | mets le son à 50 %
+louder | i can't hear anything, make it louder
+louder | crank it up
+louder | turn the volume up a bit
+louder | monte un peu le son
+louder | c'est pas assez fort
+softer | it's too loud
+softer | lower the volume
+softer | c'est trop fort
+softer | baisse un peu
+mute | silence the computer
+mute | kill the sound
+mute | coupe tout le son
+unmute | bring the sound back
+unmute | remets le son
+play | put some music on
+play | start the music again
+play | mets-moi de la musique
+play | relance la musique
+pause | stop playing
+pause | can you pause this song
+pause | arrête cette musique
+next | i don't like this song, skip it
+next | play the next one
+next | passe à la chanson d'après
+next | change de musique
+back | go back to the previous track
+back | play that last song again
+back | remets la chanson d'avant
+shot | grab a screenshot
+shot | capture my screen
+shot | fais-moi une capture d'écran
+desktop | get all these windows out of the way
+desktop | minimise everything please
+desktop | réduis toutes mes fenêtres
+lock | i'm leaving, lock the computer
+lock | lock my session
+lock | verrouille ma session
+report | how much battery do i have left
+report | is my pc doing okay
+report | what is eating all my memory
+report | why is this laptop so slow today
+report | mon ordi rame, qu'est-ce qui se passe
+report | il me reste combien de batterie
+report | qu'est-ce qui prend toute la ram
+party | let's celebrate
+party | dance for me momo
+party | fais une petite danse
+remind | remind me to [X:call the dentist] [W:tomorrow at 9]
+remind | remind me [W:on friday] to [X:send the slides to Anna]
+remind | don't let me forget to [X:take the laundry out] [W:in 40 minutes]
+remind | [W:tonight at 8] remind me to [X:water the plants]
+remind | can you remind me about [X:the meeting with Paul] [W:monday at 10am]
+remind | rappelle-moi de [X:payer le loyer] [W:le 5]
+remind | rappelle-moi d'[X:appeler maman] [W:demain à 18h]
+remind | fais-moi penser à [X:acheter du lait] [W:ce soir]
+remind | n'oublie pas de me rappeler [X:le rendez-vous chez le médecin] [W:mardi à 14h30]
+remind | préviens-moi [W:dans 10 minutes] de [X:sortir le gâteau du four]
+note | remember that [X:the wifi code is on the fridge]
+note | note that [X:Sam is allergic to nuts]
+note | write this down: [X:milk, eggs, bread]
+note | retiens que [X:la voiture est garée au niveau 3]
+note | note [X:le numéro de casier est 214]
+note | souviens-toi que [X:Julie préfère le thé]
+notes | what's on my list
+notes | what do i have tomorrow
+notes | do i have anything planned this week
+notes | qu'est-ce que j'ai demain
+notes | montre-moi mes rappels
+note_done | i already [X:called the dentist]
+note_done | you can remove [X:the milk] from my list
+note_done | done with [X:the slides]
+note_done | c'est fait, j'ai [X:payé le loyer]
+hello | hi momo
+hello | good morning little guy
+hello | salut mon petit
+hello | coucou
+howareyou | how's it going
+howareyou | are you okay momo
+howareyou | ça va toi ?
+thanks | thank you so much
+thanks | thx buddy
+thanks | merci beaucoup momo
+bye | see you later
+bye | à plus tard
+bye | i'm off, bye
+night | good night momo
+night | bonne nuit
+who | what are you exactly
+who | who made you
+who | t'es qui toi
+can | what can you do for me
+can | help
+can | tu sais faire quoi
+joke | tell me something funny
+joke | raconte-moi une blague
+time | what time is it
+time | t'as l'heure
+date | what day is it today
+date | on est le combien
+love | you're so cute
+love | i love you momo
+love | t'es trop mignon
+insult | you're useless
+insult | t'es nul
+sad | i feel really down today
+sad | je suis triste
+bored | i'm so bored
+bored | je m'ennuie
+weather | will it rain tomorrow
+weather | quel temps fait-il
+plan | [X:dinner at Luigi's] [W:saturday 8pm]?
+plan | [X:the meeting is moved to] [W:Thursday at 15:00]
+plan | [X:on se voit] [W:demain à 14h] [X:devant le cinéma]
+plan | [X:Your appointment with Dr. Lee is confirmed for] [W:January 12 at 10:30 AM]
+plan | [X:rdv dentiste] [W:lundi 9h]
+other | what is the capital of peru
+other | how do i zip a file on windows
+other | i moved to paris last year
+other | don't delete anything
+other | why did you open that
+other | ne supprime pas mes photos
+other | do you think i should rename my cat
+other | write me a poem about the sea
+other | c'est quoi un fichier pdf
+other | explain how a car engine works
+other | my sister is coming to town
+other | je crois que j'ai perdu mes clés
+other | i put sugar in my coffee
+other | who won the match last night
+other | combien font 12 fois 8
+other | the folder was already there
+other | i was thinking about the music we heard
+other | tu connais une bonne recette de crêpes
+other | that movie was too long
+other | what does volume mean in math

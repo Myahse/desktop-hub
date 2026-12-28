@@ -199,7 +199,7 @@ pub fn snow_swept() {
 }
 
 #[cfg(windows)]
-pub use imp::{momo_toast, notch_toast, notch_toast_action};
+pub use imp::{hear, momo_toast, notch_toast, notch_toast_action};
 
 #[cfg(windows)]
 mod imp {
@@ -487,6 +487,23 @@ mod imp {
                 a.1 / 10, a.2 / 10, a.3.as_secs_f32() * 1000.0 / n, a.4.as_secs_f32() * 1000.0 / n, a.5.as_secs_f32() * 1000.0 / n
             ));
             *g = None;
+        }
+    }
+
+    /// When the big lyrics last asked to hear the music (they cover the bar, which would stop it).
+    static WORDS_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+    fn words_listen() -> bool {
+        WORDS_AT.lock().ok().and_then(|t| *t).is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+    }
+
+    /// The big lyrics want to hear the music: called for every picture of them.
+    pub fn hear() {
+        if let Ok(mut t) = WORDS_AT.lock() {
+            *t = Some(Instant::now());
+        }
+        if RUNNING.load(Ordering::SeqCst) {
+            spawn_level_thread();
         }
     }
 
@@ -790,6 +807,7 @@ mod imp {
                 }
                 let fullscreen = fullscreen_in_front();
                 if let Some(m) = &media {
+                    crate::lyric_desk::watch(m.as_ref(), fullscreen);
                     // (our own Music window filling the screen is no reason to stay awake)
                     crate::lyric_screen::watch(&app, m.as_ref(), fullscreen && !crate::native_hub::covers_screen());
                 }
@@ -838,6 +856,7 @@ mod imp {
                 // background apps set to close by themselves (every minute)
                 if tick % 50 == 0 && !fullscreen {
                     crate::background::tidy(&app);
+                    crate::background::tell_momo(&app);
                 }
                 // see-through apps: their newly opened windows too (every few seconds)
                 if tick % 2 == 0 {
@@ -2051,7 +2070,7 @@ mod imp {
                 if !self.island_is_open() {
                     self.unhook();
                 }
-                if !self.island_wants_level() && !self.glow_wants_level() {
+                if !self.island_wants_level() && !self.glow_wants_level() && !words_listen() {
                     LEVEL_ON.store(false, Ordering::SeqCst);
                 }
                 return;
@@ -3865,8 +3884,12 @@ mod imp {
                         Some("clip") => crate::gamer::clip(),
                         Some("focus") => self.toggle_focus(),
                         Some("momo") => {
+                            // he comes to you, wherever you are (keep the keys down to talk)
                             if crate::pet::is_running() {
-                                self.open_momo_box();
+                                unsafe {
+                                    let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX);
+                                }
+                                crate::momo_link::send("call");
                             }
                         }
                         Some("ruler") => crate::design::ruler(),

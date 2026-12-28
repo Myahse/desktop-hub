@@ -192,6 +192,8 @@ pub struct Music {
     /// Where the last song can be opened, only if its button is clicked.
     offer: Option<(Offer, Instant)>,
     pulse: Pulse,
+    /// The words, in one of five styles.
+    words: crate::lyric_styles::Stage,
     born: Instant,
     /// LUCENT_PROBE_MUSIC (testing): what to open with: covers, sources, sound, full, demo.
     probe: String,
@@ -384,6 +386,7 @@ impl Music {
             note_slot: Slot::new(),
             offer: None,
             pulse: Pulse::default(),
+            words: Default::default(),
             born: Instant::now(),
             probe,
         }
@@ -677,17 +680,35 @@ impl Music {
             View::Words => match &media {
                 Some(m) => {
                     let lyrics = self.lyrics.as_ref().and_then(|l| l.as_ref());
-                    let show = if demo {
-                        crate::lyric_screen::demo(self.born.elapsed().as_millis() as i64)
+                    let pos = if demo {
+                        self.words.song("Paper Houses", "The Demo Band", Some(&crate::lyric_styles::demo()));
+                        self.born.elapsed().as_millis() as i64 % 36_000
                     } else {
-                        crate::lyric_screen::moment(&m.title, m.artist.as_deref().unwrap_or(""), lyrics, self.position(m))
+                        self.words.song(&m.title, m.artist.as_deref().unwrap_or(""), lyrics);
+                        self.position(m)
                     };
-                    ui.busy |= show.busy;
-                    // a low window keeps its room for the words
-                    if h < 420.0 {
-                        crate::lyric_screen::draw_words(ui.gfx, ui.dc, stage, &show, 1.0);
-                    } else {
-                        crate::lyric_screen::draw(ui.gfx, ui.dc, stage, &show, 1.0);
+                    let name = art.as_deref().unwrap_or_default();
+                    if !self.words.has_cover(name) {
+                        let url = art.as_deref().map(|u| format!("640|{u}"));
+                        let got = url.as_ref().and_then(|u| ui.images.get(u));
+                        if got.is_some() || url.is_none() {
+                            self.words.cover(ui.gfx, name, got);
+                            // (the stage keeps it)
+                            url.iter().for_each(|u| ui.images.forget(u));
+                        } else {
+                            self.words.wait_for(name);
+                        }
+                    }
+                    if playing {
+                        crate::native_bar::hear();
+                    }
+                    let clip = windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT { rect: stage, radiusX: 22.0, radiusY: 22.0 };
+                    if ui.gfx.push_rounded_clip(ui.dc, clip) {
+                        if self.words.paint(ui.gfx, ui.dc, stage, pos, playing, crate::lyric_styles::choice()) {
+                            // 30 a second, like a film: all of the window is drawn with them
+                            ui.wake_in(30);
+                        }
+                        Gfx::pop_clip(ui.dc);
                     }
                 }
                 None => {
@@ -738,14 +759,19 @@ impl Music {
         } else if full && ui.input.keys.contains(&0x1B) && ui.st.focus.is_none() {
             crate::native_hub::own_window::MUSIC.set_full(false);
         }
-        // smooth while it plays, idle otherwise
-        ui.wake_in(if playing { smooth() } else { 500 });
+        // smooth while it plays (the words 30 a second, as on the desktop), idle otherwise
+        ui.wake_in(match self.view {
+            _ if !playing && !demo => 500,
+            View::Words => 30,
+            View::Covers => smooth(),
+        });
     }
 
     /// Lets go of what can be drawn again (the window is put away).
     pub fn put_away(&mut self) {
         self.cards.clear();
         self.back = None;
+        self.words.rest();
     }
 
     /// The cover, blurred and dark, behind everything.
@@ -791,7 +817,7 @@ impl Music {
         if p.a < 0.01 && p.beats.is_empty() {
             return;
         }
-        ui.busy |= !playing;
+        ui.busy |= !playing && !self.probe.contains("demo");
         let (w, cx) = (a.right - a.left, (a.left + a.right) / 2.0);
         let n = (w / 5.0).ceil().max(8.0) as usize;
         let blue = |k: f32| rgba(30, 120, 255, k.min(1.0));
@@ -1160,6 +1186,16 @@ impl Music {
             ui.st.focus = (!covers).then(|| crate::native_hub::ui::id("music-search"));
             if covers {
                 self.cards.clear();
+            }
+        }
+        if !covers {
+            x -= 36.0;
+            let locked = crate::lyric_styles::choice();
+            if ui.icon_button(rect(x, y, 32.0, 32.0), "palette", if locked > 0 { th::ACCENT } else { th::TEXT }) {
+                let next = (locked + 1) % crate::lyric_styles::NAMES.len();
+                crate::lyric_styles::save(app, next);
+                self.offer = None;
+                self.note = Some((if next == 0 { "Lyrics: the style changes by itself".into() } else { format!("Lyrics: {}", crate::lyric_styles::NAMES[next]) }, Instant::now()));
             }
         }
         if covers {

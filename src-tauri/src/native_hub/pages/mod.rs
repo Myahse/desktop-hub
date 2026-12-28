@@ -13,7 +13,7 @@ mod mail;
 pub mod music;
 mod news;
 mod notes;
-mod settings;
+pub mod settings;
 pub mod tasks;
 mod welcome;
 mod topics;

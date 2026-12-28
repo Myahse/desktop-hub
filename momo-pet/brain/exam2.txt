@@ -1,0 +1,118 @@
+# A second exam: how people really type (in a hurry, typos, half French half English). Written
+# before anything was changed after the first one, and never trained on either.
+move | mov [I:my resume] to the [T:desktop] pls
+move | can u put [I:the invoice from march] in [T:documents]
+move | i want [I:those pictures] inside [T:my Holidays folder]
+move | tu peux mettre [I:mon contrat] dans [T:Documents] stp
+move | bouge [I:la vidéo du mariage] vers [T:vidéos]
+copy | make a copy of [I:my thesis] in [T:downloads]
+copy | fais une copie de [I:budget.xlsx] sur [T:le bureau]
+zip | can you zip [I:the Projects folder]
+zip | make a zip of [I:my photos]
+zip | zippe moi [I:le dossier School]
+unzip | unzip [I:pack.zip] please
+unzip | open up [I:the archive called pack]
+unzip | dézippe [I:pack]
+rename | rename [I:photo1] to [N:beach]
+rename | change the name of [I:letter.docx] to [N:Letter to Sam]
+rename | renomme [I:photo2] en [N:montagne]
+new_folder | make me a new folder named [N:Recipes] on [T:the desktop]
+new_folder | i need a folder called [N:Work 2027]
+new_folder | crée un dossier [N:Vacances] dans [T:images]
+delete | delete [I:setup.exe]
+delete | get rid of [I:the photo2 picture]
+delete | i dont need [I:the letter] anymore delete it
+delete | supprime [I:pack.zip] stp
+find | where's [I:my thesis]
+find | cant find [I:my budget file] anywhere
+find | tu sais où est [I:mon cv]
+open | open [I:whatsapp]
+open | launch [I:chrome] pls
+open | opne [I:the Projects folder]
+open | ouvre moi [I:discord]
+open | can you start [I:steam] for me
+tidy | clean up [F:my downloads folder]
+tidy | tidy up [F:the desktop] please
+tidy | range un peu [F:mes téléchargements]
+timer | set a timer for [W:10 min]
+timer | [W:5 minute] timer please
+timer | mets un minuteur de [W:20 minutes]
+timer | wake me up in [W:25 minutes]
+no_timer | stop the timer
+no_timer | annule le minuteur
+volume | set volume to 30
+volume | mets le son à 50
+louder | turn it up a bit
+louder | plus fort stp
+softer | can you lower the sound
+softer | baisse le son un peu
+mute | mute the pc
+mute | coupe le son
+unmute | unmute
+unmute | remets le son
+play | play some music
+pause | pause the song
+pause | mets la musique en pause
+next | next song pls
+next | skip this one
+next | chanson suivante
+back | go back to the last song
+shot | take a screenshot
+shot | fais une capture d'écran
+desktop | show me the desktop
+desktop | minimize everything
+lock | lock my computer
+lock | verrouille le pc
+report | whats using all my ram
+report | why is my laptop so slow
+report | is everything ok with my pc
+report | pourquoi mon pc rame
+party | do a little dance
+remind | remind me to [X:call mom] [W:tomorrow at 6pm]
+remind | remind me [W:tonight] to [X:take out the trash]
+remind | rappelle moi de [X:payer le loyer] [W:lundi]
+remind | dont let me forget to [X:buy milk]
+remind | [W:in 2 hours] remind me to [X:check the oven]
+note | note that [X:the wifi code is on the fridge]
+note | write this down: [X:Sam likes blue]
+note | note que [X:le garage ferme à 19h]
+notes | what do i have today
+notes | show me my notes
+notes | j'ai quoi de prévu demain
+note_done | i already [X:called mom]
+note_done | c'est bon j'ai [X:payé le loyer]
+hello | yo momo
+hello | salut toi
+howareyou | how you doing
+howareyou | ça va ?
+thanks | thank u
+thanks | merci beaucoup
+bye | see you later
+night | im going to sleep good night
+who | who made you
+who | tu es quoi au juste
+can | what can you help me with
+can | tu peux faire quoi pour moi
+joke | make me laugh
+joke | raconte moi une blague
+time | what time is it rn
+time | il est quelle heure
+date | what day are we
+date | on est quel jour
+love | youre so cute
+love | je t'aime momo
+insult | you're so dumb
+sad | im sad
+sad | j'ai passé une mauvaise journée
+bored | im so bored
+bored | je m'ennuie
+weather | is it gonna rain today
+weather | il fait quel temps demain
+other | who won the world cup in 2018
+other | write me an essay about napoleon
+other | dont delete my thesis
+other | my brother deleted all his photos yesterday
+other | can you hack my neighbor
+other | what is the capital of japan
+other | explique moi la photosynthèse
+other | don't lock the pc

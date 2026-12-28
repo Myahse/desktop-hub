@@ -88,6 +88,11 @@ pub struct Gfx {
     solids: std::cell::RefCell<HashMap<[u32; 4], ID2D1SolidColorBrush>>,
     stop_sets: std::cell::RefCell<HashMap<Vec<u32>, windows::Win32::Graphics::Direct2D::ID2D1GradientStopCollection1>>,
     round: Option<ID2D1StrokeStyle>,
+    /// For what is recorded, to be drawn blurred; the grain of `grain`.
+    side: Option<ID2D1DeviceContext>,
+    /// A small picture that is drawn anew every frame (see `aside`).
+    small: Option<(u32, u32, ID2D1Bitmap1)>,
+    grain: Option<windows::Win32::Graphics::Direct2D::ID2D1BitmapBrush>,
 }
 
 impl Gfx {
@@ -853,7 +858,8 @@ impl Gfx {
                 )
                 .ok()
                 .map(|style| style.into());
-            Ok(Self { _device: shared, factory, dc, dwrite, wic, dcomp, formats: HashMap::new(), svgs: HashMap::new(), svg_docs: HashMap::new(), layouts: Default::default(), solids: Default::default(), stop_sets: Default::default(), round })
+            Ok(Self { _device: shared, factory, dc, dwrite, wic, dcomp, formats: HashMap::new(), svgs: HashMap::new(), svg_docs: HashMap::new(), layouts: Default::default(), solids: Default::default(), stop_sets: Default::default(), round, side: None,
+                small: None, grain: None })
         }
     }
 
@@ -1388,6 +1394,228 @@ impl Gfx {
         }
     }
 
+    /// Starts a recording: draw on the context it gives, then `recorded`.
+    pub fn record(&mut self) -> Option<(windows::Win32::Graphics::Direct2D::ID2D1CommandList, ID2D1DeviceContext)> {
+        unsafe {
+            if self.side.is_none() {
+                self.side = self.dc.GetDevice().ok()?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE).ok();
+            }
+            let dc = self.side.clone()?;
+            let list = dc.CreateCommandList().ok()?;
+            dc.SetTarget(&list);
+            dc.BeginDraw();
+            dc.SetTransform(&Matrix3x2::identity());
+            dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            Some((list, dc))
+        }
+    }
+
+    pub fn recorded(list: &windows::Win32::Graphics::Direct2D::ID2D1CommandList, dc: &ID2D1DeviceContext) -> bool {
+        unsafe {
+            let done = dc.EndDraw(None, None);
+            dc.SetTarget(None);
+            done.is_ok() && list.Close().is_ok()
+        }
+    }
+
+    /// A picture to draw on beside the frame being drawn (then `EndDraw` on its context).
+    /// `keep`: the same one each time, for what is drawn anew every frame.
+    pub fn aside(&mut self, w: u32, h: u32, keep: bool) -> Option<(ID2D1Bitmap1, ID2D1DeviceContext)> {
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+            colorContext: std::mem::ManuallyDrop::new(None),
+        };
+        unsafe {
+            if self.side.is_none() {
+                self.side = self.dc.GetDevice().ok()?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE).ok();
+            }
+            let dc = self.side.clone()?;
+            let pic = match self.small.as_ref().filter(|s| keep && (s.0, s.1) == (w, h)) {
+                Some(s) => s.2.clone(),
+                None => dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &props).ok()?,
+            };
+            if keep {
+                self.small = Some((w, h, pic.clone()));
+            }
+            dc.SetTarget(&pic);
+            dc.BeginDraw();
+            dc.SetTransform(&Matrix3x2::identity());
+            dc.Clear(Some(&rgba(0, 0, 0, 0.0)));
+            Some((pic, dc))
+        }
+    }
+
+    pub fn aside_done(dc: &ID2D1DeviceContext) {
+        unsafe {
+            let _ = dc.EndDraw(None, None);
+            dc.SetTarget(None);
+        }
+    }
+
+    /// A colour emoji as a picture, `px` wide, with a soft shadow under it.
+    pub fn emoji(&mut self, text: &str, px: u32) -> Option<ID2D1Bitmap1> {
+        use windows::Win32::Graphics::Direct2D::{CLSID_D2D1Shadow, D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION};
+        let s = px as f32;
+        let ink: windows::Win32::Graphics::Direct2D::ID2D1Brush = self.solid(rgba(0, 0, 0, 1.0))?.into();
+        let (list, dc) = self.record()?;
+        self.draw_text_color(&dc, text, rect(0.0, s * 0.06, s, s * 0.9), (s * 0.60).round(), &ink);
+        if !Self::recorded(&list, &dc) {
+            return None;
+        }
+        let (pic, dc) = self.aside(px, px, false)?;
+        unsafe {
+            if let Ok(shade) = dc.CreateEffect(&CLSID_D2D1Shadow) {
+                shade.SetInput(0, &list, true);
+                let _ = shade.SetValue(D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &(s * 0.03).to_le_bytes());
+                if let Ok(out) = shade.GetOutput() {
+                    let faded = Self::push_opacity(&dc, rect(0.0, 0.0, s, s), 0.5);
+                    dc.DrawImage(&out, Some(&Vector2 { X: s * 0.02, Y: s * 0.05 }), None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+                    if faded {
+                        Self::pop_clip(&dc);
+                    }
+                }
+            }
+            dc.DrawImage(&list, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+        }
+        Self::aside_done(&dc);
+        Some(pic)
+    }
+
+    /// A shape made ready for the graphics card, to be drawn many times: its inside, and its
+    /// edge `fat` wide.
+    pub fn ready(&self, dc: &ID2D1DeviceContext, g: &windows::Win32::Graphics::Direct2D::ID2D1PathGeometry1, fat: f32) -> Vec<windows::Win32::Graphics::Direct2D::ID2D1GeometryRealization> {
+        use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext1;
+        let Ok(dc) = dc.cast::<ID2D1DeviceContext1>() else { return Vec::new() };
+        unsafe {
+            let inside = dc.CreateFilledGeometryRealization(g, 0.12).ok();
+            let edge = if fat > 0.0 { dc.CreateStrokedGeometryRealization(g, 0.12, fat, self.round_stroke()).ok() } else { None };
+            inside.into_iter().chain(edge).collect()
+        }
+    }
+
+    pub fn draw_ready(dc: &ID2D1DeviceContext, all: &[windows::Win32::Graphics::Direct2D::ID2D1GeometryRealization], b: &windows::Win32::Graphics::Direct2D::ID2D1Brush) {
+        if let Ok(dc) = dc.cast::<windows::Win32::Graphics::Direct2D::ID2D1DeviceContext1>() {
+            for r in all {
+                unsafe { dc.DrawGeometryRealization(r, b) };
+            }
+        }
+    }
+
+    /// Draws a recording with a dark shadow round it.
+    pub fn draw_shaded(&self, dc: &ID2D1DeviceContext, list: &windows::Win32::Graphics::Direct2D::ID2D1CommandList, sigma: f32) {
+        use windows::Win32::Graphics::Direct2D::{CLSID_D2D1Shadow, D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION};
+        unsafe {
+            if let Ok(shade) = dc.CreateEffect(&CLSID_D2D1Shadow) {
+                shade.SetInput(0, list, true);
+                let _ = shade.SetValue(D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &sigma.to_le_bytes());
+                if let Ok(out) = shade.GetOutput() {
+                    // (twice: thin lines cast little)
+                    for _ in 0..2 {
+                        dc.DrawImage(&out, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+                    }
+                }
+            }
+            dc.DrawImage(list, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+        }
+    }
+
+    /// Draws a recording out of focus: all round, or smeared one way (`along`, in degrees).
+    pub fn draw_blurred(&self, dc: &ID2D1DeviceContext, list: &windows::Win32::Graphics::Direct2D::ID2D1CommandList, sigma: f32, along: Option<f32>) {
+        use windows::Win32::Graphics::Direct2D::{CLSID_D2D1DirectionalBlur, D2D1_DIRECTIONALBLUR_PROP_ANGLE, D2D1_DIRECTIONALBLUR_PROP_STANDARD_DEVIATION};
+        let draw = || -> Result<()> {
+            unsafe {
+                let effect = dc.CreateEffect(if along.is_some() { &CLSID_D2D1DirectionalBlur } else { &CLSID_D2D1GaussianBlur })?;
+                effect.SetInput(0, list, true);
+                let wide = if along.is_some() { D2D1_DIRECTIONALBLUR_PROP_STANDARD_DEVIATION.0 } else { D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 };
+                effect.SetValue(wide as u32, D2D1_PROPERTY_TYPE_FLOAT, &sigma.max(0.1).to_le_bytes())?;
+                if let Some(a) = along {
+                    effect.SetValue(D2D1_DIRECTIONALBLUR_PROP_ANGLE.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &a.to_le_bytes())?;
+                }
+                let output: ID2D1Image = effect.GetOutput()?;
+                dc.DrawImage(&output, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+            }
+            Ok(())
+        };
+        let _ = draw();
+    }
+
+    /// Fine film grain, as a brush: `at` moves it, `a` is how strong.
+    pub fn grain(&mut self, at: (f32, f32), a: f32) -> Option<windows::Win32::Graphics::Direct2D::ID2D1Brush> {
+        use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_EXTEND_MODE_WRAP};
+        const N: u32 = 256;
+        if self.grain.is_none() {
+            let mut x = 0x2545_F491u32;
+            let px: Vec<u8> = (0..N * N)
+                .flat_map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                    // light or dark specks, more or less strong (colours already times alpha)
+                    let v = (x & 0xFF) as i32 - 128;
+                    let a = (v.unsigned_abs() * 2).min(255) as u8;
+                    if v > 0 { [a, a, a, a] } else { [0, 0, 0, a] }
+                })
+                .collect();
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                colorContext: std::mem::ManuallyDrop::new(None),
+            };
+            let wrap = D2D1_BITMAP_BRUSH_PROPERTIES { extendModeX: D2D1_EXTEND_MODE_WRAP, extendModeY: D2D1_EXTEND_MODE_WRAP, interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR };
+            unsafe {
+                let bitmap = self.dc.CreateBitmap(D2D_SIZE_U { width: N, height: N }, Some(px.as_ptr().cast()), N * 4, &props).ok()?;
+                let target: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget = &self.dc;
+                self.grain = target.CreateBitmapBrush(&bitmap, Some(&wrap), None).ok();
+            }
+        }
+        let b = self.grain.as_ref()?;
+        unsafe {
+            b.SetTransform(&Matrix3x2::translation(at.0, at.1));
+            b.SetOpacity(a);
+        }
+        b.cast().ok()
+    }
+
+    pub fn round_stroke(&self) -> Option<&ID2D1StrokeStyle> {
+        self.round.as_ref()
+    }
+
+    /// A picture's colours, made `n`×`n` small (BGRA).
+    pub fn pixels(&mut self, bitmap: &ID2D1Bitmap1, n: u32) -> Option<Vec<u8>> {
+        let small = self.picture(n, n, |_, dc| Self::draw_bitmap(dc, bitmap, rect(0.0, 0.0, n as f32, n as f32), 1.0, None))?;
+        self.read_back(&small)
+    }
+
+    /// The pixels of a picture, row by row (BGRA).
+    pub fn read_back(&self, bitmap: &ID2D1Bitmap1) -> Option<Vec<u8>> {
+        use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_CPU_READ, D2D1_MAP_OPTIONS_READ};
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            colorContext: std::mem::ManuallyDrop::new(None),
+        };
+        unsafe {
+            let size = bitmap.GetPixelSize();
+            let copy = self.dc.CreateBitmap(size, None, 0, &props).ok()?;
+            copy.CopyFromBitmap(None, bitmap, None).ok()?;
+            let map = copy.Map(D2D1_MAP_OPTIONS_READ).ok()?;
+            let row = size.width as usize * 4;
+            let mut px = Vec::with_capacity(row * size.height as usize);
+            for y in 0..size.height as usize {
+                px.extend_from_slice(std::slice::from_raw_parts(map.bits.add(y * map.pitch as usize), row));
+            }
+            let _ = copy.Unmap();
+            Some(px)
+        }
+    }
+
     /// Clips what follows to a rounded rectangle until `pop_clip`.
     pub fn push_rounded_clip(&self, dc: &ID2D1DeviceContext, area: D2D1_ROUNDED_RECT) -> bool {
         unsafe {
@@ -1410,6 +1638,21 @@ impl Gfx {
             let _ = std::mem::ManuallyDrop::into_inner(params.geometricMask);
             true
         }
+    }
+
+    /// Everything drawn until `pop_clip` is this see-through, as one picture.
+    pub fn push_opacity(dc: &ID2D1DeviceContext, area: D2D_RECT_F, opacity: f32) -> bool {
+        let params = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: area,
+            geometricMask: std::mem::ManuallyDrop::new(None),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity,
+            opacityBrush: std::mem::ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        };
+        unsafe { dc.PushLayer(&params, None) };
+        true
     }
 
     pub fn pop_clip(dc: &ID2D1DeviceContext) {

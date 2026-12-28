@@ -29,6 +29,9 @@ Only *looks*: never touches other apps, never reads what you type (only that key
 | A video (YouTube, Netflix, Twitch, VLC...) | goes to sit on top of it and watches |
 | You type | comes to sit on the line you are typing (apps that show their text cursor, like Notepad); in other apps (Claude, browsers...) on top of the box you type in, found with Windows accessibility (only where it is, never its text, never a password box), climbing up the app when it is high; cheers when you press Enter |
 | Desktop Hub's search bar opens | hops over and sits on it while it is open |
+| The power cord, a low or full battery, the network going or coming back, a processor busy for long, a new hour, something copied | reacts with a little scene of his own (`src/life.rs`; he only knows *that* you copied, never what) |
+| A finished download | its icon falls from the sky and he catches it in his box |
+| Nothing at all | finds something to do: sweeps, codes, fishes, gardens, blows bubbles, flies a kite, does magic, looks at the stars at night... (`src/fx.rs`) |
 | Desktop Hub's widgets | climbs onto the ones no window covers, plays a little or sits and watches |
 | A new message (unread count going up in WhatsApp, Telegram, Discord, Gmail tabs... even minimized) or a Windows notification | gets a surprise and rushes over to it |
 | You switch app / the page changes | comes to sniff the new window / looks around |
@@ -37,21 +40,42 @@ Only *looks*: never touches other apps, never reads what you type (only that key
 Debug: set `MOMO_DEBUG=1` and run the debug exe to print what he senses and what he is doing,
 once a second, to the console.
 
-## Momo the assistant (`src/brain.rs`, `eyes.rs`, `notes.rs`, `chat.rs`, `ollama.rs`)
+## Momo the assistant (`src/brain.rs`, `mind.rs`, `talk.rs`, `when.rs`, `eyes.rs`, `notes.rs`, `chat.rs`)
 
-Everything stays on this PC: his brain is a model in your local **Ollama** (`http://127.0.0.1:11434`).
-He uses the model you set as `"model"` in `notes.json`, else the best one installed (qwen3, gemma3,
-llama3.2, qwen2.5... in that order). No model installed yet: he says so in the chat.
+Everything stays on this PC: his brain is a small model of our own, trained from nothing for him and
+built into the exe (`src/momo.brain`, about 2 MB). No other app, no download, no internet. It reads one
+English or French sentence and says what you want and which words are the thing, the place, the new
+name, what to note and when; plain code does the rest. He can't chat about everything like the big
+models do, and says so.
+
+**How it is made** (`brain/`): `sentences.py` makes up training sentences, `train.py` trains (two small
+GRU layers over pieces of words) and writes `momo.brain`, `exam.txt` is 221 sentences written by hand
+that are never trained on; `cargo test` makes the Rust side pass that same exam. To train it again:
+`pip install torch numpy`, then `python train.py` in `brain/`.
 
 - **Talk to him**: click Momo (or right-click > *Talk to Momo...*). A small chat bubble opens above
   him; type, Enter sends, Esc closes. He sits down with his glasses while you talk. Ask him to
   remember something or to remind you ("remind me to call Sam tomorrow at 6") and he writes it down.
-  Tell him a note is done and he crosses it off. Type `notes` to see them all, without the model.
+  Tell him a note is done and he crosses it off. Type `notes` to see them all.
   Your talk with him is kept in `%APPDATA%\MomoPet\chat.json` (last 40 lines).
 - **He talks out loud** (right-click > *Momo talks out loud*, off until you turn it on, `src/voice.rs`):
   his chat answers and reminders are spoken with Windows' own offline voices (SAPI), a female voice in
   the language of the answer when one is installed (here: Zira for English, Hortense for French),
   pitched up a little; he nods his head (`bop`) while he speaks. Typing, Esc or closing the bubble stops him.
+- **He does things with your files, and you see him do it** (`src/tasks.rs`, `hands.rs`, `errand.rs`):
+  "move report.pdf to Documents", "zip the folder School", "copy, rename, unzip, delete, find, open...",
+  "create a folder Taxes on my desktop", in English or French, typed, spoken or from Desktop Hub's
+  "Ask Momo". Both folders open side by side, he runs over to the file, takes it (its own Windows icon,
+  on his head), carries it across and puts it down: that is when it really moves. For a zip he jumps on it
+  until it is one. Then the folders close again (unless you used them).
+  - The model only points at *your* words. It never sees your disk, notes, messages or
+    screen for this, and never writes a path: plain code looks the files up, and names you never said are dropped.
+  - He asks when several files fit, when he had to guess a name, before taking many things at once, before
+    making a folder that isn't there, and always before the bin. Deleting is always the Recycle Bin.
+  - Nothing is overwritten ("name (2)"). "undo" takes the last thing back, "stop" stops him.
+  - Off limits: Windows, installed programs, app data, hidden and dot folders, and Desktop, Documents...
+    themselves. Programs and scripts he only shows you, he doesn't start them.
+  - Web pages can't reach his local port (connections that come from a page are refused).
 - **Hold to talk**: hold the round mic button in his chat bubble, speak, let go: Windows' offline
   dictation turns it into text, sent as if you typed it. The microphone is open only while you
   hold the button. On this PC the only installed recogniser is French (an English one comes with
@@ -60,22 +84,30 @@ llama3.2, qwen2.5... in that order). No model installed yet: he says so in the c
   time and kind; pick one to change its text or time (`YYYY-MM-DD HH:MM`, or just `18:30` for
   today), mark it done / not done, or delete it; write a new one with nothing picked; your recent
   talk with him, and *Clear chat*.
-- **He looks while you work** (right-click > *Momo reads my screen & messages*, on by default):
+- **Around the computer** (`src/deeds.rs`): "timer 10 minutes" (it counts down on a sign over his head),
+    "volume 40", "mute", "pause", "next song", "take a screenshot", "show the desktop", "lock my PC", "how is my PC".
+    "Tidy my downloads" sorts the loose files into folders by kind, after your yes; "undo" puts them all back.
+- **He looks after the PC** (`src/care.rs`; Desktop Hub does the looking and the closing, its `background.rs`):
+  once a minute Desktop Hub sends which known apps sit in the background unused, and what works hard with no
+  window. He brings it up at most every 2 hours (30 minutes when memory is nearly full), never in a game or
+  video, and closes only after your yes. "No" is kept for a day (`leave` in notes.json).
+- **Called from anywhere**: Desktop Hub's shortcut (Ctrl+Alt+A) sends `{"event":"call"}`; kept down, he listens.
+- **He looks while you work** (right-click > *Momo reads my screen & messages*, off until you turn it on):
   every minute the new chat and mail notifications (WhatsApp, Telegram, Messenger, Discord, Outlook,
   Gmail..., also those Phone Link brings from your phone), every 3 minutes the window you are
   working in (Windows' own text recognition, `Windows.Media.Ocr`, nothing downloaded). Only *new*
   lines with a plan in them (a day, a time, "meeting", "demain", "rdv", "mañana"...) go to the model,
-  which picks out plans, events, to-dos and things to remember. The raw text is never stored.
+  which keeps those that read like a plan with a moment still to come. The raw text is never stored.
 - **Never**: while you are away (no input for 90 s), while a game, a video or anything full screen is
   in front; never a window whose password box has the focus, password managers, sign-in, bank or
   private-browsing windows; lines that look like codes or passwords are dropped. One background
-  thread at background priority; the model is unloaded from the graphics card 5 minutes after use.
+  thread at background priority.
 - **Notes and reminders**: `%APPDATA%\MomoPet\notes.json`. At the right time he runs over, waves, and
   the reminder shows in his bubble (without taking your keyboard); events get a heads-up 15 minutes
   before. Each new note and reminder also goes to Desktop Hub's dynamic island (below).
 
-Test helpers: `momo-pet.exe --selftest` (debug build) prints what his eyes read and which model he
-would use; `--selftest --voice` lists the voices and says two lines, `--listen-file x.wav` runs
+Test helpers: `--selftest --plan "move a to b" ...` prints what he makes of each sentence (`MOMO_HOME=<folder>`: on a
+make-believe home, always use that when trying things out); `momo-pet.exe --selftest` (debug build) prints what his eyes read; `--selftest --voice` lists the voices and says two lines, `--listen-file x.wav` runs
 dictation on a recording; `MOMO_SECOND=1` + `MOMO_PORT=47399` run a second Momo next to the real one.
 
 ## Run

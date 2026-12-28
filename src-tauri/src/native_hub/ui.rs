@@ -98,6 +98,7 @@ thread_local! {
     static RIMS: std::cell::RefCell<Vec<Rim>> = const { std::cell::RefCell::new(Vec::new()) };
     static BENDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The app windows behind it, the nearest first (left, top, right, bottom on the screen).
+    static WORDS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static BEHIND: std::cell::RefCell<Vec<(isize, [i32; 4])>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -186,6 +187,15 @@ impl Back {
         }
         let m = info.rcMonitor;
         let at = (win.left, win.top);
+        if crate::lyric_desk::shows() {
+            // (the lyrics are behind it: seen through it as they are)
+            if self.shown.take().is_some() {
+                let _ = unsafe { self.layer.root.SetContent(None) };
+                self.sheet.surface = None;
+                let _ = unsafe { gfx.raw().1.Commit() };
+            }
+            return;
+        }
         let (Some(lens), Some(place)) = (&wall.lens, wall.place(&m, at)) else { return };
         let want = BEHIND.with_borrow(|b| wanted(b, win));
         let fresh = self.watch.follow(gfx, hwnd, &want);
@@ -257,7 +267,9 @@ pub const TIMER_BEHIND: usize = 77;
 /// Only where windows are is looked at, never what they show.
 fn look_behind(hwnd: windows::Win32::Foundation::HWND) -> bool {
     let (thick, now) = if glass() { covered(hwnd) } else { (false, Vec::new()) };
-    let same = BEHIND.with_borrow(|b| *b == now);
+    // (the lyrics came or went, or turned light or dark)
+    let words = crate::lyric_desk::bright();
+    let same = BEHIND.with_borrow(|b| *b == now) && WORDS.replace(words) == words;
     if !thick {
         SEEN.set(None);
     } else if SEEN.get().is_none() {
@@ -364,6 +376,10 @@ pub fn read_wallpaper(gfx: &Gfx) {
 
 /// Is the wallpaper a bright one (as `read_wallpaper` last saw it)?
 pub fn bright() -> bool {
+    // (the lyrics may lie over it)
+    if let Some(b) = crate::lyric_desk::bright() {
+        return b;
+    }
     BRIGHT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -628,7 +644,7 @@ fn sized(key: &str) -> (u32, &str) {
     key.split_once('|').and_then(|(n, url)| Some((n.parse().ok()?, url))).unwrap_or((1024, key))
 }
 
-fn fetch(client: &Option<reqwest::blocking::Client>, url: &str) -> Option<Vec<u8>> {
+pub(crate) fn fetch(client: &Option<reqwest::blocking::Client>, url: &str) -> Option<Vec<u8>> {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     if let Some(rest) = url.strip_prefix("data:") {
         let (_, b64) = rest.split_once(";base64,")?;

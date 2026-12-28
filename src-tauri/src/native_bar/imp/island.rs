@@ -158,7 +158,7 @@ pub(super) fn start_feeds(app: &AppHandle) -> tauri::EventId {
     if let Some(signals) = app.try_state::<crate::island_signals::IslandSignals>() {
         signals.register_listener();
     }
-    crate::momo_link::listen(); // Momo's notes and reminders
+    crate::momo_link::listen(app); // Momo's notes and reminders
     let id = app.listen_any("island-signals", |event| {
         let Ok(snap) = serde_json::from_str::<crate::island_signals::IslandSignalsSnapshot>(event.payload()) else { return };
         if !ISLAND_ON.load(Ordering::SeqCst) {
@@ -1401,7 +1401,7 @@ impl Bar {
         if playing && isl.shown && !hidden {
             busy = true;
             spawn_level_thread();
-        } else if !self.popover.as_ref().is_some_and(|p| p.kind == Kind::Music) && !self.glow_wants_level() {
+        } else if !self.popover.as_ref().is_some_and(|p| p.kind == Kind::Music) && !self.glow_wants_level() && !words_listen() {
             // Nothing shows the level now: let its reader stop.
             LEVEL_ON.store(false, Ordering::SeqCst);
         }

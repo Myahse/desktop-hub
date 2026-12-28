@@ -304,6 +304,103 @@ pub fn tidy(app: &AppHandle) {
     }
 }
 
+// ------------------------------------------------------------------ for Momo
+
+/// What works, or holds a lot, with no window: seen at how many looks in a row, processor time
+/// so far, and when.
+static BUSY: Mutex<Option<HashMap<String, (u32, f64, Instant)>>> = Mutex::new(None);
+const MUCH: u64 = 1500 << 20;
+
+/// (name, bytes, % of the whole processor, started by, looks in a row), the heaviest first.
+fn heavy_among(all: &[Proc], cores: f64) -> Vec<(String, u64, u32, String, u32)> {
+    let mut by: HashMap<&str, (u64, f64, bool, u32)> = HashMap::new();
+    for p in all {
+        let e = by.entry(p.exe.as_str()).or_default();
+        // Windows' own, protection, and what has a window aren't his business
+        let own = p.shut || p.path.is_empty() || p.path.to_lowercase().starts_with("c:\\windows\\") || matches!(kept(&p.exe), Some("safety" | "hub"));
+        *e = (e.0 + p.ram, e.1 + p.cpu, e.2 || p.window || own, if e.3 == 0 { p.parent } else { e.3 });
+    }
+    let now = Instant::now();
+    let Ok(mut slot) = BUSY.lock() else { return vec![] };
+    let map = slot.get_or_insert_with(HashMap::new);
+    let mut out = Vec::new();
+    let mut next = HashMap::new();
+    for (exe, (ram, cpu, skip, parent)) in by {
+        if skip || known(exe).is_some() {
+            continue;
+        }
+        let was = map.get(exe).copied();
+        let pct = was.map_or(0.0, |w| (cpu - w.1).max(0.0) / now.duration_since(w.2).as_secs_f64().max(1.0) / cores * 100.0);
+        let much = ram >= MUCH || pct * cores >= 70.0; // (most of one core)
+        let looks = if much { was.map_or(0, |w| w.0) + 1 } else { 0 };
+        next.insert(exe.to_string(), (looks, cpu, now));
+        if much {
+            let from = all.iter().find(|p| p.pid == parent && p.exe != exe && !p.path.to_lowercase().starts_with("c:\\windows\\")).map(|p| plain_name(&p.exe)).unwrap_or_default();
+            out.push((plain_name(exe), ram, pct.round() as u32, from, looks));
+        }
+    }
+    *map = next;
+    out.sort_by_key(|h| std::cmp::Reverse(h.1));
+    out
+}
+
+fn plain_name(exe: &str) -> String {
+    exe.trim_end_matches(".exe").to_string()
+}
+
+/// Tells Momo how the PC is. `long`: only what has been going on for ten minutes.
+fn report(app: &AppHandle, long: bool) {
+    let all = programs();
+    let apps = idle_among(&all, crate::game::detect().is_some());
+    let did = follow(&apps);
+    let (used, now) = (last_used(app), chrono::Local::now().timestamp());
+    let auto = autos(app);
+    let apps: Vec<_> = apps
+        .iter()
+        .zip(did)
+        .filter(|(a, (working, _))| !working && !used_lately(a.name, &used, now) && !auto.iter().any(|n| n == a.name))
+        .map(|(a, (_, idle))| serde_json::json!({ "name": a.name, "mb": a.ram >> 20, "loses": a.loses, "long": idle >= if noted(a.name, &used) { AUTO_AFTER } else { AUTO_UNKNOWN } }))
+        .collect();
+    let cores = std::thread::available_parallelism().map_or(8.0, |n| n.get() as f64);
+    let heavy: Vec<_> = heavy_among(&all, cores)
+        .into_iter()
+        .filter(|h| !long || h.4 >= 10)
+        .take(4)
+        .map(|(name, ram, cpu, by, _)| serde_json::json!({ "name": name, "mb": ram >> 20, "cpu": cpu, "by": by }))
+        .collect();
+    crate::momo_link::send_json(serde_json::json!({ "event": "pc", "apps": apps, "heavy": heavy }));
+}
+
+/// Every minute, while he is there.
+pub fn tell_momo(app: &AppHandle) {
+    if crate::pet::is_running() {
+        report(app, true);
+    }
+}
+
+/// He passes on what you asked: {"check":true}, or {"close":[names],"always":bool} after your yes.
+pub fn for_momo(app: &AppHandle, v: &serde_json::Value) {
+    let Some(names) = v["close"].as_array() else {
+        // (two looks: what works shows by what it did in between)
+        follow(&idle_now());
+        std::thread::sleep(Duration::from_millis(1600));
+        return report(app, false);
+    };
+    let names: Vec<&'static str> = KNOWN.iter().map(|k| k.0).filter(|k| names.iter().any(|n| n == k)).collect();
+    if v["always"] == true {
+        names.iter().for_each(|n| set_auto(app, n, true));
+    }
+    // one that began to download, play or work since the question stays
+    follow(&idle_now());
+    std::thread::sleep(Duration::from_millis(1600));
+    let before = idle_now();
+    let quiet: Vec<&str> = before.iter().zip(follow(&before)).filter(|(_, (working, _))| !working).map(|(a, _)| a.name).collect();
+    let names: Vec<&str> = names.into_iter().filter(|n| quiet.contains(n)).collect();
+    let (done, _) = close(&names);
+    let apps: Vec<_> = before.iter().filter(|a| done.contains(&a.name)).map(|a| serde_json::json!({ "name": a.name, "mb": a.ram >> 20 })).collect();
+    crate::momo_link::send_json(serde_json::json!({ "event": "closed", "apps": apps }));
+}
+
 /// The laptop's (or PC's) own name, as its maker wrote it.
 pub fn this_pc() -> String {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -504,6 +601,21 @@ mod tests {
     }
 
     #[test]
+    fn momo_hears_of_what_works_hard_unseen() {
+        let big = |pid, parent, exe: &str, window, path: &str| Proc { ram: 2 << 30, path: path.into(), ..p(pid, parent, exe, window) };
+        let all = [
+            big(1, 0, "editor.exe", true, r"C:\Apps\editor.exe"),
+            big(2, 1, "node.exe", false, r"C:\Apps\node.exe"),
+            big(3, 0, "svchost.exe", false, r"C:\Windows\System32\svchost.exe"),
+            big(4, 0, "steam.exe", false, r"C:\Steam\steam.exe"),
+            p(5, 0, "small.exe", false),
+        ];
+        heavy_among(&all, 8.0);
+        let got = heavy_among(&all, 8.0);
+        assert_eq!(got.iter().map(|h| (h.0.as_str(), h.3.as_str(), h.4)).collect::<Vec<_>>(), [("node", "editor", 2)]);
+    }
+
+    #[test]
     fn names_the_laptop() {
         assert_eq!(short_name("OMEN MAX Gaming Laptop 16-ah0xxx"), "OMEN MAX");
         assert_eq!(short_name("System Product Name"), "this PC");
@@ -515,6 +627,9 @@ mod tests {
     fn real_background() {
         for i in idle_now() {
             println!("{} {} MB, {} programs, sound {}", i.name, i.ram >> 20, i.procs.len(), i.sound);
+        }
+        for h in heavy_among(&programs(), 8.0) {
+            println!("heavy: {} {} MB, by {}", h.0, h.1 >> 20, h.3);
         }
         println!("on {}", this_pc());
     }

@@ -42,8 +42,8 @@ const STEPS: [(&str, &str, &str, &str); 6] = [
     (
         "sparkle",
         "Momo",
-        "A pixel-art red panda who walks on your windows, naps, dances to your music and reacts to what happens. With his brain on, he chats, takes notes and reminds you — all on this PC.",
-        "Switch him on below. Right-click him for his menu, and Give Momo a brain when you want him to think.",
+        "A pixel-art red panda who walks on your windows, naps, dances to your music and reacts to what happens. Ask him to move files, set timers or remind you: he understands with a small brain of his own, all on this PC.",
+        "Switch him on below. Click him to talk, right-click him for his menu, or press Ctrl+Alt+A to call him.",
     ),
 ];
 

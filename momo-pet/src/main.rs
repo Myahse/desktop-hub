@@ -9,16 +9,24 @@
 
 mod anim;
 mod brain;
+mod care;
 mod chat;
+mod deeds;
 mod draw;
+mod errand;
 mod eyes;
+mod fx;
+mod hands;
+mod life;
 mod memory;
+mod mind;
 mod notes;
-mod ollama;
 mod pet;
 mod senses;
-mod setup;
+mod talk;
+mod tasks;
 mod voice;
+mod when;
 mod ws;
 
 use std::cell::RefCell;
@@ -139,8 +147,8 @@ fn menu(hwnd: HWND, opens_folders: bool, watching: bool, talking: bool, dressed:
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return 0 };
         let _ = AppendMenuW(m, MF_STRING, 20, w!("Talk to Momo..."));
+        let _ = AppendMenuW(m, MF_STRING, 25, w!("Check my PC"));
         let _ = AppendMenuW(m, MF_STRING, 21, w!("What I remember..."));
-        let _ = AppendMenuW(m, MF_STRING, 23, w!("Give Momo a brain..."));
         let _ = AppendMenuW(m, MF_STRING | if watching { MF_CHECKED } else { MF_UNCHECKED }, 22, w!("Momo reads my screen && messages"));
         let _ = AppendMenuW(m, MF_STRING | if talking { MF_CHECKED } else { MF_UNCHECKED }, 24, w!("Momo talks out loud"));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
@@ -256,6 +264,11 @@ fn short(t: &str) -> String {
     }
 }
 
+/// The outcome of an errand, for the island (its tick shown as is).
+fn short_line(t: &str) -> String {
+    t.chars().take(220).collect()
+}
+
 /// `momo-pet --selftest`: prints what his eyes and brain see (for checking, debug console).
 fn selftest() {
     unsafe {
@@ -269,7 +282,6 @@ fn selftest() {
     for l in ["See you tomorrow at 8", "meeting 14:30 room B", "File Edit View", "Total 12.99", "rdv vendredi", "Import bookmarks now", "dinner on 19/12", "n'oublie pas le pain"] {
         println!("hinted {l:?} = {}", eyes::hinted(l));
     }
-    println!("models: {:?}  pick: {:?}", ollama::models(), ollama::pick(None));
     if std::env::args().any(|a| a == "--voice") {
         println!("{}", voice::report());
         let rx = voice::start();
@@ -299,6 +311,57 @@ fn selftest() {
         }
         return;
     }
+    // --plan: what he makes of a few sentences (nothing is done). With MOMO_HOME, on a make-believe home.
+    if std::env::args().any(|a| a == "--plan") {
+        for q in std::env::args().skip_while(|a| a != "--plan").skip(1) {
+            let t0 = Instant::now();
+            let Some(m) = mind::read(&q) else { continue };
+            print!("{} {:.2} ", m.want, m.sure);
+            let r = match tasks::plan(&q, &m) {
+                tasks::Heard::NotMine => "(just talk)".to_string(),
+                tasks::Heard::Say(s) => format!("says: {s}"),
+                tasks::Heard::Go(j, s) => format!("GOES: {:?} {:?} -> {:?} {:?} | {s}", j.act, j.what, j.to, j.name),
+            };
+            tasks::BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+            println!("{:.1} ms {q:?}\n   {r}", t0.elapsed().as_secs_f32() * 1000.0);
+        }
+        return;
+    }
+    // --scenes out.png: a moment of every scene, side by side
+    if std::env::args().any(|a| a == "--scenes") {
+        let Some(out) = std::env::args().skip_while(|a| a != "--scenes").nth(1) else { return };
+        let Ok((anims, unit)) = anim::load_all(HEIGHT_AT_96DPI * 1.5, false) else { return };
+        let body = anims.iter().find(|a| a.name == "idle").unwrap().anchor.1;
+        let (w, h, n) = (300usize, 260usize, fx::SCENES.len());
+        let (cols, rows) = (8, n.div_ceil(8));
+        let mut all = vec![0u8; cols * w * rows * h * 3];
+        for (i, s) in fx::SCENES.iter().enumerate() {
+            let mut c = draw::Canvas::new(w, h);
+            let mut f = fx::Fx::new(unit);
+            let step = s.steps.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0;
+            let a = anims.iter().find(|a| a.name == step).unwrap();
+            let feet = (w as f32 * 0.45, h as f32 - 14.0);
+            let front = a.view == anim::View::Front;
+            let at = fx::Spot { feet, head: (feet.0 + a.grab.0 - a.anchor.0, feet.1 + a.grab.1 - a.anchor.1), side: if front { 1.0 } else { -1.0 }, body };
+            f.play(s);
+            f.sign(s.name, 9.0);
+            for _ in 0..170 {
+                f.tick(1.0 / 60.0, &at, false, false, true);
+            }
+            c.draw(a.frame_at(0.4), &draw::Place { pivot: a.anchor, at: feet, sx: 1.0, sy: 1.0, rot: 0.0, nearest: true });
+            f.draw(&mut c, &at, (0.0, 0.0));
+            for (j, p) in c.px.iter().enumerate() {
+                let (x, y) = (i % cols * w + j % w, i / cols * h + j / w);
+                let k = (y * cols * w + x) * 3;
+                let rest = 255 - (p >> 24);
+                for (d, sh, bg) in [(0, 16, 78), (1, 8, 92), (2, 0, 120)] {
+                    all[k + d] = ((p >> sh & 255) + bg * rest / 255).min(255) as u8;
+                }
+            }
+        }
+        let _ = image::save_buffer(out, &all, (cols * w) as u32, (rows * h) as u32, image::ColorType::Rgb8);
+        return;
+    }
     if std::env::args().any(|a| a == "--brain") {
         // notes go to a throw-away notebook (MOMO_TEST_DIR), never the real one
         if let Some(d) = std::env::var_os("MOMO_TEST_DIR") {
@@ -318,12 +381,20 @@ fn selftest() {
             let got: Vec<String> = rx.try_iter().filter_map(|s| if let brain::Said::Noted(n) = s { Some(format!("[{}] {} @ {:?}", n.kind, n.text, n.due)) } else { None }).collect();
             println!("extract {:.1}s {t:?}\n   -> {got:?}", t0.elapsed().as_secs_f32());
         }
-        for q in ["Hi Momo! What's planned for tomorrow?", "Remind me to buy bread tomorrow at 8am", "the dinner with Sam is cancelled, remove it"] {
-            let t0 = Instant::now();
-            brain::ask(vec![("user".into(), q.into())], false);
-            if let Ok(brain::Said::Reply(r, _)) = rx.recv_timeout(Duration::from_secs(200)) {
-                println!("ask {:.1}s {q:?}\n   -> {r}", t0.elapsed().as_secs_f32());
-            }
+        // (sentences after --brain; nothing is done, he only says what he would do)
+        for q in std::env::args().skip_while(|a| a != "--brain").skip(1) {
+            let m = mind::read(&q);
+            let kind = m.map(|m| format!("{} {:.2}", m.want, m.sure)).unwrap_or_default();
+            brain::ask(vec![("user".into(), q.clone())], false);
+            let r = match rx.recv_timeout(Duration::from_secs(20)) {
+                Ok(brain::Said::Reply(r, _)) => r,
+                Ok(brain::Said::Job(j, _)) => format!("GOES {:?} {:?} -> {:?} {:?}", j.act, j.what, j.to, j.name),
+                _ => "?".into(),
+            };
+            std::thread::sleep(Duration::from_millis(30));
+            while rx.try_recv().is_ok() {}
+            tasks::BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+            println!("{q}\n   [{kind}] {}", r.replace('\n', " / "));
         }
         println!("notes:\n{}", brain::store().listing(20));
         return;
@@ -432,7 +503,22 @@ fn main() {
         let mut last_save = Instant::now();
         let mut tucked_under: Option<isize> = None;
         let mut gaming = false;
+        // what he is doing with your files, and whether you asked from the island
+        let mut errand: Option<(errand::Errand, bool)> = None;
         // a folder Momo opened himself: (when asked, window in front before) then (window, its title)
+        let mut fx = fx::Fx::new(zoom);
+        let mut life = life::Life::new();
+        // you called him with the shortcut: since when
+        let mut called: Option<Instant> = None;
+        // what was closed, told once he has answered you
+        let mut swept: Option<String> = None;
+        // he brought something up by himself: his bubble goes away again if you leave it
+        let mut spoke: Option<Instant> = None;
+        // his bubble is away while he takes a picture of the screen
+        let mut smile = false;
+        let mut spot = fx::Spot { feet: (start_x, 0.0), head: (start_x, 0.0), side: 1.0, body: height };
+        // a file that just arrived: its icon falls out of the sky (being fetched, on a thread)
+        let mut falling: Option<mpsc::Receiver<Option<(anim::Frame, String)>>> = None;
         let mut opening: Option<(Instant, HWND)> = None;
         let mut opened: Option<(isize, String)> = None;
         // Explorer puts a new window back where it last was: keep setting it down for a moment
@@ -497,9 +583,13 @@ fn main() {
                 let bottom = if floor > top + 24.0 { floor } else { top };
                 pet::Ground { y: top, x0, x1, id: -1, kind: pet::Spot::Caret, bottom, wall_l: Some(l), wall_r: Some(r) }
             }));
+            let mut ledges = s.ledges;
+            if let Some((e, _)) = &errand {
+                ledges.extend(e.grounds());
+            }
             let world = pet::World {
                 floor: pet::Ground::floor(wa.bottom as f32, wa.left as f32, wa.right as f32),
-                ledges: s.ledges,
+                ledges,
                 caret,
                 cursor: cur,
                 user_idle: user_idle(),
@@ -564,9 +654,9 @@ fn main() {
                             momo.command("chat", None);
                         }
                         21 => memory.show((momo.x, momo.y)),
-                        23 => {
+                        25 => {
                             chat.show((momo.x, momo.y), height, false);
-                            setup::start();
+                            chat.send(if tasks::in_french(chat.last_said()) { "vérifie mon pc" } else { "check my pc" });
                         }
                         22 => {
                             let on = !brain::watching();
@@ -621,6 +711,9 @@ fn main() {
                     // a game in full screen: get out of the way completely until it ends
                     "game_start" => {
                         gaming = true;
+                        if let Some((e, _)) = &mut errand {
+                            e.hurry(); // (your files don't wait for the game to end)
+                        }
                         let _ = ShowWindow(hwnd, SW_HIDE);
                     }
                     "notify" if Instant::now() < quiet_until => {}
@@ -633,10 +726,54 @@ fn main() {
                     }
                     _ if gaming => {}
                     // a line for his chat from another app: the bubble opens (keyboard left alone)
-                    // another app (the island) asks him to set up his brain
-                    "brain_setup" => {
-                        chat.show((momo.x, momo.y), height, false);
-                        setup::start();
+                    // the shortcut, from anywhere: here he is. Kept down: you talk, he listens.
+                    "call" => {
+                        if chat.open && GetForegroundWindow() == chat.hwnd {
+                            chat.hide();
+                            momo.command("chat_end", None);
+                        } else {
+                            let there = work_area_at(cur.0, cur.1);
+                            if there != wa {
+                                momo.come(cur.0.clamp(there.left as f32 + maxdim, there.right as f32 - maxdim), there.bottom as f32 - height * 2.5);
+                            }
+                            chat.show((momo.x, momo.y), height, true);
+                            called = Some(Instant::now());
+                            spoke = None;
+                        }
+                    }
+                    // Desktop Hub's look at the PC, every minute: is there something to say?
+                    "pc" => {
+                        let calm = !chat.open && !chat.waiting && !s.video && s.typing < 0.3 && user_idle() < 90.0 && errand.is_none() && !momo.is_held() && !tasks::waiting();
+                        if let Some(t) = calm.then(|| care::news(care::load(), tasks::in_french(chat.last_said()))).flatten() {
+                            chat.show((momo.x, momo.y), height, false);
+                            chat.reply(&t);
+                            spoke = Some(Instant::now());
+                            if let Some(s) = fx::scene("check").filter(|s| momo.play(s.steps)) {
+                                fx.play(s);
+                            }
+                            if brain::store().talk {
+                                voice::say(t.split(" (").next().unwrap_or(&t));
+                            }
+                        }
+                    }
+                    "closed" => swept = Some(care::closed(&ev)),
+                    "scene" => {
+                        if let Some(s) = ev.text.as_deref().and_then(fx::scene) {
+                            if momo.play(s.steps) {
+                                fx.play(s);
+                            }
+                        }
+                    }
+                    "notify" if !chat.open && !momo.asleep() && fx::scene("mail").is_some_and(|s| momo.play(s.steps)) => fx.play(fx::scene("mail").unwrap()),
+                    // something was downloaded: he catches it
+                    "download_done" => {
+                        let (tx, rx) = mpsc::channel();
+                        let size = (height * 0.42) as u32;
+                        std::thread::spawn(move || {
+                            let got = life::newest_download().and_then(|p| Some((errand::icon(&p, size)?, p.file_name()?.to_string_lossy().into_owned())));
+                            let _ = tx.send(got);
+                        });
+                        falling = Some(rx);
                     }
                     "say" => {
                         if let Some(t) = ev.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
@@ -662,6 +799,37 @@ fn main() {
                     _ => momo.command(&ev.event, ev.x),
                 }
             }
+            if let Some(t) = swept.take_if(|_| !chat.waiting) {
+                chat.show((momo.x, momo.y), height, false);
+                chat.tell_kept(&t);
+                spoke = Some(Instant::now());
+                if let Some(s) = fx::scene("sweep").filter(|s| momo.play(s.steps)) {
+                    fx.play(s);
+                }
+            }
+            if let Some(t) = chat.picked() {
+                chat.send(&t);
+                spoke = spoke.map(|_| Instant::now());
+            }
+            if let Some(t0) = called {
+                let down = |k: VIRTUAL_KEY| GetAsyncKeyState(k.0 as i32) < 0;
+                let held = down(VK_CONTROL) && (down(VK_MENU) || down(VK_SHIFT));
+                if held && t0.elapsed() > Duration::from_millis(400) {
+                    chat.hold(true);
+                }
+                if !held || t0.elapsed() > Duration::from_secs(60) {
+                    chat.hold(false);
+                    called = None;
+                    momo.command("chat", None);
+                }
+            }
+            if spoke.is_some_and(|t| t.elapsed() > Duration::from_secs(60)) {
+                spoke = None;
+                if chat.open && !chat.waiting && GetForegroundWindow() != chat.hwnd {
+                    care::forget();
+                    chat.hide();
+                }
+            }
             // he changes clothes: when you choose, and on the day the holidays start or end
             if momo.soul.clothes.is_some_and(|c| c != wearing) || clothes_at.elapsed() > Duration::from_secs(60) {
                 clothes_at = Instant::now();
@@ -676,6 +844,51 @@ fn main() {
             }
             brain::IDLE_SECS.store(user_idle() as u32, std::sync::atomic::Ordering::Relaxed);
             brain::BUSY.store(gaming || s.video, std::sync::atomic::Ordering::Relaxed);
+            // his errand: the next bit of it, and what he says when it's done
+            if let Some((e, island)) = &mut errand {
+                if let Some(o) = e.tick(&mut momo, &mut fx, wa, height) {
+                    chat.tell_kept(&o.text);
+                    if *island {
+                        quiet_until = Instant::now() + Duration::from_secs(3);
+                        ws::island("Momo", &short_line(&o.text), "momo");
+                    } else if !gaming {
+                        chat.show((momo.x, momo.y), height, false);
+                    }
+                    if brain::store().talk && !gaming {
+                        voice::say(o.text.trim_start_matches('\u{2713}').trim());
+                    }
+                }
+                // the bubble would hide what he carries: away with it until he's done
+                if e.sets_off() && chat.open {
+                    chat.hide();
+                }
+                if let Some(p) = e.progress() {
+                    chat.progress(&format!("{} %", (p * 100.0) as u32));
+                }
+                if e.over() {
+                    chat.progress("");
+                    errand = None;
+                    life.rest();
+                }
+            }
+            // a timer runs out (also over a game: then only the island says so)
+            if let Some(t) = deeds::rings() {
+                quiet_until = Instant::now() + Duration::from_secs(3);
+                ws::island("Momo", &t, "bell");
+                let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
+                if !gaming {
+                    chat.show((momo.x, momo.y), height, false);
+                    care::drop_questions();
+                    chat.tell(&format!("\u{23F0} {t}"));
+                    let s = fx::scene("ring").unwrap();
+                    if momo.play(s.steps) {
+                        fx.play(s);
+                    }
+                    if brain::store().talk {
+                        voice::say(&t);
+                    }
+                }
+            }
             if gaming {
                 std::thread::sleep(Duration::from_millis(100));
                 last = Instant::now();
@@ -686,6 +899,9 @@ fn main() {
             while let Ok(said) = said.try_recv() {
                 match said {
                     brain::Said::Reply(t, false) => {
+                        if std::mem::take(&mut smile) {
+                            chat.show((momo.x, momo.y), height, false);
+                        }
                         chat.reply(&t);
                         if !speak(&mut momo, &chat, &t) {
                             momo.command(if chat.open { "answer" } else { "happy" }, None);
@@ -701,17 +917,33 @@ fn main() {
                         }
                         memory.refresh();
                     }
+                    brain::Said::Job(job, island) => {
+                        if let Some((mut e, _)) = errand.take() {
+                            e.close();
+                        }
+                        fx.stop();
+                        errand = Some((errand::Errand::new(job, (height * 0.42) as u32), island));
+                    }
+                    brain::Said::Scene(name) => {
+                        if let Some(s) = fx::scene(name).filter(|s| momo.play(s.steps)) {
+                            fx.play(s);
+                            if name == "launch" {
+                                fx.throw("rocket", (momo.x, momo.y - height * 0.4), (momo.x, wa.top as f32 - 60.0), 1.5, 0.0, false, &["star", "spark"]);
+                            }
+                        }
+                    }
+                    brain::Said::Smile => {
+                        chat.hide();
+                        if let Some(s) = fx::scene("cheese").filter(|s| momo.play(s.steps)) {
+                            fx.play(s);
+                        }
+                        smile = true;
+                    }
                     brain::Said::Island(title, body, icon) => {
                         quiet_until = Instant::now() + Duration::from_secs(3);
                         ws::island(&title, &body, &icon);
                         momo.command("happy", None);
                     }
-                    brain::Said::Setup(t) => {
-                        chat.show((momo.x, momo.y), height, false);
-                        chat.tell(&t);
-                        momo.command("happy", None);
-                    }
-                    brain::Said::SetupHint(h) => chat.progress(&h),
                     brain::Said::Noted(n) => {
                         let when = n.due.as_deref().map(|d| format!(" \u{2014} {}", notes::nice(d))).unwrap_or_default();
                         memory.refresh();
@@ -719,6 +951,7 @@ fn main() {
                         ws::island("Momo noted", &format!("{}{when}", n.text), if n.kind == "event" { "calendar" } else { "note" });
                         momo.command("noted", None);
                         if chat.open {
+                            care::drop_questions();
                             chat.tell(&format!("I noted from {}: {}{when}", n.source, n.text));
                         }
                     }
@@ -732,6 +965,7 @@ fn main() {
                     quiet_until = Instant::now() + Duration::from_secs(3);
                     ws::island(if early { "Coming up" } else { "Momo reminds you" }, &n.text, if n.kind == "event" { "calendar" } else { "bell" });
                     chat.show((momo.x, momo.y), height, false);
+                    care::drop_questions();
                     chat.tell(&format!("\u{23F0} {line}"));
                     momo.command("remind", None);
                     if brain::store().talk {
@@ -760,6 +994,54 @@ fn main() {
 
             beats += world.beat as u32;
             momo.update(&anims, &world, dt);
+
+            // what goes on in the computer, and ideas of his own
+            if errand.is_none() {
+                fx.hold = None;
+                fx.spray = None;
+                if let Some(h) = life.news() {
+                    let s = fx::scene(h.scene).unwrap();
+                    // (asleep he only wakes for what matters)
+                    let matters = !matches!(h.scene, "copied" | "hour" | "hot");
+                    if (matters || !momo.asleep() && !chat.open && !fx.playing()) && !world.video && momo.play(s.steps) {
+                        fx.play(s);
+                        if let Some(t) = &h.sign {
+                            fx.sign(t, 4.0);
+                        }
+                    }
+                }
+                let quiet = !chat.open && !world.video && world.typing < 0.5 && !fx.playing();
+                if quiet && momo.idle() {
+                    let t = GetLocalTime();
+                    let r = fx.rand();
+                    if let Some(s) = life.whim(r, world.night, matches!(t.wMonth, 12 | 1)).and_then(fx::scene) {
+                        if momo.play(s.steps) {
+                            if debug {
+                                eprintln!("[momo] scene {}", s.name);
+                            }
+                            fx.play(s);
+                        }
+                    }
+                }
+            }
+            if let Some(got) = falling.as_ref().and_then(|f| f.try_recv().ok()) {
+                falling = None;
+                match (got, fx::scene("caught")) {
+                    (Some((icon, name)), Some(s)) if momo.play(s.steps) => {
+                        fx.play(s);
+                        fx.sign(&name, 5.0);
+                        fx.fly(icon, (momo.x + height, wa.top as f32 - 60.0), (momo.x, momo.y - height * 0.5), 0.9, 0.0, true, fx::CONFETTI);
+                    }
+                    _ => momo.command("download_done", None),
+                }
+            }
+            if let Some(t) = deeds::countdown() {
+                fx.sign(&t, 0.3);
+            }
+            if momo.is_held() {
+                fx.stop();
+            }
+            fx.tick(dt, &spot, momo.running(), momo.landed, momo.in_scene());
             if debug && (last_log.elapsed() > Duration::from_secs(1) || world.message.is_some() || world.sent || world.fg_changed || world.music_app.is_some()) {
                 last_log = Instant::now();
                 let kinds: Vec<String> = world
@@ -866,6 +1148,16 @@ fn main() {
                     nearest: pixel,
                 },
             );
+            if let Some((e, _)) = &errand {
+                e.draw(&mut canvas, &look, a, origin, height);
+            }
+            // the top of his head, turned as he is
+            let (u, v) = ((a.grab.0 - look.pivot.0) * look.sx, (a.grab.1 - look.pivot.1) * look.sy);
+            let (sn, cs) = look.rot.sin_cos();
+            spot = fx::Spot { feet: look.at, head: (look.at.0 + u * cs - v * sn, look.at.1 + u * sn + v * cs), side: momo.side(&look), body: height };
+            if momo.behind().is_none() {
+                fx.draw(&mut canvas, &spot, origin);
+            }
             std::ptr::copy_nonoverlapping(canvas.px.as_ptr(), bits as *mut u32, cw * ch);
             let pos = POINT { x: origin.0.round() as i32, y: origin.1.round() as i32 };
             let size = SIZE { cx: cw as i32, cy: ch as i32 };
@@ -901,6 +1193,9 @@ fn main() {
             if spent < frame {
                 std::thread::sleep(frame - spent);
             }
+        }
+        if let Some((mut e, _)) = errand.take() {
+            e.leave();
         }
         save_soul(&momo.soul);
         let _ = DestroyWindow(hwnd);

@@ -289,6 +289,10 @@ impl Wall {
 
     /// Where it is, seen from glass whose corner is at `at` on the screen `m`.
     pub fn place(&self, m: &RECT, at: (i32, i32)) -> Option<Place> {
+        // (the lyrics lie over it)
+        if crate::lyric_desk::shows() {
+            return None;
+        }
         let (k, off) = super::ui::wall_fit(self.style, self.pic, ((m.right - m.left) as f32, (m.bottom - m.top) as f32))?;
         Some(Place { at: ((m.left - at.0) as f32 + off.0, (m.top - at.1) as f32 + off.1), size: (self.pic.0 * k.0, self.pic.1 * k.1) })
     }
