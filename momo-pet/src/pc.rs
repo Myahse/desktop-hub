@@ -394,24 +394,83 @@ pub fn game_on() -> bool {
     v
 }
 
+/// A big game runs, in front or not: whatever he does by himself behind your windows waits.
+/// (a film over the whole screen is none)
+pub fn big_game() -> bool {
+    use std::time::{Duration, Instant};
+    static LAST: std::sync::Mutex<Option<(Instant, bool)>> = std::sync::Mutex::new(None);
+    let mut l = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, v)) = l.filter(|l| l.0.elapsed() < Duration::from_secs(3)) {
+        return v;
+    }
+    let front = unsafe { GetForegroundWindow() };
+    let from_a_shop = || program(front).is_some_and(|p| {
+        let p = p.to_string_lossy().to_lowercase();
+        ["\\steamapps\\", "\\epic games\\", "\\xboxgames\\", "\\gog games\\", "\\riot games\\"].iter().any(|d| p.contains(d))
+    });
+    let v = crate::eyes::fullscreen(front) && !unsafe { IsZoomed(front) }.as_bool() && from_a_shop() || heavy().into_iter().any(|(pid, name)| game_like(&name) && has_window(pid));
+    *l = Some((Instant::now(), v));
+    v
+}
+
+/// Is that program running?
+pub fn runs(name: &str) -> bool {
+    programs().iter().any(|p| p.1.eq_ignore_ascii_case(name))
+}
+
+/// Work is no game, however much memory it takes: building apps, emulators, browsers, editors.
+fn game_like(name: &str) -> bool {
+    let n = name.to_lowercase();
+    !["qemu", "emulator", "vmmem", "vmware", "virtualbox", "studio64", "idea64", "pycharm", "devenv", "code.exe", "cursor", "claude", "node.exe", "python", "blender", "rustc", "cargo", "link.exe", "clang", "chrome", "msedge", "brave", "firefox", "opera", "explorer", "dwm", "photoshop", "premiere", "afterfx", "resolve", "ollama", "docker"]
+        .iter()
+        .any(|w| n.starts_with(w))
+}
+
+/// Does it have a window you can see? (what only works in the background is no game)
+fn has_window(pid: u32) -> bool {
+    use windows::core::BOOL;
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
+        let find = &mut *(l.0 as *mut (u32, bool));
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        find.1 |= pid == find.0 && IsWindowVisible(h).as_bool() && GetWindowTextLengthW(h) > 0;
+        (!find.1).into()
+    }
+    let mut find = (pid, false);
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut find as *mut _ as isize));
+    }
+    find.1
+}
+
 /// The memory of the program that holds the most.
 fn heaviest() -> usize {
+    programs().into_iter().map(|p| p.2).max().unwrap_or(0)
+}
+
+/// The programs of more than 4 GB.
+fn heavy() -> Vec<(u32, String)> {
+    programs().into_iter().filter(|p| p.2 > 4 << 30).map(|p| (p.0, p.1)).collect()
+}
+
+/// Every program: its number, its name and its memory.
+fn programs() -> Vec<(u32, String, usize)> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Diagnostics::ToolHelp::*;
     use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-    let mut most = 0;
+    let mut v = vec![];
     unsafe {
-        let Ok(all) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return 0 };
+        let Ok(all) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return v };
         let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
         let mut more = Process32FirstW(all, &mut e).is_ok();
         while more {
             // (his own bigger brain, while he answers, is no game)
-            let name = String::from_utf16_lossy(&e.szExeFile);
+            let name = String::from_utf16_lossy(&e.szExeFile).trim_end_matches('\0').to_string();
             if let Some(p) = (!name.starts_with("llama-completion")).then(|| OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, e.th32ProcessID).ok()).flatten() {
                 let mut m = PROCESS_MEMORY_COUNTERS::default();
                 if K32GetProcessMemoryInfo(p, &mut m, std::mem::size_of_val(&m) as u32).as_bool() {
-                    most = most.max(m.WorkingSetSize);
+                    v.push((e.th32ProcessID, name, m.WorkingSetSize));
                 }
                 let _ = CloseHandle(p);
             }
@@ -419,7 +478,14 @@ fn heaviest() -> usize {
         }
         let _ = CloseHandle(all);
     }
-    most
+    v
+}
+
+#[test]
+fn work_is_no_game() {
+    assert!(["vodka.exe", "GTA6.exe", "javaw.exe", "Broforce_beta.exe"].iter().all(|n| game_like(n)));
+    assert!(!["qemu-system-x86_64.exe", "studio64.exe", "brave.exe", "Code.exe"].iter().any(|n| game_like(n)));
+    assert!(!has_window(std::process::id()));
 }
 
 pub fn exe(h: HWND) -> String {

@@ -375,7 +375,7 @@ impl Knobs {
 
 static MINE: std::sync::Mutex<Option<Knobs>> = std::sync::Mutex::new(None);
 
-const KNOBS: Knobs = Knobs { ahead: 0.3, plan: 0.7, cost: 8.0, goal: 12.0, near: 44.0, slow: 25.0, time: 16.0, each: 5.0 };
+const KNOBS: Knobs = Knobs { ahead: 0.3, plan: 0.7, cost: 8.0, goal: 7.0, near: 79.0, slow: 25.0, time: 16.0, each: 5.0 };
 
 /// The best the ball after this one can do.
 fn after(lines: &[Vec<Bead>], but: usize, own: &[Bead], colour: u8) -> f32 {
@@ -578,25 +578,54 @@ pub mod practice {
         pace: f32,
         /// a real level: then he sees only pictures of it, drawn with the game's own balls
         real: Option<(crate::zuma_eyes::Level, Vec<Vec<u32>>)>,
+        /// the second way, on levels with two
+        twin: Option<Box<Game>>,
+        /// somebody watches (room.rs): called at every step; false: stop
+        watch: Option<Watch>,
+        /// as in the real game: seconds from one shot to the next, how many in a hundred go in on the other side
+        /// than he meant, and whether the ball after this one shows only every other time
+        real_hands: (f32, u32, bool),
+    }
+
+    /// what his diary of a lost game showed (91 shots in 50 seconds, building that never came to anything)
+    const HANDS: (f32, u32, bool) = (0.45, 40, true);
+
+    /// Called at every step with a way to look at the table; false: stop.
+    type Watch = Box<dyn FnMut(&dyn Fn() -> View) -> bool + Send>;
+
+    /// The table at one moment, for looking at.
+    #[derive(Default)]
+    pub struct View {
+        pub path: std::sync::Arc<Vec<P>>,
+        pub frog: P,
+        /// where he aims (a direction)
+        pub aim: P,
+        pub now: u8,
+        pub next: u8,
+        /// place, colour, whether it is a special one
+        pub balls: Vec<(P, u8, bool)>,
+        /// another game: Broforce, as his player there sees it
+        pub level: Option<crate::broforce::Seen>,
     }
 
     impl Game {
-        fn drawn(&self, line: &[(f32, u8)]) -> Vec<u32> {
+        fn drawn(&self, lines: [&[(f32, u8)]; 2]) -> Vec<u32> {
             let (l, art) = self.real.as_ref().unwrap();
             let mut pic = l.back.clone();
-            for &(s, c) in line {
+            for (n, &(s, c)) in lines.iter().enumerate().flat_map(|(n, l)| l.iter().map(move |b| (n, b))) {
+                let path = if n == 0 { &self.path } else { &self.twin.as_ref().unwrap().path };
                 let i = s.max(0.0) as usize;
-                if s < 0.0 || i >= self.path.len() || l.lanes[0].hidden[i] {
+                if s < 0.0 || i >= path.len() || l.lanes[n].hidden[i] {
                     continue;
                 }
-                let (x, y) = (self.path[i].0.round() as i32 - 16, self.path[i].1.round() as i32 - 16);
-                let turn = i % (art[c as usize].len() / 1024) * 1024;
+                let (x, y) = (path[i].0.round() as i32 - 16, path[i].1.round() as i32 - 16);
+                let turn = i % (art[(c & 15) as usize].len() / 1024) * 1024;
                 for q in 0..1024i32 {
                     let (dx, dy) = (q % 32, q / 32);
                     let (px, py) = (x + dx, y + dy);
                     let (ux, uy) = (dx as f32 - 15.5, dy as f32 - 15.5);
                     if ux * ux + uy * uy < 248.0 && (0..640).contains(&px) && (0..480).contains(&py) {
-                        pic[(py * 640 + px) as usize] = art[c as usize][turn + q as usize];
+                        pic[(py * 640 + px) as usize] = art[(c & 15) as usize][turn + q as usize];
                     }
                 }
             }
@@ -610,7 +639,7 @@ pub mod practice {
                 path.push((320.0 + a.cos() * r * 1.28, 240.0 + a.sin() * r));
                 a += 1.0 / (r * 1.14);
             }
-            Game { line: vec![], path, frog: (320.0, 240.0), to_come: balls, colours, rng: seed * 7919 + 1, roll, shot: 420.0, tally: (0, 0.0, 0), run: 0, points: 0, won: false, longest: 0, gauge: 0, gifts: 0.0, rush: 0, slow: 0.0, back: 0.0, pace: roll, real: None }
+            Game { line: vec![], path, frog: (320.0, 240.0), to_come: balls, colours, rng: seed * 7919 + 1, roll, shot: 420.0, tally: (0, 0.0, 0), run: 0, points: 0, won: false, longest: 0, gauge: 0, gifts: 0.0, rush: 0, slow: 0.0, back: 0.0, pace: roll, real: None, twin: None, watch: None, real_hands: (0.19, 0, false) }
         }
         fn rand(&mut self, n: u32) -> u32 {
             self.rng ^= self.rng << 13;
@@ -621,13 +650,17 @@ pub mod practice {
         fn at(&self, s: f32) -> P {
             self.path[(s.max(0.0) as usize).min(self.path.len() - 1)]
         }
+        /// one of the two ways
+        fn way(&mut self, n: usize) -> &mut Game {
+            if n == 0 { self } else { self.twin.as_mut().unwrap() }
+        }
         /// a colour still on the table
         fn load(&mut self) -> u8 {
-            if self.line.is_empty() {
+            let all: Vec<u8> = self.line.iter().chain(self.twin.iter().flat_map(|t| &t.line)).map(|b| b.1 & 15).collect();
+            if all.is_empty() {
                 return self.rand(self.colours as u32) as u8;
             }
-            let k = self.rand(self.line.len() as u32) as usize;
-            self.line[k].1 & 15
+            all[self.rand(all.len() as u32) as usize]
         }
         fn clear(&mut self, k: usize, by_itself: bool) -> bool {
             let c = self.line[k].1 & 15;
@@ -732,19 +765,44 @@ pub mod practice {
             let mut wait = 0.0;
             let mut fallen = 0.0f32;
             let mut before = std::collections::VecDeque::new();
+            let way = self.watch.is_some().then(|| std::sync::Arc::new(self.path.clone()));
+            let mut aim = (0.0, -1.0);
             for _ in 0..60 * 60 * 8 {
-                let was: Vec<f32> = self.line.iter().map(|b| b.0).collect();
-                self.step(dt);
-                self.tally.1 += dt;
-                before.push_back(self.line.clone());
+                let both = 1 + self.twin.is_some() as usize;
+                let was: Vec<Vec<f32>> = (0..both).map(|n| self.way(n).line.iter().map(|b| b.0).collect()).collect();
+                for n in 0..both {
+                    let g = self.way(n);
+                    g.step(dt);
+                    g.tally.1 += dt;
+                }
+                // (one gauge, and gifts work on both)
+                if let Some(t) = &mut self.twin {
+                    let full = self.gauge > 0 && self.points + t.points >= self.gauge;
+                    if full {
+                        (self.to_come, t.to_come) = (0, 0);
+                    }
+                    self.slow = self.slow.max(t.slow);
+                    self.back = self.back.max(t.back);
+                    (t.slow, t.back) = (self.slow, self.back);
+                    self.longest = self.longest.max(t.longest);
+                }
+                before.push_back((self.line.clone(), self.twin.as_ref().map_or(vec![], |t| t.line.clone())));
                 if before.len() > 7 {
                     before.pop_front();
                 }
-                if self.line.first().is_some_and(|b| b.0 >= self.path.len() as f32 - 1.0) {
+                if (0..both).any(|n| { let g = self.way(n); g.line.first().is_some_and(|b| b.0 >= g.path.len() as f32 - 1.0) }) {
                     return false;
                 }
-                if self.line.is_empty() && self.to_come == 0 {
+                if (0..both).all(|n| { let g = self.way(n); g.line.is_empty() && g.to_come == 0 }) {
                     return true;
+                }
+                if let Some(mut w) = self.watch.take() {
+                    let balls = self.line.iter().filter(|b| b.0 > 0.0).map(|b| (self.at(b.0), b.1 & 15, b.1 > 15)).chain(air.iter().map(|a| (a.0, a.2, false))).collect::<Vec<_>>();
+                    let go = w(&|| View { path: way.clone().unwrap_or_default(), frog, aim, now, next, balls: balls.clone(), level: None });
+                    if !go {
+                        return false;
+                    }
+                    self.watch = Some(w);
                 }
                 wait -= dt;
                 busy.retain(|b| b.0 > self.tally.1);
@@ -754,25 +812,29 @@ pub mod practice {
                     (p.0, p.1) = (p.0 + v.0 * dt, p.1 + v.1 * dt);
                     let (p, c) = (*p, *c);
                     f += 1;
-                    let hit = (0..self.line.len()).filter(|&i| self.line[i].0 > 0.0 && far(self.at(self.line[i].0), p) < WIDE).min_by(|&a, &b| far(self.at(self.line[a].0), p).total_cmp(&far(self.at(self.line[b].0), p)));
-                    if let Some(i) = hit {
+                    let hit = (0..both).flat_map(|n| { let g = &*self.way(n); (0..g.line.len()).filter(|&i| g.line[i].0 > 0.0).map(|i| (n, i, far(g.at(g.line[i].0), p))).filter(|h| h.2 < WIDE).collect::<Vec<_>>() }).min_by(|a, b| a.2.total_cmp(&b.2));
+                    if let Some((n, i, _)) = hit {
                         f -= 1;
                         air.remove(f);
                         coming.remove(f);
                         wait = wait.max(0.1);
-                        let s = self.line[i].0;
-                        let k = if far(self.at(s + WIDE / 2.0), p) < far(self.at(s - WIDE / 2.0), p) { i } else { i + 1 };
+                        let other = self.real_hands.1 > 0 && self.rand(100) < self.real_hands.1;
+                        let g = self.way(n);
+                        let s = g.line[i].0;
+                        let k = if far(g.at(s + WIDE / 2.0), p) < far(g.at(s - WIDE / 2.0), p) { i } else { i + 1 };
+                        // (sometimes it goes in on the other side of the one it touches)
+                        let k = if other { 2 * i + 1 - k } else { k };
                         // the ones ahead make room
                         let at = if k == i { s + WIDE } else { s };
                         if k == i + 1 {
-                            self.line[i].0 += WIDE;
+                            g.line[i].0 += WIDE;
                         }
-                        self.line.insert(k, (at, c));
+                        g.line.insert(k, (at, c));
                         for j in (0..k).rev() {
-                            let least = self.line[j + 1].0 + WIDE;
-                            self.line[j].0 = self.line[j].0.max(least);
+                            let least = g.line[j + 1].0 + WIDE;
+                            g.line[j].0 = g.line[j].0.max(least);
                         }
-                        self.clear(k, false);
+                        g.clear(k, false);
                     } else if !(0.0..640.0).contains(&p.0) || !(0.0..480.0).contains(&p.1) {
                         f -= 1;
                         air.remove(f);
@@ -782,35 +844,40 @@ pub mod practice {
                 if wait <= 0.0 && (fast() || air.is_empty()) {
                     // what he sees: places and colours, a little unsure, in no order
                     let mut balls = vec![];
-                    let mut head = self.line.len().saturating_sub(1);
-                    while head > 0 && self.line[head - 1].0 - self.line[head].0 < WIDE + 1.5 {
+                    for n in 0..both {
+                    let g = self.way(n);
+                    let mut head = g.line.len().saturating_sub(1);
+                    while head > 0 && g.line[head - 1].0 - g.line[head].0 < WIDE + 1.5 {
                         head -= 1;
                     }
-                    for i in 0..self.line.len() {
-                        let (s, c) = self.line[i];
+                    for i in 0..g.line.len() {
+                        let (s, c) = g.line[i];
                         let (colour, gift) = (c & 15, [None, Some(Gift::Bomb), Some(Gift::Slow), Some(Gift::Back), Some(Gift::Aim)][(c >> 4) as usize]);
                         if s < 0.0 {
                             continue;
                         }
-                        let rolls = was.len() == self.line.len() && s - was[i] > 0.01;
-                        let (p, q) = (self.at(s), self.at(s + 6.0));
-                        let k = if rolls { self.pace / 6.0 } else { 0.0 };
-                        let mut off = || self.rand(100) as f32 / 50.0 - 1.0;
-                        balls.push(Ball { at: (p.0 + off(), p.1 + off()), colour, speed: ((q.0 - p.0) * k, (q.1 - p.1) * k), stands: i < head, lane: 0, s, left: self.path.len() as f32 - s, gift, after: 0.0 });
+                        let rolls = was[n].len() == g.line.len() && s - was[n][i] > 0.01;
+                        let (p, q) = (g.at(s), g.at(s + 6.0));
+                        let k = if rolls { g.pace / 6.0 } else { 0.0 };
+                        let mut off = || g.rand(100) as f32 / 50.0 - 1.0;
+                        balls.push(Ball { at: (p.0 + off(), p.1 + off()), colour, speed: ((q.0 - p.0) * k, (q.1 - p.1) * k), stands: i < head, lane: n, s, left: g.path.len() as f32 - s, gift, after: 0.0 });
+                    }
                     }
                     for i in (1..balls.len()).rev() {
                         let j = self.rand(i as u32 + 1) as usize;
                         balls.swap(i, j);
                     }
                     if let Some((l, _)) = &self.real {
-                        let see = |line: &[(f32, u8)]| crate::zuma_eyes::balls(l, &self.drawn(line));
-                        balls = crate::zuma_eyes::moving(l, &see(&self.line), &see(&before[0]), (before.len() - 1) as f32 * dt);
+                        let see = |a: &[(f32, u8)], b: &[(f32, u8)]| crate::zuma_eyes::balls(l, &self.drawn([a, b]));
+                        balls = crate::zuma_eyes::moving(l, &see(&self.line, self.twin.as_ref().map_or(&[], |t| &t.line)), &see(&before[0].0, &before[0].1), (before.len() - 1) as f32 * dt);
                     }
                     let known: Vec<Coming> = coming.iter().flatten().map(|(at, c)| Coming { lands: at - self.tally.1 + 0.03, by: c.by + self.pace * (self.tally.1 - at + c.lands), ..*c }).collect();
-                    settle(&mut balls, &known, |_, s| self.at(s));
+                    settle(&mut balls, &known, |n, s| if n == 0 { self.at(s) } else { self.twin.as_ref().unwrap().at(s) });
                     let front = self.real.as_ref().map_or(f32::MAX, |r| crate::zuma_eyes::front(&r.0, &balls));
                     let tunnels = self.real.as_ref().is_some_and(|r| r.0.tunnels());
-                    let t = Table { front, tunnels, frog, now, next, balls, shot: self.shot, busy: busy.iter().map(|b| b.1).collect(), pace: self.roll };
+                    // (every other time the ball after this one doesn't show yet)
+                    let shown = if self.real_hands.2 && self.tally.0 % 2 == 1 { now } else { next };
+                    let t = Table { front, tunnels, frog, now, next: shown, balls, shot: self.shot, busy: busy.iter().map(|b| b.1).collect(), pace: self.roll };
                     #[cfg(test)]
                     if std::env::var_os("TRACE").is_some() {
                         let real = self.path.len() as f32 - self.line.first().map_or(0.0, |b| b.0);
@@ -822,6 +889,7 @@ pub mod practice {
                             std::mem::swap(&mut now, &mut next);
                         }
                         let d = far(frog, s.aim).max(1.0);
+                        aim = ((s.aim.0 - frog.0) / d, (s.aim.1 - frog.1) / d);
                         let secs = s.flies / self.shot;
                         coming.push((s.times < 2).then_some((self.tally.1 + secs, Coming { colour: now, lane: s.zone.0, by: s.by, ahead: s.ahead, lands: secs })));
                         if s.times > 1 { busy.push((self.tally.1 + s.flies / self.shot + 0.05 + 0.45 * s.times.saturating_sub(1) as f32, s.zone)); }
@@ -831,7 +899,7 @@ pub mod practice {
                         fallen = if s.times > 2 { s.flies / self.shot + 0.45 * s.times as f32 } else { 0.0 };
                     }
                     // (he takes his time to look and turn)
-                    wait = std::mem::take(&mut fallen).max(if fast() { 0.19 } else { 0.35 });
+                    wait = std::mem::take(&mut fallen).max(if fast() { self.real_hands.0 } else { 0.35 });
                 }
             }
             false
@@ -843,7 +911,7 @@ pub mod practice {
 
     /// The ways of the user's own Zuma (one lane, nothing hidden); none: a spiral of his own.
     pub fn tracks(game: Option<&std::path::Path>) -> Vec<Track> {
-        let mut v: Vec<Track> = game.map(crate::zuma_eyes::levels).unwrap_or_default().into_iter().filter(|l| l.lanes.len() == 1 && !l.tunnels()).map(|mut l| (std::mem::take(&mut l.lanes[0].at), l.frog)).collect();
+        let mut v: Vec<Track> = game.map(crate::zuma_eyes::levels).unwrap_or_default().into_iter().filter(|l| !l.space && l.lanes.len() == 1 && !l.tunnels()).map(|mut l| (std::mem::take(&mut l.lanes[0].at), l.frog)).collect();
         if v.is_empty() {
             let g = Game::new(1, 4, 1, 1.0);
             v.push((g.path, g.frog));
@@ -853,13 +921,25 @@ pub mod practice {
 
     /// One practice game, as fast as he can think: did he win, and his longest domino.
     pub fn game(track: &Track, seed: u32, k: Knobs) -> (bool, u32) {
+        let mut g = table(track, seed);
+        let won = g.play(|t| choose_as(t, k));
+        (won, g.longest)
+    }
+
+    /// The same, with somebody watching: `see` is called at every step (sixty a second) and may stop it.
+    pub fn watched(track: &Track, seed: u32, k: Knobs, see: impl FnMut(&dyn Fn() -> View) -> bool + Send + 'static) -> bool {
+        let mut g = table(track, seed);
+        g.watch = Some(Box::new(see));
+        g.play(|t| choose_as(t, k))
+    }
+
+    fn table(track: &Track, seed: u32) -> Game {
         const KINDS: [(u8, f32, u32); 4] = [(4, 55.0, 1500), (4, 75.0, 3000), (4, 90.0, 4000), (5, 95.0, 5000)];
         let (colours, roll, gauge) = KINDS[seed as usize % KINDS.len()];
         let mut g = Game::new(seed % 500_000 + 1, colours, 100_000, roll);
         (g.path, g.frog, g.shot, g.gauge) = (track.0.clone(), track.1, 600.0, gauge);
-        (g.rush, g.gifts) = ((roll * 0.7) as usize, 8.0);
-        let won = g.play(|t| choose_as(t, k));
-        (won, g.longest)
+        (g.rush, g.gifts, g.real_hands) = ((roll * 0.7) as usize, 8.0, HANDS);
+        g
     }
 
     #[cfg(test)]
@@ -893,13 +973,18 @@ pub mod practice {
         let art: Vec<Vec<u32>> = ["Blue", "Yellow", "Red", "Green", "Purple", "White"].iter().map(|n| {
             crate::crafts::thumb(&std::path::Path::new(&dir).join("images").join(format!("baBall{n}.gif")), 4000).unwrap().px.iter().map(|p| p & 0xff_ffff).collect()
         }).collect();
-        let games: Vec<_> = crate::zuma_eyes::levels(std::path::Path::new(&dir)).into_iter().filter(|l| l.lanes.len() == 1 && std::env::var("ONLY").is_ok_and(|o| l.name.contains(&o)) | std::env::var_os("ONLY").is_none()).map(|mut l| {
+        let games: Vec<_> = crate::zuma_eyes::levels(std::path::Path::new(&dir)).into_iter().filter(|l| !l.space && l.lanes.len() == 1 && std::env::var("ONLY").is_ok_and(|o| l.name.contains(&o)) | std::env::var_os("ONLY").is_none()).map(|mut l| {
             let art = art.clone();
             std::thread::spawn(move || {
                 l.open();
                 let name = l.name.clone();
-                let mut g = Game::new(std::env::var("SEED").map_or(7, |s| s.parse().unwrap()), 4, 90, 40.0);
+                // (PACE=75: the game's own pace, gauge and rush of its fourth stage)
+                let pace = std::env::var("PACE").map_or(0.0, |s| s.parse::<f32>().unwrap());
+                let mut g = Game::new(std::env::var("SEED").map_or(7, |s| s.parse().unwrap()), 4, if pace > 0.0 { 100_000 } else { 90 }, if pace > 0.0 { pace } else { 40.0 });
                 (g.path, g.frog, g.shot) = (l.lanes[0].at.clone(), l.frog, 600.0);
+                if pace > 0.0 {
+                    (g.gauge, g.rush, g.gifts) = (3000, 52, 8.0);
+                }
                 g.real = Some((l, art));
                 (name, g.play(choose))
             })
@@ -911,12 +996,66 @@ pub mod practice {
         assert!(won * 10 >= games.len() * 8);
     }
 
+    /// The game's fourth stage as it is, on every one-way track, with his real hands (EXACT=1: perfect ones)
+    #[test]
+    #[ignore]
+    fn fourth_stage() {
+        let tracks = tracks(Some(std::path::Path::new(&std::env::var("ZUMA").unwrap())));
+        let k = std::env::var("KNOBS").map_or(Knobs::now(), |k| Knobs::of(&k));
+        for (colours, roll, gauge, rush) in [(4, 70.0, 2000, 45), (5, 70.0, 2000, 45), (5, 75.0, 3000, 55), (5, 90.0, 4000, 65)] {
+            let all: Vec<Game> = std::thread::scope(|s| {
+                let runs: Vec<_> = tracks.iter().map(|(path, frog)| s.spawn(move || (1..=12).map(|seed| {
+                    let mut g = Game::new(seed, colours, 100_000, roll);
+                    (g.path, g.frog, g.shot, g.gauge, g.rush, g.gifts) = (path.clone(), *frog, 600.0, gauge, rush, 8.0);
+                    if std::env::var_os("EXACT").is_none() { g.real_hands = HANDS; }
+                    g.won = g.play(|t| choose_as(t, k));
+                    g
+                }).collect::<Vec<_>>())).collect();
+                runs.into_iter().flat_map(|r| r.join().unwrap()).collect()
+            });
+            let n = |f: &dyn Fn(&Game) -> f32| all.iter().map(f).sum::<f32>() / all.len() as f32;
+            println!("FOUR {colours} colours, {roll}: won {} of {}, {:.2} shots a second, longest {:.1}", all.iter().filter(|g| g.won).count(), all.len(), n(&|g| g.tally.0 as f32 / g.tally.1), n(&|g| g.longest as f32));
+        }
+    }
+
+    /// Levels with two ways at once, at the paces the game gives them (stage 1, 2, 3, 4, 5, 6 and 8); EYES=1: from pictures
+    #[test]
+    #[ignore]
+    fn two_ways() {
+        let dir = std::env::var("ZUMA").unwrap();
+        let art: Vec<Vec<u32>> = ["Blue", "Yellow", "Red", "Green", "Purple", "White"].iter().map(|n| {
+            crate::crafts::thumb(&std::path::Path::new(&dir).join("images").join(format!("baBall{n}.gif")), 4000).unwrap().px.iter().map(|p| p & 0xff_ffff).collect()
+        }).collect();
+        let eyes = std::env::var_os("EYES").is_some();
+        let games = std::env::var("GAMES").map_or(24, |g| g.parse().unwrap());
+        for (stage, level, roll, gauge, rush) in [(1, "Dark", 50.0, 3500, 35), (2, "Snake", 55.0, 3000, 30), (3, "Mirror", 60.0, 4500, 45), (4, "Dark", 55.0, 3500, 35), (5, "Snake", 65.0, 4000, 40), (6, "Mirror", 65.0, 4000, 45), (8, "Snake", 60.0, 4000, 45)] {
+            let all: Vec<Game> = std::thread::scope(|s| {
+                let runs: Vec<_> = (0..8u32).map(|w| { let (dir, art) = (&dir, &art); s.spawn(move || (1..=games).filter(|s| s % 8 == w).map(|seed| {
+                    let mut l = crate::zuma_eyes::levels(std::path::Path::new(dir)).into_iter().find(|l| l.name.contains(level)).unwrap();
+                    let ways: Vec<Game> = l.lanes.iter().enumerate().map(|(n, w)| {
+                        let mut g = Game::new(seed + n as u32 * 1000, if stage > 5 { 5 } else { 4 }, 100_000, roll);
+                        (g.path, g.frog, g.shot, g.gauge, g.rush, g.gifts) = (w.at.clone(), l.frog, 600.0, gauge, rush, 8.0);
+                        g
+                    }).collect();
+                    let mut ways = ways.into_iter();
+                    let mut g = ways.next().unwrap();
+                    g.twin = ways.next().map(Box::new);
+                    if eyes { l.open(); g.real = Some((l, art.clone())); }
+                    g.won = g.play(choose);
+                    g
+                }).collect::<Vec<_>>()) }).collect();
+                runs.into_iter().flat_map(|r| r.join().unwrap()).collect()
+            });
+            println!("TWO stage {stage} {level}: won {} of {}, longest {}, lost after {:?}", all.iter().filter(|g| g.won).count(), all.len(), all.iter().map(|g| g.longest).max().unwrap(), all.iter().filter(|g| !g.won).map(|g| g.tally.1 as i32).collect::<Vec<_>>());
+        }
+    }
+
     /// How strong he is, on the real tracks, faster and with more colours than the game's first stages.
     #[test]
     #[ignore]
     fn how_strong() {
         let dir = std::env::var("ZUMA").unwrap();
-        let levels: Vec<_> = crate::zuma_eyes::levels(std::path::Path::new(&dir)).into_iter().filter(|l| l.lanes.len() == 1).map(|mut l| (std::mem::take(&mut l.lanes[0].at), l.frog)).collect();
+        let levels: Vec<_> = crate::zuma_eyes::levels(std::path::Path::new(&dir)).into_iter().filter(|l| !l.space && l.lanes.len() == 1).map(|mut l| (std::mem::take(&mut l.lanes[0].at), l.frog)).collect();
         // (the game's own pace and gauges: its first level, its seventh, its eleventh, and past them)
         for (colours, roll, gauge) in [(4, 50.0, 1000), (4, 75.0, 3000), (5, 95.0, 5000), (6, 110.0, 5000)] {
             let all: Vec<Game> = std::thread::scope(|s| {
@@ -971,7 +1110,7 @@ pub mod practice {
     #[ignore]
     fn one_game() {
         let get = |k: &str, d: f32| std::env::var(k).map_or(d, |v| v.parse().unwrap());
-        let mut l: Vec<_> = crate::zuma_eyes::levels(std::path::Path::new(&std::env::var("ZUMA").unwrap())).into_iter().filter(|l| l.lanes.len() == 1).collect();
+        let mut l: Vec<_> = crate::zuma_eyes::levels(std::path::Path::new(&std::env::var("ZUMA").unwrap())).into_iter().filter(|l| !l.space && l.lanes.len() == 1).collect();
         let l = l.swap_remove(get("LEVEL", 0.0) as usize);
         let roll = get("ROLL", 75.0);
         let mut g = Game::new(get("SEED", 1.0) as u32, 4, 100_000, roll);

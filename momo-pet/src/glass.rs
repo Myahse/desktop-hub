@@ -5,7 +5,9 @@
 //! it costs nothing while nobody touches it: it is only drawn again when something changes.
 
 use crate::anim::Frame;
+use crate::zuma::practice::View;
 use std::cell::RefCell;
+use std::sync::Arc;
 use std::time::Instant;
 use windows::core::w;
 use windows::Win32::Foundation::*;
@@ -43,6 +45,10 @@ pub enum Part {
     Pictures(Vec<(std::rc::Rc<Frame>, String)>),
     /// something is going on: what, a detail, how far (0..1; less than 0: no idea)
     Busy(String, String, f32),
+    /// his practice table, live (`live`)
+    Board(Option<Arc<View>>),
+    /// what is counted, and one column a day: its name, its value
+    Days(String, Vec<(String, f32)>),
 }
 
 /// One choice on the ring: its name, its sign (Segoe's icon letters), what it says.
@@ -175,6 +181,8 @@ pub struct Glass {
     /// where the mouse went down, and where it is, from the left
     pub from: f32,
     pub point: f32,
+    /// where the practice table is on it
+    board: Option<[f32; 4]>,
 }
 
 const CARD_W: f32 = 300.0;
@@ -298,7 +306,7 @@ impl Glass {
             let ex = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
             let hwnd = CreateWindowExW(ex, class, w!("Momo"), WS_POPUP, x, y, w, h, None, None, Some(inst), None).ok()?;
             let (dc, dib, was, bits) = surface(w, h)?;
-            let mut g = Glass { hwnd, dc, dib, was, bits, w, h, at: (x, y), face, spots: vec![], hover: None, scroll: 0.0, hidden: 0.0, behind, dpi, since: Instant::now(), shown: 0.0, leaving: None, dirty: true, px: vec![], pressed: None, from: 0.0, point: 0.0 };
+            let mut g = Glass { hwnd, dc, dib, was, bits, w, h, at: (x, y), face, spots: vec![], hover: None, scroll: 0.0, hidden: 0.0, behind, dpi, since: Instant::now(), shown: 0.0, leaving: None, dirty: true, px: vec![], pressed: None, from: 0.0, point: 0.0, board: None };
             g.paint();
             g.put(0);
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -329,6 +337,45 @@ impl Glass {
         }
         self.scroll = 0.0;
         self.dirty = true;
+    }
+
+    /// The practice table moves on: only that part is drawn again.
+    pub fn live(&mut self, v: Arc<View>) {
+        if let Face::Card(all) = &mut self.face {
+            for x in all {
+                if let Part::Board(b) = x {
+                    *b = Some(v.clone());
+                }
+            }
+        }
+        let Some(r) = self.board.filter(|_| !self.dirty) else { return };
+        let (x0, y0) = (r[0].floor(), r[1].floor());
+        let mut p = Paint { w: (r[2] - x0).ceil() as usize, h: (r[3] - y0).ceil() as usize, px: vec![], k: self.dpi };
+        p.px = vec![[0.0; 4]; p.w * p.h];
+        p.board([r[0] - x0, r[1] - y0, r[2] - x0, r[3] - y0], Some(&v));
+        for y in 0..p.h {
+            for x in 0..p.w {
+                let c = p.px[y * p.w + x];
+                let i = (y + y0 as usize) * self.w as usize + x + x0 as usize;
+                // (its round corners stay as they are)
+                if c[3] > 0.99 && i < self.px.len() {
+                    let f = |v: f32| (v + 0.5).clamp(0.0, 255.0) as u32;
+                    self.px[i] = 0xff00_0000 | f(c[0]) << 16 | f(c[1]) << 8 | f(c[2]);
+                }
+            }
+        }
+        unsafe { std::ptr::copy_nonoverlapping(self.px.as_ptr(), self.bits, self.px.len()) };
+        self.put((self.shown * 255.0) as u8);
+    }
+
+    /// The same card with newer words on it.
+    pub fn renew(&mut self, parts: Vec<Part>) {
+        if size(&Face::Card(parts.clone()), self.dpi) == (self.w, self.h) {
+            self.face = Face::Card(parts);
+            self.dirty = true;
+        } else {
+            self.set(parts);
+        }
     }
 
     /// How far a "busy" line is, without touching the rest.
@@ -840,6 +887,37 @@ impl Glass {
                         p.words(t, Font::Bold, 13.0, [x, y + high - line, x + one, y + high], if i > 0 { [255.0, 190.0, 150.0] } else { QUIET }, 1.0, 1);
                     }
                 }
+                Part::Board(v) => {
+                    p.board(area, v.as_deref());
+                    self.board = Some(area);
+                }
+                Part::Days(t, all) => {
+                    let line = 18.0 * k;
+                    p.words(t, Font::Small, 12.0, [l, y, r, y + line], QUIET, 1.0, 3);
+                    let (top, foot) = (y + line * 2.0 + 4.0 * k, y + high - line);
+                    p.fill([l, foot, r, foot + k.max(1.0)], 0.0, [255.0; 3], 0.18);
+                    let most = all.iter().map(|d| d.1).fold(0.1, f32::max);
+                    let slot = (r - l) / all.len().max(7) as f32;
+                    // (the one under the mouse, else the last one, says its number)
+                    let said = (0..all.len()).find(|i| hover(&format!("day#{i}"))).or(all.len().checked_sub(1));
+                    for (i, (name, v)) in all.iter().enumerate() {
+                        let x = l + slot * i as f32;
+                        let wide_ = (slot - 4.0 * k).min(24.0 * k);
+                        let (a, b) = (x + (slot - wide_) / 2.0, x + (slot + wide_) / 2.0);
+                        let up = foot - (foot - top) * (v / most);
+                        let ink = if said == Some(i) { FUR } else { FUR.map(|c| c * 0.62 + 11.0) };
+                        // round at the top, square on the line
+                        p.fill([a, up, b, foot], 4.0 * k, ink, 1.0);
+                        p.fill([a, (foot - 4.0 * k).max(up + 4.0 * k), b, foot], 0.0, ink, 1.0);
+                        if said == Some(i) {
+                            p.words(&format!("{v:.1}"), Font::Bold, 12.0, [x - slot, up - line, x + slot * 2.0, up], INK, 1.0, 1);
+                            let half = 30.0 * k;
+                            let mid = (x + slot / 2.0).clamp(l + half, r - half);
+                            p.words(name, Font::Small, 12.0, [mid - half, foot + 2.0 * k, mid + half, y + high], QUIET, 1.0, 1);
+                        }
+                        self.spots.push(Spot { id: format!("day#{i}"), r: [x, top - line, x + slot, y + high] });
+                    }
+                }
                 Part::Busy(t, d, q) => {
                     let c = (l + 13.0 * k, y + high / 2.0);
                     let rad = 10.0 * k;
@@ -930,6 +1008,8 @@ fn height(p: &Part, k: f32) -> f32 {
             v.iter().map(|(f, _)| one * f.h as f32 / f.w.max(1) as f32).fold(40.0 * k, f32::max).min(190.0 * k) + 24.0 * k
         }
         Part::Busy(..) => 38.0 * k,
+        Part::Board(_) => inner * 0.75,
+        Part::Days(..) => 100.0 * k,
     }
 }
 
@@ -1199,6 +1279,126 @@ impl Paint {
                 self.mix(r[0] as i32 + x, yy, c, a * *v as f32 / 255.0);
             }
         }
+    }
+
+    /// The practice table: the way the balls come, the hole at its end, him in the middle of it.
+    fn board(&mut self, r: [f32; 4], v: Option<&View>) {
+        let k = self.k;
+        self.fill(r, 10.0 * k, [24.0, 21.0, 32.0], 1.0);
+        let Some(v) = v else { return };
+        if let Some(l) = &v.level {
+            return self.level(r, l);
+        }
+        let s = (r[2] - r[0]) / 640.0;
+        let at = |p: (f32, f32)| (r[0] + p.0 * s, r[1] + p.1 * s);
+        let (w, h) = (self.w as f32, self.h as f32);
+        // (nothing over its edge)
+        let round = |me: &mut Paint, c: (f32, f32), rad: f32, ink: [f32; 3], a: f32| {
+            let (x0, y0, x1, y1) = ((c.0 - rad).max(r[0]).max(0.0), (c.1 - rad).max(r[1]).max(0.0), (c.0 + rad).min(r[2] - 1.0).min(w), (c.1 + rad).min(r[3] - 1.0).min(h));
+            for y in y0.floor() as i32..=y1.ceil() as i32 {
+                for x in x0.floor() as i32..=x1.ceil() as i32 {
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                    if rounded(px, py, r, 10.0 * k) < -0.5 {
+                        let d = ((px - c.0).powi(2) + (py - c.1).powi(2)).sqrt() - rad;
+                        me.mix(x, y, ink, a * (0.5 - d).clamp(0.0, 1.0));
+                    }
+                }
+            }
+        };
+        for p in v.path.iter().step_by(5) {
+            round(self, at(*p), 18.0 * s, [40.0, 36.0, 52.0], 1.0);
+        }
+        if let Some(p) = v.path.last() {
+            round(self, at(*p), 24.0 * s, [92.0, 84.0, 112.0], 1.0);
+            round(self, at(*p), 18.0 * s, [8.0, 6.0, 12.0], 1.0);
+        }
+        // blue, yellow, red, green, violet, white
+        const INKS: [[f32; 3]; 6] = [[72.0, 142.0, 246.0], [246.0, 204.0, 74.0], [236.0, 82.0, 84.0], [86.0, 196.0, 112.0], [176.0, 112.0, 236.0], [232.0, 230.0, 238.0]];
+        let ball = |me: &mut Paint, c: (f32, f32), rad: f32, n: u8| {
+            let ink = INKS[n as usize % INKS.len()];
+            round(me, c, rad, ink.map(|v| v * 0.62), 1.0);
+            round(me, (c.0 - rad * 0.08, c.1 - rad * 0.1), rad * 0.86, ink, 1.0);
+            round(me, (c.0 - rad * 0.32, c.1 - rad * 0.36), rad * 0.26, [255.0; 3], 0.6);
+        };
+        for (p, c, special) in &v.balls {
+            ball(self, at(*p), 15.5 * s, *c);
+            if *special {
+                round(self, at(*p), 6.0 * s, [255.0; 3], 0.9);
+            }
+        }
+        // him: his orange hood, his ears, the ball he is about to throw
+        let c = at(v.frog);
+        let (ax, ay) = v.aim;
+        for side in [-1.0, 1.0] {
+            let e = (c.0 + (-ax * 17.0 - ay * side * 24.0) * s, c.1 + (-ay * 17.0 + ax * side * 24.0) * s);
+            round(self, e, 13.0 * s, [168.0, 84.0, 44.0], 1.0);
+        }
+        round(self, c, 32.0 * s, FUR, 1.0);
+        round(self, c, 23.0 * s, [250.0, 226.0, 204.0], 1.0);
+        ball(self, (c.0 + ax * 24.0 * s, c.1 + ay * 24.0 * s), 15.5 * s, v.now);
+        ball(self, (c.0 - ax * 12.0 * s, c.1 - ay * 12.0 * s), 9.0 * s, v.next);
+    }
+
+    /// A piece of a Broforce level: earth, ladders, flags, the ones he fights, the ones he frees, him.
+    fn level(&mut self, r: [f32; 4], l: &crate::broforce::Seen) {
+        let k = self.k;
+        let (cols, rows) = (l.rows.first().map_or(1, |x| x.len()) as f32, l.rows.len() as f32);
+        let (sx, sy) = ((r[2] - r[0]) / cols, (r[3] - r[1]) / rows);
+        let (w, h) = (self.w as f32, self.h as f32);
+        // (nothing over the round edge of the board)
+        let mut spot = |b: [f32; 4], ink: [f32; 3], a: f32, ball: bool| {
+            let (x0, y0, x1, y1) = (b[0].max(r[0]).max(0.0), b[1].max(r[1]).max(0.0), b[2].min(r[2]).min(w), b[3].min(r[3]).min(h));
+            let (cx, cy, rad) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0, (b[2] - b[0]) / 2.0);
+            for y in y0.floor() as i32..y1.ceil() as i32 {
+                for x in x0.floor() as i32..x1.ceil() as i32 {
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                    if rounded(px, py, r, 10.0 * k) >= -0.5 {
+                        continue;
+                    }
+                    let cover = if ball {
+                        (0.5 - (((px - cx).powi(2) + (py - cy).powi(2)).sqrt() - rad)).clamp(0.0, 1.0)
+                    } else {
+                        ((px + 0.5).min(b[2]) - (px - 0.5).max(b[0])).clamp(0.0, 1.0) * ((py + 0.5).min(b[3]) - (py - 0.5).max(b[1])).clamp(0.0, 1.0)
+                    };
+                    self.mix(x, y, ink, a * cover);
+                }
+            }
+        };
+        for (j, row) in l.rows.iter().enumerate() {
+            let y = r[1] + j as f32 * sy;
+            // (blocks side by side in one go, so that no seams show)
+            let mut i = 0;
+            while i < row.len() {
+                let n = row[i..].iter().take_while(|c| **c == row[i]).count();
+                let (x0, x1) = (r[0] + i as f32 * sx, r[0] + (i + n) as f32 * sx);
+                if row[i] == b'#' {
+                    spot([x0, y, x1, y + sy], [92.0, 84.0, 112.0], 1.0, false);
+                } else if row[i] == b'H' {
+                    spot([x0 + sx * 0.3, y, x1 - sx * 0.3, y + sy], [150.0, 124.0, 92.0], 0.75, false);
+                }
+                i += n;
+            }
+        }
+        let at = |p: (f32, f32)| (r[0] + p.0 * sx, r[3] - p.1 * sy);
+        for p in &l.flags {
+            let (x, y) = at(*p);
+            spot([x - sx * 0.1, y - sy * 2.0, x + sx * 0.1, y], [232.0, 230.0, 238.0], 0.9, false);
+            spot([x, y - sy * 2.0, x + sx * 0.9, y - sy * 1.2], [72.0, 142.0, 246.0], 1.0, false);
+        }
+        for (all, ink) in [(&l.friends, [86.0, 196.0, 112.0]), (&l.foes, [236.0, 82.0, 84.0])] {
+            for p in all {
+                let (x, y) = at(*p);
+                spot([x - sx * 0.55, y - sy * 1.1, x + sx * 0.55, y], ink, 1.0, true);
+            }
+        }
+        // him: his orange hood with ears, larger than life so that you find him
+        let (x, y) = (at(l.him).0, at(l.him).1 - sy * 0.8);
+        let s = sx * 1.15;
+        for side in [-1.0f32, 1.0] {
+            spot([x + side * s * 0.65 - s * 0.38, y - s * 1.1, x + side * s * 0.65 + s * 0.38, y - s * 0.34], [168.0, 84.0, 44.0], 1.0, true);
+        }
+        spot([x - s, y - s, x + s, y + s], FUR, 1.0, true);
+        spot([x - s * 0.68, y - s * 0.68, x + s * 0.68, y + s * 0.68], [250.0, 226.0, 204.0], 1.0, true);
     }
 
     /// The whole picture in this box, with round corners.

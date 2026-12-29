@@ -12,6 +12,7 @@ mod anim;
 mod away;
 mod banter;
 mod brain;
+mod broforce;
 mod care;
 mod chat;
 mod crafts;
@@ -31,6 +32,7 @@ mod curious;
 mod helps;
 mod knows;
 mod letter;
+mod library;
 mod life;
 mod memory;
 mod mind;
@@ -41,12 +43,15 @@ mod paste;
 mod paws;
 mod pc;
 mod pet;
+mod room;
 mod school;
 mod senses;
 mod talk;
 mod study;
 mod tasks;
 mod voice;
+mod mail;
+mod whats;
 mod when;
 mod writer;
 mod ws;
@@ -104,6 +109,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_DESTROY => {
+            zuma_hands::let_go();
+            broforce::stop();
             PostQuitMessage(0);
             LRESULT(0)
         }
@@ -167,6 +174,7 @@ fn menu(hwnd: HWND, opens_folders: bool, watching: bool, talking: bool, dressed:
         let _ = AppendMenuW(m, MF_STRING, 29, w!("What matters on this page?"));
         let _ = AppendMenuW(m, MF_STRING, 27, if studying { w!("Stop studying") } else { w!("Study mode...") });
         let _ = AppendMenuW(m, MF_STRING, 21, w!("What I remember..."));
+        let _ = AppendMenuW(m, MF_STRING, 32, w!("Training room..."));
         let _ = AppendMenuW(m, MF_STRING | if watching { MF_CHECKED } else { MF_UNCHECKED }, 22, w!("Momo reads my screen && messages"));
         let _ = AppendMenuW(m, MF_STRING | if talking { MF_CHECKED } else { MF_UNCHECKED }, 24, w!("Momo talks out loud"));
         let _ = AppendMenuW(m, MF_STRING | if helps { MF_CHECKED } else { MF_UNCHECKED }, 26, w!("Momo helps by himself"));
@@ -358,6 +366,11 @@ fn selftest() {
         }
         return;
     }
+    // --room 6: his training room, open that long
+    if let Some(n) = std::env::args().skip_while(|a| a != "--room").nth(1).and_then(|n| n.parse().ok()) {
+        println!("{}", room::try_out(n));
+        return;
+    }
     // --cards out.png: his glass cards and the ring, as they look on what is behind them now
     if let Some(out) = std::env::args().skip_while(|a| a != "--cards").nth(1) {
         use glass::{Choice, Glass, Part, Tone};
@@ -379,6 +392,9 @@ fn selftest() {
         ];
         if let Some(p) = pic {
             all.push(Glass::card(vec![Part::Pictures(vec![(p.clone(), "3.2 MB".into()), (p, "1.1 MB".into())]), Part::Note("Saved in the same folder".into()), b("Undo", "Show it")], at));
+        }
+        if std::env::var_os("MOMO_ROOM").is_some() {
+            all = room::pictures().into_iter().map(Some).collect();
         }
         let pics: Vec<_> = all.into_iter().flatten().map(|g| g.picture()).collect();
         let (w, h) = (pics.iter().map(|p| p.0 + 20).sum::<usize>(), pics.iter().map(|p| p.1).max().unwrap());
@@ -448,6 +464,12 @@ fn selftest() {
         }
         return;
     }
+    if std::env::args().any(|a| a == "--mail") {
+        return mail::try_out(&std::env::args().skip_while(|a| a != "--mail").skip(1).collect::<Vec<_>>());
+    }
+    if std::env::args().any(|a| a == "--whats") {
+        return whats::try_out(&std::env::args().skip_while(|a| a != "--whats").skip(1).collect::<Vec<_>>());
+    }
     if let Some(i) = std::env::args().position(|a| a == "--zuma-try") {
         return zuma_hands::try_out(&std::env::args().skip(i + 1).collect::<Vec<_>>());
     }
@@ -460,7 +482,7 @@ fn selftest() {
         for p in a[1..].chunks(2) {
             let Ok(img) = image::open(&p[0]) else { continue };
             let pic: Vec<u32> = img.to_rgb8().pixels().map(|p| (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32).collect();
-            let Some(l) = zuma_eyes::which(&all, &pic) else {
+            let Some(l) = zuma_eyes::Frog::new(std::path::Path::new(&a[0])).and_then(|f| zuma_eyes::level(&all, &pic, &f)) else {
                 println!("PIC {} none", p[0]);
                 continue;
             };
@@ -613,7 +635,7 @@ fn selftest() {
             brain::ask(talk.clone(), false);
             // (all he says about it; on a make-believe home the errands are really done)
             let mut r = String::new();
-            while let Ok(x) = rx.recv_timeout(Duration::from_millis(if r.is_empty() { 50_000 } else { 1200 })) {
+            while let Ok(x) = rx.recv_timeout(Duration::from_millis(if r.is_empty() || library::busy() { 50_000 } else { 1200 })) {
                 match x {
                     brain::Said::Reply(t, _) => {
                         r += &format!("{t} ({:.1}s) | ", t0.elapsed().as_secs_f32());
@@ -740,6 +762,8 @@ fn main() {
         let mut last_save = Instant::now();
         let mut tucked_under: Option<isize> = None;
         let mut gaming = false;
+        // (a game is on, as Desktop Hub says; the one he plays himself; is a game in front, and is it his; when that was looked at)
+        let (mut game_on, mut his_game, mut ahead, mut game_seen) = (false, false, (false, false), Instant::now());
         // what he is doing with your files, and whether you asked from the island
         let mut errand: Option<(errand::Errand, bool)> = None;
         // a file in his paws
@@ -755,6 +779,8 @@ fn main() {
         let mut offer_at = Instant::now() + Duration::from_secs(300);
         let mut study: Option<study::Study> = None;
         let mut want_study: Option<Option<u32>> = None;
+        let mut training: Option<room::Room> = None;
+        let mut room_again = false;
         let mut give: Option<(Vec<PathBuf>, Option<crafts::Craft>)> = None;
         // a folder Momo opened himself: (when asked, window in front before) then (window, its title)
         let mut fx = fx::Fx::new(zoom);
@@ -963,6 +989,7 @@ fn main() {
                             _ => want_study = Some(None),
                         },
                         21 => memory.show((momo.x, momo.y)),
+                        32 => room::OPEN.store(true, std::sync::atomic::Ordering::SeqCst),
                         25 => {
                             chat.show((momo.x, momo.y), height, false);
                             chat.send(if tasks::in_french(chat.last_said()) { "vérifie mon pc" } else { "check my pc" });
@@ -1020,20 +1047,11 @@ fn main() {
                     }
                     // a game in full screen: get out of the way completely until it ends
                     "game_start" => {
-                        gaming = true;
-                        if let Some((e, _)) = &mut errand {
-                            e.hurry(); // (your files don't wait for the game to end)
-                        }
-                        chat.vanish();
-                        let _ = ShowWindow(hwnd, SW_HIDE);
+                        game_on = true;
                     }
                     "notify" if Instant::now() < quiet_until => {}
                     "game_over" => {
-                        if gaming {
-                            gaming = false;
-                            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                            momo.command("game_over", None);
-                        }
+                        game_on = false;
                     }
                     _ if gaming => {}
                     // a line for his chat from another app: the bubble opens (keyboard left alone)
@@ -1096,6 +1114,7 @@ fn main() {
                         }
                     }
                     "memory" => memory.show((momo.x, momo.y)),
+                    "room" => room::OPEN.store(true, std::sync::atomic::Ordering::SeqCst),
                     // from Desktop Hub's island: answered in the island, the bubble stays shut
                     "ask" => {
                         if let Some(t) = ev.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
@@ -1110,6 +1129,34 @@ fn main() {
                         }
                     }
                     _ => momo.command(&ev.event, ev.x),
+                }
+            }
+            // A game of yours: he is away until it ends. One he plays himself is no reason to hide: only while a
+            // game is in front of you (Desktop Hub counts it as on until it closes, behind your windows too).
+            if game_on && game_seen.elapsed() > Duration::from_millis(400) {
+                game_seen = Instant::now();
+                his_game |= broforce::plays();
+                let f = GetForegroundWindow();
+                ahead = if his_game && eyes::fullscreen(f) && !IsZoomed(f).as_bool() {
+                    let exe = pc::exe(f).to_lowercase();
+                    (!matches!(&*exe, "" | "desktop-hub" | "momo-pet" | "explorer"), exe == "broforce_beta")
+                } else {
+                    (false, false)
+                };
+            }
+            his_game &= game_on;
+            let away_now = game_on && (!his_game || ahead.0);
+            if away_now != gaming {
+                gaming = away_now;
+                if gaming {
+                    if let Some((e, _)) = &mut errand {
+                        e.hurry(); // (your files don't wait for the game to end)
+                    }
+                    chat.vanish();
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                } else {
+                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                    momo.command("game_over", None);
                 }
             }
             if let Some(t) = swept.take_if(|_| !chat.waiting) {
@@ -1297,6 +1344,27 @@ fn main() {
                         offer_at = now + Duration::from_secs(4 * 3600);
                     }
                     letter = None;
+                }
+            }
+            // his training room (not over a game: it would take from it; his own Broforce is what it shows)
+            let hides = gaming && !(broforce::trains() && ahead.1);
+            if room_again && !hides {
+                room_again = false;
+                room::OPEN.store(broforce::trains(), std::sync::atomic::Ordering::SeqCst);
+            }
+            if !chat.waiting && room::OPEN.swap(false, std::sync::atomic::Ordering::SeqCst) && training.is_none() && (!gaming || broforce::trains()) {
+                chat.hide();
+                training = room::Room::new((momo.x, momo.y - height * 1.32), tasks::in_french(chat.last_said()));
+            }
+            if let Some(r) = &mut training {
+                if hides && !r.over() {
+                    // (back after the game, when he still trains)
+                    room_again = broforce::trains();
+                    r.close();
+                }
+                r.tick();
+                if r.over() {
+                    training = None;
                 }
             }
             // study mode: he sits on his clock and keeps an eye on what you open

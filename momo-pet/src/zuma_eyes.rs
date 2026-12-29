@@ -22,8 +22,10 @@ pub struct Level {
     /// 640 x 480, 0xRRGGBB; empty until `open`
     pub back: Vec<u32>,
     /// a few of its pixels, to know it by
-    few: Vec<u32>,
-    file: std::path::PathBuf,
+    pub few: Vec<u32>,
+    pub file: std::path::PathBuf,
+    /// the very last one: no picture of it, only stars and a dark purple mist that move
+    pub space: bool,
 }
 
 impl Level {
@@ -37,7 +39,7 @@ impl Level {
 
     pub fn open(&mut self) {
         if self.back.is_empty() {
-            self.back = picture(&self.file).unwrap_or_default();
+            self.back = if self.space { vec![0; W * H] } else { picture(&self.file).unwrap_or_default() };
         }
     }
 }
@@ -102,10 +104,11 @@ pub fn levels(game: &Path) -> Vec<Level> {
             let plain = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c));
             let dir = game.join("levels").join(Some(id).filter(|s| plain(s))?);
             let lanes: Vec<Lane> = ["curve", "curve2"].iter().filter_map(|k| get(k)).filter(|s| plain(s)).filter_map(|c| lane(&std::fs::read(dir.join(format!("{c}.dat"))).ok()?)).collect();
-            let file = dir.join(format!("{}.jpg", get("image").filter(|s| plain(s))?));
             (!lanes.is_empty()).then_some(())?;
-            let back = picture(&file)?;
-            Some(Level { name: get("dispname").unwrap_or(id).into(), frog: (get("gx")?.parse().ok()?, get("gy")?.parse().ok()?), lanes, back: vec![], few: few().map(|i| back[i]).collect(), file })
+            let space = get("space") == Some("true");
+            let file = if space { Default::default() } else { dir.join(format!("{}.jpg", get("image").filter(|s| plain(s))?)) };
+            let back = if space { vec![] } else { picture(&file)? };
+            Some(Level { name: get("dispname").unwrap_or(id).into(), frog: (get("gx")?.parse().ok()?, get("gy")?.parse().ok()?), lanes, back: vec![], few: few().filter_map(|i| back.get(i).copied()).collect(), file, space })
         };
         out.extend(one());
     }
@@ -119,14 +122,27 @@ pub fn which(all: &[Level], pic: &[u32]) -> Option<usize> {
         let k = d.len() * 45 / 100;
         *d.select_nth_unstable(k).1
     };
-    let (d, i) = all.iter().enumerate().map(|(i, l)| (score(l), i)).min()?;
+    let (d, i) = all.iter().enumerate().filter(|x| !x.1.space).map(|(i, l)| (score(l), i)).min()?;
     (d < 40).then_some(i)
+}
+
+/// The same, with the last level too: that one is known by the frog sitting in its place.
+pub fn level(all: &[Level], pic: &[u32], frog: &Frog) -> Option<usize> {
+    which(all, pic).or_else(|| all.iter().position(|l| l.space && frog.looks(l, pic).is_some()))
+}
+
+/// Not the space behind the balls: brighter than its mist, or of another colour (that is dark and purple).
+fn stands_out(p: u32) -> bool {
+    let [r, g, b] = rgb(p);
+    let hi = r.max(g).max(b);
+    let mist = b >= r && r >= g && r > b * 0.2 && g < b * 0.55;
+    hi > 118.0 || hi > 50.0 && !mist
 }
 
 /// (testing) The three levels most like it, and how far off each is.
 #[cfg(test)]
 pub fn nearest(all: &[Level], pic: &[u32]) -> Vec<(u32, u32, u32, String)> {
-    let mut v: Vec<_> = all.iter().map(|l| {
+    let mut v: Vec<_> = all.iter().filter(|l| !l.space).map(|l| {
         let mut d: Vec<u32> = few().zip(&l.few).map(|(i, b)| rgb(*b).iter().zip(rgb(pic[i])).map(|(a, b)| (a - b).abs() as u32).sum()).collect();
         d.sort();
         (d[d.len() * 25 / 100], d[d.len() * 35 / 100], d[d.len() * 45 / 100], l.name.clone())
@@ -160,6 +176,25 @@ fn colour(p: u32) -> Option<u8> {
     })
 }
 
+/// A white ball, or only what is left in the air where some have just burst: pink puffs, dust, the points.
+/// (measured: a white ball is bright and grey, a white bomb black in the middle; puffs are pink and dust is dark)
+fn white(votes: u32, px: impl Iterator<Item = u32>) -> bool {
+    let (mut n, mut sum, mut sq, mut sat, mut bright) = (0.0f32, 0.0, 0.0, 0.0, 0.0);
+    for p in px {
+        let [r, g, b] = rgb(p);
+        let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
+        n += 1.0;
+        sum += hi;
+        sq += hi * hi;
+        sat += (hi - lo) / hi.max(1.0);
+        bright += (hi > 200.0) as u8 as f32;
+    }
+    let n = n.max(1.0);
+    let (mean, sat, bright) = (sum / n, sat / n, bright / n);
+    let spread = (sq / n - mean * mean).max(0.0).sqrt();
+    votes as f32 >= n * 0.46 && (sat <= 0.25 && bright >= 0.12 && spread > 5.0 || spread >= 60.0 || bright >= 0.8 && spread > 15.0)
+}
+
 fn most(votes: &[u32; 6]) -> Option<(u8, f32)> {
     let sum: u32 = votes.iter().sum();
     // (white is what is left when no real colour shows: grooves and gleams have it too)
@@ -173,13 +208,13 @@ fn most(votes: &[u32; 6]) -> Option<(u8, f32)> {
 /// Every ball that shows, along the lanes.
 pub fn balls(l: &Level, pic: &[u32]) -> Vec<Found> {
     // what is not background (a shadow only makes it darker, in its own colour)
-    let new: Vec<bool> = pic.iter().zip(&l.back).map(|(p, b)| {
+    let new: Vec<bool> = if l.space { pic.iter().map(|p| stands_out(*p)).collect() } else { pic.iter().zip(&l.back).map(|(p, b)| {
         let (p, b) = (rgb(*p), rgb(*b));
         let k = (p[0] * b[0] + p[1] * b[1] + p[2] * b[2]) / (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).max(1.0);
         let off: f32 = p.iter().zip(b).map(|(p, b)| (p - k * b).abs()).sum();
         let gap: f32 = p.iter().zip(b).map(|(p, b)| (p - b).abs()).sum();
         off > 34.0 || k > 1.25 && gap > 60.0
-    }).collect();
+    }).collect() };
     let is = |x: f32, y: f32| {
         let (x, y) = (x.round() as i32, y.round() as i32);
         x >= 0 && y >= 0 && x < W as i32 && y < H as i32 && new[y as usize * W + x as usize]
@@ -196,8 +231,8 @@ pub fn balls(l: &Level, pic: &[u32]) -> Vec<Found> {
         // how much like the middle of a ball each place is: full there, empty in the corners between two
         let like: Vec<f32> = (0..len).map(|s| {
             let (x, y) = lane.at[s];
-            // (the golden skull sits on the end of the way)
-            if lane.hidden[s] || s + 42 > len || x < 2.0 || y < 2.0 || x > W as f32 - 3.0 || y > H as f32 - 3.0 {
+            // (the golden skull sits on the end of the way; in space the game's frame would count as balls)
+            if lane.hidden[s] || l.space && y < 22.0 || s + 42 > len || x < 2.0 || y < 2.0 || x > W as f32 - 3.0 || y > H as f32 - 3.0 {
                 return 0.0;
             }
             let on = disc.iter().step_by(3).filter(|d| (x + d.0) >= 0.0 && is(x + d.0, y + d.1)).count() as f32 / (disc.len() as f32 / 3.0);
@@ -238,7 +273,7 @@ pub fn balls(l: &Level, pic: &[u32]) -> Vec<Found> {
                     }
                 }
             }
-            if let Some((c, _)) = most(&votes).filter(|v| v.1 > 40.0) {
+            if let Some((c, _)) = most(&votes).filter(|v| v.1 > 40.0 && (v.0 != 5 || white(votes[5], disc.iter().filter(|d| is(x + d.0, y + d.1)).map(|d| pic[(y + d.1).round() as usize * W + (x + d.0).round() as usize])))) {
                 out.push(Found { lane: n, s: (s - 1) as f32, colour: c, gift: None });
             }
             s = (s + 1).saturating_sub(apart).min(s - 1);
@@ -443,4 +478,47 @@ pub fn moving(l: &Level, now: &[Found], was: &[Found], dt: f32) -> Vec<Ball> {
         let n = (b.0 - a.0).hypot(b.1 - a.1).max(0.01);
         Ball { at: at[s], colour: f.colour, speed: ((b.0 - a.0) / n * v, (b.1 - a.1) / n * v), stands: f.s >= loose[f.lane], lane: f.lane, s: f.s, left: at.len() as f32 - f.s, gift: f.gift, after: 0.0 }
     }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn balls_stand_out_in_space() {
+        // the mist and the dark, then a ball of each colour
+        for p in [0x000000, 0x201040, 0x3a1a6c, 0x4a1458] {
+            assert!(!stands_out(p), "{p:06x}");
+        }
+        for p in [0x2f80f0, 0xf0d030, 0xd02020, 0x20a040, 0xb040d0, 0xd0d0d0, 0x702010] {
+            assert!(stands_out(p), "{p:06x}");
+        }
+    }
+
+    #[test]
+    fn white_balls_at_the_edges() {
+        // a way right along each edge of the picture, with pale balls (or puffs) on it
+        let ways: [Vec<P>; 4] = [
+            (0..600).map(|i| (20.0 + i as f32, 476.0)).collect(),
+            (0..600).map(|i| (20.0 + i as f32, 3.0)).collect(),
+            (0..440).map(|i| (3.0, 20.0 + i as f32)).collect(),
+            (0..440).map(|i| (636.0, 20.0 + i as f32)).collect(),
+        ];
+        for at in ways {
+            let hidden = vec![false; at.len()];
+            let l = Level { name: "x".into(), frog: (320.0, 240.0), lanes: vec![Lane { at, hidden }], back: vec![0; W * H], few: vec![], file: Default::default(), space: false };
+            for pale in [0xe0e0e0, 0xa0a0a0, 0xffc0c0] {
+                let mut pic = vec![0u32; W * H];
+                for (x, y) in l.lanes[0].at.iter().skip(40).step_by(32) {
+                    for (i, p) in pic.iter_mut().enumerate() {
+                        let (u, v) = ((i % W) as f32 - x, (i / W) as f32 - y);
+                        if u.hypot(v) < 15.0 {
+                            *p = if (u + v) as i32 % 5 == 0 { 0x606060 } else { pale };
+                        }
+                    }
+                }
+                balls(&l, &pic);
+            }
+        }
+    }
 }

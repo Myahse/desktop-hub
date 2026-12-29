@@ -178,14 +178,44 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 
 - **Low-memory warning** in the island: when free RAM stays under 3 GB (a tenth of the RAM on smaller PCs), it says how much is left and which app uses the most; click it to free some. At most every 15 minutes, never over a full-screen app.
 
+## New in 0.3.34
+
+- **Send Momo off to learn**: say "I'm going, go learn" and he starts a minute after you leave, for up to half an hour,
+  and tells you when you're back what came of it. "Learn Zuma" practises right away; "learn that my sister is called
+  Anna" is noted, and he has it in mind when you talk.
+- **Momo is more careful in Zuma**: he starts clearing the front earlier and builds smaller dominoes, and he practises
+  with hands as unsure as in the real game.
+- **Momo sees better in Zuma**: the puffs and dust of burst balls are no white balls any more, and his own shot flying by
+  is no ball about to reach the hole.
+- **Momo reads Wikipedia when you ask**: say "learn about volcanoes online". He tells you what he learned in simple words and
+  answers questions about it later. Only that topic goes out; nothing about you does. If what he read doesn't say, he
+  tells you and offers to look on Wikipedia instead of guessing.
+- **Momo plays and learns while you use the PC**: he plays Zuma on behind your other windows, without touching your mouse or
+  keyboard, and pauses it when he stops or a big game starts. "Go learn" now makes him practise for half an hour while you work.
+- **Momo writes on WhatsApp for you**: say "tell Sam I'm late". He finds Sam in your own WhatsApp app, shows you the message
+  and sends it only after your yes, every time. If there are two Sams he asks which one. He doesn't read your chats.
+- **Momo's training room**: say "open your training room", or right-click him → Training room. Watch him play a practice
+  game, see how he does in the same 60 test games day after day, what he has read, and switch his training on or off.
+- **Momo reads on by himself**: once you have asked him to read about something, he reads a few more Wikipedia pages around
+  it while he trains (three a day; six when you send him to learn), and tells you what he found. Only the title of a page
+  goes out. "Stop reading by yourself" ends it.
+- **Momo sends emails for you**: say "email Sam that I'm late". He asks for Sam's address the first time and remembers it on
+  this PC, shows you the mail, and sends it from your Gmail only after your yes. Works with Brave, Chrome and Edge.
+- **Momo plays Zuma to the very end**: he knows the secret space stage too, and says so when he sees no level he knows.
+- **Momo keeps playing**: if something breaks while he plays Zuma, he picks the game up again by himself.
+- **Momo's game diary**: while he plays Zuma he notes what he saw and shot, in words and numbers only (no pictures), for
+  his last two games: `%LOCALAPPDATA%\MomoPet\zuma.txt` and `zuma-before.txt`. It stays on this PC.
+- **oraimo SpaceBuds and BoomPop Pro**: new 3D pictures of the earbuds, their open case and the headphones.
+
 ## New in 0.3.33
 
 - **A new Momo**: a new character in a red panda outfit, soft and alive. Every move is worked out live:
   breathing, blinking, looking at your pointer, squashing on landing, ears, hair and tail that swing and
   settle. Drawn by the processor alone, in half the memory of the old one.
+- **Momo plays Broforce** (still learning: he does not win every level): with your own Broforce (Steam), say "play Broforce". He opens it with two small helper files of his next to the game (none of the game's files is changed; "remove your Broforce helper" takes them away). Choose the offline campaign and he does the rest: he picks missions on the world map, plans his way to the flags, climbs, sprints over wide holes, shoots, frees prisoners (he digs to one under the floor), runs from grenades, takes the helicopter, and remembers where he died. Say "train in Broforce", or press Broforce in his training room: he repeats the levels one by one, nothing is saved to your progress, the game goes behind your windows, and the room opens by itself and shows him live with his levels won, tries and prisoners freed. He never plays online. Press a key in the game or say "stop" to take over.
 - **Momo plays Zuma**: with your own Zuma Deluxe (Steam), say "play Zuma". Start a level and he plays it, and the next ones too. When there is time he sets up dominoes: one shot, and group after group falls. He knows the special balls (bomb, slower, backwards, aim) and goes for the ones that give time.
   Click in the game, press Esc or say "stop" and it is your turn. He looks only at the game's window,
-  and only while it is in front; nothing leaves the PC.
+  and nothing leaves the PC.
 - **Momo learns by himself**: while you're away he goes over what you taught him and practises Zuma. Ask "what did you learn?"
   and he tells you as it was, also when he found nothing better. Never during a game.
 - **A bigger brain for Momo (optional)**: on a PC with a strong graphics card he can talk with a much larger model,

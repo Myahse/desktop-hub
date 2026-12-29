@@ -1,6 +1,7 @@
-//! "Play Zuma": Momo plays your own Zuma Deluxe. He looks at the game's window only, while it is in front,
-//! and his clicks go to that window only: your mouse stays yours. Click in the game, press Esc or say
-//! "stop" and it is your turn. Everything stays on the PC.
+//! "Play Zuma": Momo plays your own Zuma Deluxe, also behind your other windows while you use the PC. He looks at
+//! the game's window only (what lies over it is never in its picture), and his clicks go to that window only: your
+//! mouse and keyboard stay yours. Click in the game, press Esc in it or say "stop" and it is your turn.
+//! Everything stays on the PC.
 
 use crate::brain::{say, Said};
 use crate::zuma::{drag, choose, settle, Coming, Table};
@@ -17,6 +18,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 static ON: AtomicBool = AtomicBool::new(false);
 static STOP: AtomicBool = AtomicBool::new(false);
+/// he keeps the game going behind your windows: it has to be stopped again when he goes
+static BEHIND: AtomicBool = AtomicBool::new(false);
 
 /// how fast the frog's shots fly: 6 pixels a tick, 100 ticks a second (levels.xml)
 const FLIES: f32 = 600.0;
@@ -26,16 +29,21 @@ const FASTER: f32 = 1500.0;
 const LATE: f32 = 0.08;
 
 #[derive(Debug, PartialEq)]
-enum Ask {
+pub enum Ask {
     Play,
     Stop,
 }
 
 fn read(asked: &str, playing: bool) -> Option<Ask> {
+    ask(asked, playing, "zuma")
+}
+
+/// "Play …" or "stop", said about that game.
+pub fn ask(asked: &str, playing: bool, game: &str) -> Option<Ask> {
     let low = crate::hands::plain(asked);
     let w: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
     let has = |v: &[&str]| v.iter().any(|x| w.contains(x));
-    let zuma = has(&["zuma"]);
+    let zuma = has(&[game]);
     if playing && (zuma || w.len() <= 4) && has(&["stop", "arrete", "arreter", "enough", "quit", "assez", "stoppe"]) || playing && ["my turn", "a moi", "a mon tour", "let me play", "laisse moi jouer"].contains(&&*w.join(" ")) {
         return Some(Ask::Stop);
     }
@@ -58,6 +66,7 @@ pub fn asked(text: &str, fr: bool) -> Option<String> {
     match read(text, ON.load(Ordering::SeqCst))? {
         Ask::Stop => {
             STOP.store(true, Ordering::SeqCst);
+            crate::broforce::stop();
             Some(t("Okay, your turn!", "D'accord, à toi !"))
         }
         Ask::Play if ON.load(Ordering::SeqCst) => Some(t("I'm on it! Say \"stop\" when you want to play.", "J'y suis ! Dis « stop » quand tu veux jouer.")),
@@ -75,15 +84,24 @@ pub fn asked(text: &str, fr: bool) -> Option<String> {
             }
             STOP.store(false, Ordering::SeqCst);
             ON.store(true, Ordering::SeqCst);
-            std::thread::spawn(move || {
-                let how = play(dir, fr);
+            if let Some(d) = std::env::var_os("LOCALAPPDATA") {
+                note_breaks(PathBuf::from(d).join("MomoPet"));
+            }
+            let game = std::thread::Builder::new().name("zuma".into()).spawn(move || {
+                let how = kept_up(3, || play(dir.clone(), fr)).unwrap_or_else(|| {
+                    Some(if fr { "Oups, je me suis emmêlé dans Zuma. Dis « joue à zuma » et je réessaie !".into() } else { "Oops, I got tangled up in Zuma. Say \"play zuma\" and I'll try again!".into() })
+                });
+                let_go();
                 ON.store(false, Ordering::SeqCst);
                 if let Some(how) = how {
                     say(Said::Reply(how, false));
                 }
             });
+            if game.is_err() {
+                ON.store(false, Ordering::SeqCst);
+            }
             Some(if open.is_some() {
-                t("Give me the frog! Click in the game or say \"stop\" to take over.", "Donne-moi la grenouille ! Clique dans le jeu ou dis « stop » pour reprendre.")
+                t("Give me the frog! You can use the PC meanwhile, I play on behind your windows. Click in the game or say \"stop\" to take over.", "Donne-moi la grenouille ! Tu peux te servir du PC, je joue derrière tes fenêtres. Clique dans le jeu ou dis « stop » pour reprendre.")
             } else {
                 t("Opening Zuma! Start a level and I'll play it. Click in the game or say \"stop\" to take over.", "J'ouvre Zuma ! Lance un niveau et je le joue. Clique dans le jeu ou dis « stop » pour reprendre.")
             })
@@ -120,11 +138,11 @@ pub fn folder(open: Option<HWND>) -> Option<PathBuf> {
     std::iter::once(steam).chain(libraries(&list)).map(|l| l.join("steamapps").join("common").join("Zuma Deluxe")).find(good)
 }
 
-fn libraries(vdf: &str) -> Vec<PathBuf> {
+pub fn libraries(vdf: &str) -> Vec<PathBuf> {
     vdf.lines().filter_map(|l| l.trim().strip_prefix("\"path\"")?.trim().trim_matches('"').replace("\\\\", "\\").into()).map(PathBuf::from).collect()
 }
 
-fn steam() -> Option<PathBuf> {
+pub fn steam() -> Option<PathBuf> {
     use windows::Win32::System::Registry::*;
     let mut b = [0u16; 512];
     let mut n = std::mem::size_of_val(&b) as u32;
@@ -143,14 +161,39 @@ fn picture(w: i32, h: i32) -> (i32, i32, i32, i32) {
     }
 }
 
-/// The game as it shows now, 640 x 480.
+/// how big Windows makes things on this screen (96: as they are)
+unsafe fn dpi_of(m: HMONITOR) -> u32 {
+    let (mut x, mut y) = (96, 96);
+    let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+    x
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn PrintWindow(h: HWND, dc: HDC, flags: u32) -> BOOL;
+}
+
+/// The game as it shows now, 640 x 480: from the screen when it is in front, or from Windows' own picture of
+/// that one window when others lie over it (what lies over it is never in that picture).
 unsafe fn look(h: HWND) -> Option<Vec<u32>> {
+    look_so(h, GetForegroundWindow() != h)
+}
+
+unsafe fn look_so(h: HWND, behind: bool) -> Option<Vec<u32>> {
     let (mut r, mut o) = (RECT::default(), POINT::default());
     GetClientRect(h, &mut r).ok()?;
     if !ClientToScreen(h, &mut o).as_bool() || r.right < 320 || r.bottom < 240 {
         return None;
     }
-    let (x, y, w, hh) = picture(r.right, r.bottom);
+    // (an old game knows nothing of big screens: Windows makes it bigger, but its own picture is as it drew it)
+    let (cw, ch) = if behind {
+        let big = dpi_of(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST)).max(96) as i32;
+        let own = GetDpiForWindow(h).max(96) as i32;
+        ((r.right * own + big / 2) / big, (r.bottom * own + big / 2) / big)
+    } else {
+        (r.right, r.bottom)
+    };
+    let (x, y, w, hh) = picture(cw, ch);
     let screen = GetDC(None);
     let dc = CreateCompatibleDC(Some(screen));
     let bmi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -hh, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
@@ -159,7 +202,16 @@ unsafe fn look(h: HWND) -> Option<Vec<u32>> {
     let mut out = None;
     if let Ok(bmp) = made {
         let old = SelectObject(dc, bmp.into());
-        if BitBlt(dc, 0, 0, w, hh, Some(screen), o.x + x, o.y + y, SRCCOPY).is_ok() {
+        // (the whole window's picture, moved so that the game's part is ours: client only, as the desktop has it)
+        let got = if behind {
+            let _ = SetViewportOrgEx(dc, -x, -y, None);
+            let got = PrintWindow(h, dc, 1 | 2).as_bool();
+            let _ = SetViewportOrgEx(dc, 0, 0, None);
+            got
+        } else {
+            BitBlt(dc, 0, 0, w, hh, Some(screen), o.x + x, o.y + y, SRCCOPY).is_ok()
+        };
+        if got {
             let _ = GdiFlush();
             let px = std::slice::from_raw_parts(bits as *const u32, (w * hh) as usize);
             out = Some(small(px, w as usize, hh as usize));
@@ -210,6 +262,121 @@ unsafe fn click(h: HWND, at: (f32, f32), right: bool) {
     }
 }
 
+/// The game stops when you go to another window. Told that it is still the one in use, it goes on, behind the others:
+/// only this window hears it, yours keeps your keyboard and mouse.
+unsafe fn awake(h: HWND) {
+    BEHIND.store(true, Ordering::SeqCst);
+    let _ = PostMessageW(Some(h), WM_ACTIVATEAPP, WPARAM(1), LPARAM(0));
+}
+
+/// He stops, or goes: a game he kept going behind your windows pauses, so that no life is lost.
+pub fn let_go() {
+    if BEHIND.swap(false, Ordering::SeqCst) {
+        unsafe {
+            if let Some(h) = window().filter(|h| GetForegroundWindow() != *h) {
+                let _ = PostMessageW(Some(h), WM_ACTIVATEAPP, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
+/// Your mouse is over the game itself, not over a window of yours.
+unsafe fn over(h: HWND) -> bool {
+    let mut p = POINT::default();
+    GetCursorPos(&mut p).is_ok() && GetAncestor(WindowFromPoint(p), GA_ROOT) == h
+}
+
+/// His own shots cross the ways too: a ball by itself, in the colour of a shot and on its line, is that shot,
+/// not a ball about to fall in the hole. `air`: how far each can be from the frog by now, where it goes, its colour.
+fn without_flying(l: &eyes::Level, found: Vec<eyes::Found>, air: &[(f32, (f32, f32), u8)]) -> Vec<eyes::Found> {
+    let alone = |f: &eyes::Found| !found.iter().any(|o| o.lane == f.lane && o.s != f.s && (o.s - f.s).abs() < crate::zuma::WIDE * 1.5);
+    let flies = |f: &eyes::Found| {
+        let at = l.lanes[f.lane].at[f.s as usize];
+        let v = (at.0 - l.frog.0, at.1 - l.frog.1);
+        air.iter().any(|&(far, to, colour)| {
+            let d = (to.0 - l.frog.0, to.1 - l.frog.1);
+            let n = d.0.hypot(d.1).max(1.0);
+            let (along, side) = ((v.0 * d.0 + v.1 * d.1) / n, (v.0 * d.1 - v.1 * d.0).abs() / n);
+            colour == f.colour && side < 20.0 && along > 0.0 && along < far + 40.0
+        })
+    };
+    let keep: Vec<bool> = found.iter().map(|f| !(flies(f) && alone(f))).collect();
+    found.into_iter().zip(keep).filter(|f| f.1).map(|f| f.0).collect()
+}
+
+/// Something broke while he played: he picks the game up again where it is, a few times. None: it keeps breaking.
+/// (where it broke, not what he saw: %LOCALAPPDATA%\MomoPet\zuma-broke.txt)
+fn kept_up<T>(times: u32, mut play: impl FnMut() -> T) -> Option<T> {
+    for _ in 0..times {
+        if let Ok(how) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut play)) {
+            return Some(how);
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    None
+}
+
+/// Notes the place in his own code where the playing broke.
+fn note_breaks(dir: PathBuf) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |p| {
+            if std::thread::current().name() == Some("zuma") {
+                use std::io::Write;
+                if let (Some(at), Ok(mut f)) = (p.location(), std::fs::OpenOptions::new().create(true).append(true).open(dir.join("zuma-broke.txt"))) {
+                    let _ = writeln!(f, "{} {}:{}:{}", env!("CARGO_PKG_VERSION"), at.file(), at.line(), at.column());
+                }
+            }
+            before(p);
+        }));
+    });
+}
+
+/// What happened in his last game, in words and numbers only (no pictures), to see why he lost one:
+/// %LOCALAPPDATA%\MomoPet\zuma.txt, and the game before that in zuma-before.txt.
+struct Diary {
+    file: Option<std::fs::File>,
+    from: Instant,
+    last: Instant,
+    /// why he didn't shoot, since the last line: how often each
+    why: Vec<(&'static str, u32)>,
+    size: usize,
+}
+
+impl Diary {
+    /// (one game's worth: about an hour of play)
+    const MOST: usize = 1_500_000;
+
+    fn new(dir: Option<PathBuf>) -> Diary {
+        let file = dir.and_then(|d| {
+            let _ = std::fs::create_dir_all(&d);
+            let _ = std::fs::rename(d.join("zuma.txt"), d.join("zuma-before.txt"));
+            std::fs::File::create(d.join("zuma.txt")).ok()
+        });
+        Diary { file, from: Instant::now(), last: Instant::now(), why: vec![], size: 0 }
+    }
+    fn write(&mut self, line: &str) {
+        use std::io::Write;
+        if let Some(f) = self.file.as_mut().filter(|_| self.size < Self::MOST) {
+            let line = format!("{:.2} {line}\n", self.from.elapsed().as_secs_f32());
+            self.size += line.len();
+            let _ = f.write_all(line.as_bytes());
+        }
+    }
+    fn wait(&mut self, why: &'static str) {
+        match self.why.iter_mut().find(|w| w.0 == why) {
+            Some(w) => w.1 += 1,
+            None => self.why.push((why, 1)),
+        }
+        if self.last.elapsed() > Duration::from_secs(1) {
+            self.last = Instant::now();
+            let all = std::mem::take(&mut self.why).iter().map(|(w, n)| format!("{w} x{n}")).collect::<Vec<_>>().join(", ");
+            self.write(&format!("waits: {all}"));
+        }
+    }
+}
+
 /// Until it is your turn again. What he says at the end.
 fn play(dir: PathBuf, fr: bool) -> Option<String> {
     let t = |en: String, f: String| if fr { f } else { en };
@@ -220,14 +387,22 @@ fn play(dir: PathBuf, fr: bool) -> Option<String> {
         return Some(t("Hmm, I can't read this Zuma's levels.".into(), "Hmm, je n'arrive pas à lire les niveaux de ce Zuma.".into()));
     };
     let marks = eyes::Marks::new(&dir);
+    let mut diary = Diary::new(std::env::var_os("LOCALAPPDATA").map(|a| PathBuf::from(a).join("MomoPet")));
+    let mut looked = Instant::now();
     let long_ago = Instant::now().checked_sub(Duration::from_secs(60)).unwrap_or_else(Instant::now);
     let (mut h, mut level, mut named) = (None, None::<usize>, long_ago);
     let (mut last_shot, mut seen, mut ready, mut waits) = (long_ago, Instant::now(), Instant::now(), None::<Instant>);
     let mut was: Option<(Instant, Vec<eyes::Found>)> = None;
+    // since when the game is in front, and when it was last told to go on behind
+    let (mut front, mut woken) = (None::<Instant>, long_ago);
     let mut shots = 0u32;
     // shots in the air, and the ball that should come up in the frog's mouth
     let mut busy: Vec<(Instant, crate::zuma::Zone)> = vec![];
     let mut comes: Option<u8> = None;
+    // when he last knew the level, and whether he told you that he doesn't
+    let (mut known, mut told) = (Instant::now(), false);
+    // the balls he shot a moment ago: when, where to, their colour, how fast
+    let mut air: Vec<(Instant, (f32, f32), u8, f32)> = vec![];
     // what the shots in the air will do: when they land, how fast that place rolls, when he shot
     let mut coming: Vec<(Instant, f32, Instant, Coming)> = vec![];
     // the chain's usual speed on this level
@@ -255,15 +430,39 @@ fn play(dir: PathBuf, fr: bool) -> Option<String> {
             std::thread::sleep(Duration::from_millis(500));
             continue;
         };
-        if unsafe { GetForegroundWindow() } != win {
-            was = None;
-            level = None;
-            std::thread::sleep(Duration::from_millis(200));
-            continue;
+        let behind = unsafe { GetForegroundWindow() } != win;
+        if behind {
+            front = None;
+            // (nothing to see in a window made small)
+            let small = unsafe { IsIconic(win) }.as_bool();
+            if small || crate::pc::big_game() {
+                let_go();
+                (was, level) = (None, None);
+                seen = Instant::now();
+                diary.wait(if small { "the game is made small" } else { "a big game is on" });
+                std::thread::sleep(Duration::from_millis(500));
+                continue;
+            }
+            // (it stops when you go to another window: it is told to go on)
+            if !BEHIND.load(Ordering::SeqCst) || level.is_none() && woken.elapsed() > Duration::from_secs(2) {
+                if !BEHIND.load(Ordering::SeqCst) {
+                    diary.write("plays on behind your windows");
+                    (was, level, named) = (None, None, long_ago);
+                }
+                woken = Instant::now();
+                unsafe { awake(win) };
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        } else {
+            BEHIND.store(false, Ordering::SeqCst);
+            front.get_or_insert_with(Instant::now);
         }
-        // your own hand on the mouse, or Esc, while he plays: it's yours
+        // your own click in the game, or Esc in it, while he plays: it's yours
+        // (not the click that only brings it to the front, nor what you do in other windows)
+        let there = front.is_some_and(|f| f.elapsed() > Duration::from_millis(700));
         let down = |k: VIRTUAL_KEY| unsafe { GetAsyncKeyState(k.0 as i32) } < 0;
-        if last_shot.elapsed() < Duration::from_secs(3) && (down(VK_LBUTTON) || down(VK_ESCAPE)) {
+        if there && last_shot.elapsed() < Duration::from_secs(3) && (down(VK_LBUTTON) && unsafe { over(win) } || down(VK_ESCAPE)) {
+            diary.write("you took over");
             return Some(done(shots));
         }
         let t0 = Instant::now();
@@ -276,14 +475,22 @@ fn play(dir: PathBuf, fr: bool) -> Option<String> {
             named = Instant::now();
             // a level he won: on to the next one
             if let Some(ok) = eyes::results(&pic) {
+                diary.write("won the level");
                 say(Said::Scene("check"));
                 std::thread::sleep(Duration::from_millis(1500));
                 unsafe { click(win, ok, false) };
                 std::thread::sleep(Duration::from_millis(1500));
                 continue;
             }
-            let now = eyes::which(&all, &pic);
+            let mut now = eyes::level(&all, &pic, &frog);
+            // (the last level is known by its frog alone, and a turning frog is missed now and then)
+            if now.is_some() {
+                known = Instant::now();
+            } else if known.elapsed() < Duration::from_secs(3) && level.is_some_and(|i| all[i].space) {
+                now = level;
+            }
             if now != level {
+                diary.write(&format!("level: {}", now.map_or("none (a menu, or nothing he knows)", |i| all[i].name.as_str())));
                 (level, was) = (now, None);
                 looks_at.clear();
                 // (only the picture of the level he plays is kept)
@@ -293,12 +500,21 @@ fn play(dir: PathBuf, fr: bool) -> Option<String> {
             }
         }
         let Some(l) = level.map(|i| &all[i]).filter(|l| !l.back.is_empty()) else {
+            diary.wait("no level");
+            // (you asked him to play: he says why he doesn't)
+            if !told && shots == 0 && known.elapsed() > Duration::from_secs(20) {
+                told = true;
+                say(Said::Reply(t("I see Zuma, but no level I know. Is a menu open? Start a level and I'll play it.".into(), "Je vois Zuma, mais aucun niveau que je connais. Un menu est ouvert ? Lance un niveau et je le joue.".into()), false));
+            }
             std::thread::sleep(Duration::from_millis(200));
             continue;
         };
-        let found = eyes::balls(l, &pic);
+        air.retain(|a| t0 - a.0 < Duration::from_millis(900));
+        let flying: Vec<_> = air.iter().map(|a| ((t0 - a.0).as_secs_f32() * a.3, a.1, a.2)).collect();
+        let found = without_flying(l, eyes::balls(l, &pic), &flying);
         if found.is_empty() {
             was = None;
+            diary.wait("no balls");
             rest();
             continue;
         }
@@ -311,20 +527,33 @@ fn play(dir: PathBuf, fr: bool) -> Option<String> {
         if was.as_ref().is_none_or(|w| t0 - w.0 > Duration::from_millis(100)) {
             was = Some((t0, found));
         }
+        // (twice a second: how near the hole each way is, and how many balls)
+        if looked.elapsed() > Duration::from_millis(500) && !balls.is_empty() {
+            looked = Instant::now();
+            let ways: Vec<String> = (0..l.lanes.len()).map(|n| {
+                let on: Vec<f32> = balls.iter().filter(|b| b.lane == n).map(|b| b.left).collect();
+                format!("{} balls, {:.0} left", on.len(), on.iter().copied().fold(9999.0, f32::min))
+            }).collect();
+            diary.write(&format!("sees: {}", ways.join(" | ")));
+        }
         if balls.is_empty() || Instant::now() < ready.max(falls) {
+            diary.wait(if balls.is_empty() { "nothing sure" } else if Instant::now() < falls { "a domino falls" } else { "loading" });
             rest();
             continue;
         }
         // (no frog: a menu is in front of it; no ball yet: it is still coming up)
         let Some(looks) = frog.looks(l, &pic) else {
+            diary.wait("no frog");
             rest();
             continue;
         };
         let (Some(now), next) = eyes::mouth(l, &pic, looks) else {
+            diary.wait("no ball in the mouth");
             rest();
             continue;
         };
         if comes.is_some_and(|c| c != now) && last_shot.elapsed() < Duration::from_millis(500) {
+            diary.wait("another ball than he thought");
             rest();
             continue;
         }
@@ -333,6 +562,7 @@ fn play(dir: PathBuf, fr: bool) -> Option<String> {
         let settles = Duration::from_millis(190);
         coming.retain(|c| c.0 + settles > t0);
         if coming.iter().any(|c| t0 + Duration::from_millis(20) > c.0) {
+            diary.wait("a shot lands");
             rest();
             continue;
         }
@@ -372,16 +602,19 @@ fn play(dir: PathBuf, fr: bool) -> Option<String> {
         }
         let table = Table { tunnels: l.tunnels(), front: eyes::front(l, &balls), frog: l.frog, now, next: next.unwrap_or(now), balls, shot, busy: busy.iter().map(|b| b.1).collect(), pace };
         let Some(s) = choose(&table) else {
+            diary.wait("no shot at all");
             rest();
             continue;
         };
         // while one is still flying, only a sure thing
         if t0 < lands && s.worth <= 9.0 {
+            diary.wait("one is flying");
             rest();
             continue;
         }
         // nothing good yet: a moment of patience
         if s.worth <= 0.0 && waits.get_or_insert(t0).elapsed() < Duration::from_millis(700) {
+            diary.wait("nothing good");
             rest();
             continue;
         }
@@ -393,6 +626,16 @@ fn play(dir: PathBuf, fr: bool) -> Option<String> {
         }
         unsafe { click(win, s.aim, false) };
         shots += 1;
+        air.push((Instant::now(), s.aim, now, shot));
+        // (each way from the hole back, a colour for each ball, a dot where there is a gap: to see where the shot went in)
+        for n in 0..l.lanes.len() {
+            let mut on: Vec<&crate::zuma::Ball> = table.balls.iter().filter(|b| b.lane == n).collect();
+            on.sort_by(|a, b| b.s.total_cmp(&a.s));
+            let line: String = on.iter().enumerate().map(|(i, b)| format!("{}{}", if i > 0 && on[i - 1].s - b.s > crate::zuma::WIDE * 1.5 { "." } else { "" }, b.colour)).collect();
+            diary.write(&format!("line {n}: {line} from {:.0}", on.first().map_or(0.0, |b| b.s)));
+        }
+        diary.write(&format!("goes to way {} {} the ball at {:.0}", s.zone.0, if s.ahead { "in front of" } else { "behind" }, s.by));
+        diary.write(&format!("shot {shots}: colour {now} next {next:?} at {:.0},{:.0} worth {:.1} falls {} pace {pace:.0} took {} ms", s.aim.0, s.aim.1, s.worth, s.times, t0.elapsed().as_millis()));
         last_shot = Instant::now();
         // the next one can go while this one flies, somewhere else
         ready = last_shot + Duration::from_millis(150);
@@ -432,6 +675,34 @@ pub fn try_out(a: &[String]) {
             Some(p) => { let _ = save(&p, &a[1]); }
             None => println!("no picture"),
         },
+        // (only numbers: what he makes of the window's own picture, against the screen's when it is in front)
+        "behind" => unsafe {
+            let (mut r, mut c) = (RECT::default(), RECT::default());
+            let _ = (GetWindowRect(h, &mut r), GetClientRect(h, &mut c));
+            println!("at {},{}-{},{} client {}x{} style {:x} ex {:x} small {}", r.left, r.top, r.right, r.bottom, c.right, c.bottom, GetWindowLongW(h, GWL_STYLE), GetWindowLongW(h, GWL_EXSTYLE), IsIconic(h).as_bool());
+            let mut all = folder(Some(h)).map(|d| eyes::levels(&d)).unwrap_or_default();
+            for _ in 0..a.get(1).and_then(|n| n.parse().ok()).unwrap_or(5) {
+                for behind in [true, false] {
+                    if !behind && GetForegroundWindow() != h {
+                        continue;
+                    }
+                    let t = Instant::now();
+                    let Some(p) = look_so(h, behind) else { println!("behind {behind}: nothing"); continue };
+                    let ms = t.elapsed().as_secs_f32() * 1000.0;
+                    let dark = p.iter().filter(|p| **p == 0).count() * 100 / p.len();
+                    let sum = p.iter().fold(0u32, |a, p| a.wrapping_mul(31).wrapping_add(*p));
+                    let n = eyes::which(&all, &p);
+                    let balls = n.map(|n| { if all[n].back.is_empty() { all[n].open(); } eyes::balls(&all[n], &p).len() });
+                    println!("behind {behind}: {ms:.1} ms, black {dark}%, {sum:08x}, level {:?}, balls {balls:?}", n.map(|n| all[n].name.clone()));
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        },
+        "wake" => unsafe { awake(h) },
+        "peek" => match unsafe { look_so(h, true) } {
+            Some(p) => { let _ = save(&p, &a[1]); }
+            None => println!("no picture"),
+        },
         "click" => unsafe { click(h, xy(), false) },
         "right" => unsafe { click(h, xy(), true) },
         "play" => {
@@ -441,6 +712,7 @@ pub fn try_out(a: &[String]) {
                 STOP.store(true, Ordering::SeqCst);
             });
             println!("{:?}", folder(Some(h)).map(|d| play(d, false)));
+            let_go();
         }
         _ => {}
     }
@@ -453,6 +725,48 @@ fn save(p: &[u32], to: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn he_gets_up_again() {
+        let mut n = 0;
+        assert_eq!(super::kept_up(3, || { n += 1; if n < 3 { panic!("tangled") } n }), Some(3));
+        assert_eq!(super::kept_up(2, || -> u32 { panic!("tangled") }), None);
+    }
+
+    #[test]
+    fn his_own_shot_is_no_ball_on_the_way() {
+        use crate::zuma_eyes::{Found, Lane, Level};
+        // a straight way 100 to the right of the frog, going down
+        let lane = Lane { at: (0..480).map(|y| (420.0, y as f32)).collect(), hidden: vec![false; 480] };
+        let l = Level { name: "x".into(), frog: (320.0, 240.0), lanes: vec![lane], back: vec![], few: vec![], file: Default::default(), space: false };
+        let see = |v: &[(f32, u8)], air: &[(f32, (f32, f32), u8)]| super::without_flying(&l, v.iter().map(|&(s, colour)| Found { lane: 0, s, colour, gift: None }).collect(), air).iter().map(|f| f.s as i32).collect::<Vec<_>>();
+        let shot = (120.0, (600.0, 240.0), 2);
+        assert_eq!(see(&[(20.0, 1), (52.0, 2), (240.0, 2)], &[shot]), [20, 52], "the shot, crossing");
+        assert_eq!(see(&[(240.0, 1)], &[shot]), [240], "another colour");
+        assert_eq!(see(&[(240.0, 2)], &[(30.0, shot.1, 2)]), [240], "it can't be there yet");
+        assert_eq!(see(&[(300.0, 2)], &[shot]), [300], "not on its line");
+        assert_eq!(see(&[(240.0, 2), (272.0, 1)], &[shot]), [240, 272], "part of a line");
+        assert_eq!(see(&[(240.0, 2)], &[]), [240]);
+    }
+
+    #[test]
+    fn keeps_a_diary_of_two_games() {
+        let dir = std::env::temp_dir().join(format!("momo-diary-{}", std::process::id()));
+        for n in 1..=3 {
+            let mut d = super::Diary::new(Some(dir.clone()));
+            d.write(&format!("game {n}"));
+            d.last -= std::time::Duration::from_secs(2);
+            d.wait("no frog");
+        }
+        let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+        assert!(read("zuma.txt").contains("game 3") && read("zuma.txt").contains("waits: no frog x1") && read("zuma-before.txt").contains("game 2"));
+        let mut d = super::Diary::new(Some(dir.clone()));
+        d.size = super::Diary::MOST;
+        d.write("too much");
+        assert!(read("zuma.txt").is_empty());
+        drop(d);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     use super::*;
 
     #[test]

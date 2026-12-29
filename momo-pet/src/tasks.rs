@@ -80,6 +80,10 @@ enum Pending {
     Name(Ask),
     /// something to the PC itself (true: in French)
     Pc(crate::pc::Pc, bool),
+    /// a message to somebody (whats.rs)
+    Write(crate::whats::Draft, bool),
+    /// a mail to somebody (mail.rs)
+    Mail(crate::mail::Draft, bool),
     /// shall this mean that from now on?
     Learn(String, String, bool),
     /// these notes of yours away?
@@ -179,8 +183,14 @@ pub fn quick(text: &str) -> Option<Heard> {
         let fr = match &p {
             Pending::Which(a, ..) | Pending::Where(a) | Pending::Name(a) => a.fr,
             Pending::Sure(j) => j.fr,
-            Pending::Pc(_, fr) | Pending::Learn(.., fr) | Pending::Order(_, fr) | Pending::Paws(_, _, fr) | Pending::Clear(_, fr) => *fr,
+            Pending::Pc(_, fr) | Pending::Write(_, fr) | Pending::Mail(_, fr) | Pending::Learn(.., fr) | Pending::Order(_, fr) | Pending::Paws(_, _, fr) | Pending::Clear(_, fr) => *fr,
         };
+        if let Pending::Mail(d, fr) = p {
+            return crate::mail::answered(d, text, fr);
+        }
+        if let Pending::Write(d, fr) = p {
+            return crate::whats::answered(d, text, fr);
+        }
         if is_no(&low) {
             return Some(Heard::Say(t(fr, "Okay, I won't touch anything.", "D'accord, je ne touche à rien.")));
         }
@@ -237,6 +247,18 @@ pub fn quick(text: &str) -> Option<Heard> {
 pub fn asks(p: crate::pc::Pc, question: String, fr: bool) -> Heard {
     wait_for(Pending::Pc(p, fr));
     Heard::Say(question + &t(fr, " (yes / no)", " (oui / non)"))
+}
+
+/// A question about a mail he is to send.
+pub fn asks_to_mail(d: crate::mail::Draft, question: String, fr: bool) -> Heard {
+    wait_for(Pending::Mail(d, fr));
+    Heard::Say(question)
+}
+
+/// A question about a message he is to send.
+pub fn asks_to_write(d: crate::whats::Draft, question: String, fr: bool) -> Heard {
+    wait_for(Pending::Write(d, fr));
+    Heard::Say(question)
 }
 
 /// "Cancel everything tomorrow": which ones, and are you sure?

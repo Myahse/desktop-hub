@@ -10,3 +10,12 @@ The pictures in `src-tauri/src/devices` are 3D models of our own, written as sha
 `mesh.py` (a plain button covers the maker's mark). Any FBX or GLB works:
 
     COVER=0,.24,.46 blender -b -P mesh.py -- <model.fbx> <folder>/dualsense.png 640 0 -10 0 0
+
+`spacebuds.png` and `case_round.png` are Meshy models too (`TINT` colours the white earbuds and their tips, `PLAIN` smooths the raised letters off the lid):
+
+    TINT=2b2d31,17181b blender -b -P mesh.py -- <earbuds.fbx> <folder>/spacebuds.png 640 0 0 0 0
+    PLAIN=0,-.49,.25 blender -b -P mesh.py -- <case.fbx> <folder>/case_round.png 640 0 45 0 330
+
+So is `boompop_pro.png` (`PAINT` paints over letters printed on the outer sides):
+
+    PAINT=.72,-.25,.24 blender -b -P mesh.py -- <headphones.fbx> <folder>/boompop_pro.png 640 0 0 0 325

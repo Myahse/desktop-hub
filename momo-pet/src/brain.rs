@@ -49,6 +49,9 @@ pub fn store() -> std::sync::MutexGuard<'static, Store> {
 }
 
 pub(crate) fn say(s: Said) {
+    if matches!(s, Said::Reply(..)) {
+        crate::whats::SAID.fetch_add(1, Ordering::SeqCst);
+    }
     if let Some(tx) = TX.get() {
         if let Ok(tx) = tx.lock() {
             let _ = tx.send(s);
@@ -179,7 +182,7 @@ pub fn ask(history: Vec<(String, String)>, island: bool) {
         crate::banter::hear(&history);
         let asked = history.iter().rev().find(|(r, _)| r == "user").map(|(_, t)| t.clone()).unwrap_or_default();
         let fr = crate::tasks::in_french(&asked) || talk::french(&asked);
-        if let Some(t) = crate::banter::danger(&asked, fr).or_else(|| crate::banter::loss(&asked, fr)) {
+        if let Some(t) = crate::banter::danger(&asked, fr).or_else(|| if crate::whats::read(&asked).is_some() || crate::mail::read(&asked).is_some() { None } else { crate::banter::loss(&asked, fr) }) {
             return say(Said::Reply(t, false));
         }
         // an answer to his question comes first, then what is left of the sentence before it
@@ -195,6 +198,13 @@ pub fn ask(history: Vec<(String, String)>, island: bool) {
                 }
                 return;
             }
+        }
+        if let Some(h) = crate::mail::asked(&asked, fr) {
+            return did(h, island);
+        }
+        // "tell Sam I'm late": all of it is the message, whatever words are in it
+        if let Some(h) = crate::whats::asked(&asked, fr, &|t| say(Said::Reply(t, island))) {
+            return did(h, island);
         }
         // something he brought up by himself
         if let Some(t) = crate::helps::quick(&asked) {
@@ -271,6 +281,18 @@ fn run(orders: Vec<String>, turn: u32, island: bool, mut off: bool) -> Step {
 fn one(asked: &str, island: bool) -> Step {
     // he plays Zuma, or stops
     if let Some(t) = crate::zuma_hands::asked(asked, talk::french(asked)) {
+        crate::order::understood(asked, None);
+        say(Said::Reply(t, island));
+        return Step::Talk;
+    }
+    // the same for Broforce
+    if let Some(t) = crate::broforce::asked(asked, talk::french(asked)) {
+        crate::order::understood(asked, None);
+        say(Said::Reply(t, island));
+        return Step::Talk;
+    }
+    // "learn about volcanoes online": he reads Wikipedia, only when you ask
+    if let Some(t) = crate::library::asked(asked, talk::french(asked), &|t| say(Said::Reply(t, island))) {
         crate::order::understood(asked, None);
         say(Said::Reply(t, island));
         return Step::Talk;
@@ -360,7 +382,7 @@ fn one(asked: &str, island: bool) -> Step {
         return Step::Talk;
     }
     // an alarm, what comes back every day; what he knows, or works out by himself
-    if let Some(t) = talk::rings(asked, fr).or_else(|| how(asked, fr)).or_else(|| crate::knows::answer(asked, fr)) {
+    if let Some(t) = talk::rings(asked, fr).or_else(|| how(asked, fr)).or_else(|| crate::knows::answer(asked, fr)).or_else(|| crate::library::answer(asked, fr)) {
         crate::order::understood(asked, None);
         say(Said::Reply(t, island));
         return Step::Talk;

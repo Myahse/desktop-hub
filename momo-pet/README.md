@@ -42,7 +42,7 @@ once a second, to the console.
 
 ## Momo the assistant (`src/brain.rs`, `mind.rs`, `talk.rs`, `when.rs`, `eyes.rs`, `notes.rs`, `chat.rs`)
 
-Everything stays on this PC: his brain is a small model of our own, trained from nothing for him and
+Everything stays on this PC (only the topic goes out when you send him to read Wikipedia, and a WhatsApp message or a mail after your yes): his brain is a small model of our own, trained from nothing for him and
 built into the exe (`src/momo.brain`, about 2 MB). No other app, no download, no internet. It reads one
 English or French sentence and says what you want and which words are the thing, the place, the new
 name, what to note and when; plain code does the rest.
@@ -77,7 +77,17 @@ sentence into several orders, knows "again" and "same for ...", and keeps the wo
 goes over the words you taught him (only the last layer of his brain moves, `practise` in `src/mind.rs`; it is kept
 only if his exams go as well as before, give or take one question in some 500) and plays practice Zuma, keeping a new
 way of playing only if it wins again in games he hasn't seen. At most a quarter of an hour a day, one gentle thread,
-no internet. Ask "what did you learn?", say "go practise", or switch it off in his menu.
+no internet. "I'm going, go learn" sends him off a minute after you leave, for up to half an hour. Ask "what did you learn?", say "go practise", or switch it off in his menu.
+
+**Reading Wikipedia**: "learn about volcanoes online" and he reads a few pages, tells you what he learned in simple words and answers questions about it later (`library.rs`). Only when you ask, and only that topic goes out, to Wikipedia; topics about you ("my boss", a number, an address) are refused. What he read stays in `%APPDATA%\MomoPet\read.json`; "forget what you read" empties it.
+
+**WhatsApp messages**: "tell Sam I'm late", "send a message to Sam: see you at 8", "dis à Sam que je suis en retard" (`whats.rs`). He looks the name up in the search of your own WhatsApp app, asks which one if there are several, shows the message and sends it only after your yes, each time. A yes counts only right after that question. Before sending he checks that the open chat is the right one and that the words are right; if you had started writing there yourself, he leaves it alone. He uses only the names the search finds: chats are not read or kept.
+
+**Training room** (`room.rs`): "open your training room" or the right-click menu. The board shows one practice game, twice as fast as a real one, played the way he plays now (his real practice is far too fast to see). The chart is his mean longest domino in the same 60 test games, once on each day he trains and again when he finds a better way. It only costs something while it is open.
+
+**Reading on by himself** (`library.rs`, `wander`): while he trains he reads pages of Wikipedia close to what you once asked him to read, three a day at most (six when you send him to learn), six for each topic of yours. Only the title of that page goes out, never anything from your windows, chats, notes or files. "Stop reading by yourself" or the switch in his room ends it; "forget what you read" clears it all.
+
+**Emails**: "email Sam that I'm late", "send an email to Sam about lunch saying see you at noon", "envoie un mail à Léa pour lui dire que..." (`mail.rs`). He asks for an address once and keeps it in `%APPDATA%\MomoPet\people.json`, on this PC ("Sam's email is ..." changes it). He shows the mail and waits for your yes, each time. Then your browser (Brave, Chrome or Edge, signed in to Gmail) opens it, filled in, in a small window; he reads the picture of that window alone, and presses Send only when the address and the words are right. Otherwise he leaves it open for you. No password is asked or kept. The mail is filled in through its link, so your browser may keep that link in its history.
 
 - **Talk to him**: click Momo (or right-click > *Talk to Momo...*). A small light pill opens beside
   him; type, Enter sends, and his answer takes the place of your line. Type again to answer him, Up and
@@ -145,6 +155,15 @@ no internet. Ask "what did you learn?", say "go practise", or switch it off in h
   choices opens. Pictures, sound, video, PDF and text recognition are Windows' own; the cut-out uses
   u2netp (Apache-2.0, `src/cutout.onnx`, inside the program) through Windows ML. Results are new files. A folder can also be
   tidied: he says what he would do and asks first (`tidy_this` in `src/tasks.rs`).
+- **Broforce** (`src/broforce.rs`, `broforce/`): "play Broforce" with your own Broforce, offline only. Two small files of
+  his go next to the game: `version.dll` (`starter.c`) lets him in, `MomoBro.dll` (`MomoBro.cs`) sits in the seat the
+  game keeps for a computer player and answers which buttons are down. No file of the game is changed; "remove your
+  Broforce helper" takes both away. Press a key in the game or say "stop" to take over. Before the first time he copies your
+  progress to `%LOCALAPPDATA%\MomoPet\broforce\your-saves`. `broforce/build.cmd` builds them.
+  He plans his way over the level (`Routes.cs`: walking, jumping, sprint jumps, walls, ladders, digging to a prisoner under
+  the floor) and keeps what went wrong in `learned.txt`. "Train in Broforce" (`Practice.cs`) repeats the campaign's
+  levels one by one with saving switched off, so your progress does not move; the training room shows him live.
+  A minimised game is kept off-screen instead (`Window1.cs`): minimised, it stands still.
 - **Zuma** (`src/zuma*.rs`): "play Zuma" with your own Zuma Deluxe. `zuma_eyes.rs` reads the levels from the
   game's folder (nothing of the game is copied here) and finds the balls in a picture of its window;
   `zuma.rs` chooses the shot; `zuma_hands.rs` looks and clicks, in that window only. Practice on the real

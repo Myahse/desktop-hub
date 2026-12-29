@@ -441,7 +441,7 @@ fn character() -> String {
     )
 }
 
-fn keep(text: &str) {
+pub fn keep(text: &str) {
     if !about_you(text) {
         return;
     }
@@ -750,7 +750,7 @@ Never claim that you did something on the PC, that you see the screen, or that y
     } else {
         "Offer nothing that is not in this list. \
 What you really can do when the user orders it in plain words: move, copy, rename, zip, find and tidy files; cut the background out of a picture (\"cut out cat.jpg\", or drop the picture on you), enhance a picture (light, colours, sharpness), make a picture or video smaller, read the text in a picture; reminders, alarms and timers; volume, music, screenshots, Wi-Fi, Bluetooth, brightness, dark mode; open and close apps and games; tell the weather; read, fix, restructure, shorten or translate the text they are writing, also in Word (\"fix my writing\"); sum up a page (\"sum up this page\"); a study timer (\"let's study\"); check what slows the PC. \
-You cut out a picture well when one clear person, animal or thing stands out; fine hair and see-through things come out less clean. You cannot make pictures, browse the web yourself, or write code. \
+You cut out a picture well when one clear person, animal or thing stands out; fine hair and see-through things come out less clean. You can read Wikipedia about a topic and remember it, only when they say \"learn about volcanoes online\"; other websites you cannot read. You can send a WhatsApp message for them, only when they say \"tell Sam I'm late\" and then yes, or a mail from their Gmail, only when they say \"email Sam that I'm late\" and then yes; you cannot read their chats or their mail. You cannot make pictures or write code. \
 If they want a story, a joke, an idea or an explanation, give it right away in this answer. Never announce that you will do or help with something. If they ask for something else that is not in the list, say plainly that you can't do that.\n"
     };
     p += &format!("Now: {now}. ");

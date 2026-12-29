@@ -121,7 +121,9 @@ tucks himself away.
 
 **He has a brain of his own.** A small model made and trained just for him, in English and
 French. It's inside the app: nothing to install, no account, no internet, and nothing you say
-leaves your computer. Click him and say it your way: "put my report on the desktop", "remind
+leaves your computer. (Ask him to
+"learn about volcanoes online" and he reads Wikipedia: only that topic goes out, and later the titles of a few pages around it when he reads on by himself. Say "tell Sam I'm late" and he writes it in your own
+WhatsApp, shows it to you, and sends it only after your yes. "Email Sam that I'm late" does the same in your Gmail. "Open your training room" shows him practising and how he improves.) Click him and say it your way: "put my report on the desktop", "remind
 me to call Sam tomorrow at 6", "close Word and open Spotify", "why is my PC slow?". He follows up
 ("now zip it", "same for notes.txt") and learns your own words ("when I say cinema, open Netflix").
 
