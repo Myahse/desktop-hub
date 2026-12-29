@@ -1,7 +1,7 @@
 # Desktop Hub
 
 A macOS-style desktop for Windows, written in Rust. A taskbar with live chips, a notch
-"island" at the top of the screen, desktop widgets and Momo, a little red panda: all drawn
+"island" at the top of the screen, desktop widgets and Momo, a little pet in a red panda outfit: all drawn
 natively with Direct2D and DirectComposition (no web views), so it stays light.
 
 ![The taskbar, the island and the desktop](docs/screenshots/desktop.png)
@@ -64,7 +64,7 @@ shrinking into their icon.
 - **Updates itself**: a new version shows "Update ready" in the island; one click installs it.
 - **Light**: around 170–210 MB of its own memory (50–60 MB in RAM when idle); things it
   only needs now and then (notifications, news feeds) run in short helper runs that end.
-- **Momo**: a pixel-art red panda who lives on your desktop and reacts to what you do. See
+- **Momo**: a small 3D character in a red panda outfit who lives on your desktop and reacts to what you do. See
   [Momo](#momo-the-desktop-pet) below.
 
 | | |
@@ -102,7 +102,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\startup.ps1
 
 ## Momo, the desktop pet
 
-Momo is a small red panda who lives on your desktop: he walks along the taskbar and your
+Momo is a small character in a red panda outfit who lives on your desktop: he walks along the taskbar and your
 windows, naps when you're away, dances to your music, runs over when a message comes in,
 hides in folder windows, and lets you pick him up and throw him. He's his own little app
 (`momo-pet/`, installed next to Desktop Hub), and Desktop Hub tells him what's going on.

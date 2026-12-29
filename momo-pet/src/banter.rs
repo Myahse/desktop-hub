@@ -779,7 +779,7 @@ fn chrono_now() -> String {
 
 /// His words, made fit to be said: whole sentences, no marks, nothing he didn't do.
 fn clean(raw: &str, most: usize) -> Option<String> {
-    let mut s = raw.replace("**", "").replace('\u{2713}', "").replace("__", "").replace('`', "").replace(" \u{2014} ", ", ").replace('\u{2014}', ", ");
+    let mut s = raw.replace("<think>", "").replace("</think>", "").replace("**", "").replace('\u{2713}', "").replace("__", "").replace('`', "").replace(" \u{2014} ", ", ").replace('\u{2014}', ", ");
     for stop in ["\nUser:", "\nYou:", "\nMomo:", "<|"] {
         if let Some(i) = s.find(stop) {
             s.truncate(i);
@@ -903,7 +903,9 @@ fn say(asked: &str, _fr: bool, short: bool, extra: &str) -> Option<String> {
             _ => Some(s),
         }
     };
-    if world && names_or_numbers(&low) {
+    // (the bigger brain remembers the talk: "who is coming again?")
+    let strong = writer::strong();
+    if world && names_or_numbers(&low) && !(strong && going()) {
         return look_up(if fr { "L\u{e0}, je ne ferais que deviner, et je me trompe vite sur les noms et les dates. Je regarde sur internet ?" } else { "I'd only be guessing, and I get names and dates wrong. Shall I look it up on the web?" }.into());
     }
     let mut said = SAID.lock().map(|s| s.clone()).unwrap_or_default();
@@ -931,6 +933,15 @@ fn say(asked: &str, _fr: bool, short: bool, extra: &str) -> Option<String> {
             }
             None if !you => {}
             _ => turns.push((you, text.trim().into())),
+        }
+    }
+    // the bigger brain follows a whole talk and may explain: no examples to copy, room to answer
+    if strong {
+        if let Some(s) = freely(&turns, fr, short, longer(&low), extra) {
+            if let Ok(mut l) = LAST.lock() {
+                *l = Some(Instant::now());
+            }
+            return Some(s);
         }
     }
     // a talk about you, him or the world (a story or a list needs more room)
@@ -971,6 +982,21 @@ fn say(asked: &str, _fr: bool, short: bool, extra: &str) -> Option<String> {
         return look_up(s);
     }
     Some(s)
+}
+
+/// What the bigger brain says (the small one's rules would only make it silly).
+fn freely(turns: &[(bool, String)], fr: bool, short: bool, long: bool, extra: &str) -> Option<String> {
+    let system = who_he_is(fr, short, false).replacen("Use 1 or 2 short sentences, as in a small chat bubble; more only when they ask for a story, a list or an explanation. ", "It is a small chat bubble: 1 to 3 sentences for small talk, up to 6 when they ask how, why, what something is, or for a story, a plan or ideas. ", 1)
+        + "Be warm, bright and really useful: a friend who knows a lot and happens to be a red panda. Your nature colours how you say it, never whether you help: no refusing, no sulking, no panda jokes in a serious answer. \
+Answer the question itself first, correctly and concretely. For anything with numbers, write the short working first and the result last (\"3 x 12 = 36, 36 - 5 = 31, so 31\"). A joke is a real one, with a punchline. Be brief: no filler, no comparison unless it makes things clearer. Most answers end without a question. Do not bring up your own likes and dislikes unless they ask about you. Questions about programming, school, science, games and ideas are welcome: you may explain and show one short line of code. \
+When they feel bad, first show that you heard what they said. If you are not sure of a fact, say so. "
+        + extra
+        + if fr { " R\u{e9}ponds toujours en fran\u{e7}ais naturel, en tutoyant." } else { " Always answer in English, whatever language was used before." };
+    let from = turns.len().saturating_sub(17);
+    let from = from + turns[from..].iter().position(|t| t.0)?;
+    let s = clean(&writer::talk(&system, &turns[from..], if short { 60 } else if long { 260 } else { 170 }, 0.6).ok()?, if short { 2 } else if long { 12 } else { 7 })?;
+    let again = turns.iter().rev().filter(|t| !t.0).take(2).any(|t| plain(&t.1) == plain(&s));
+    (!again).then_some(s)
 }
 
 /// Who, when, where, how many: he would make it up.

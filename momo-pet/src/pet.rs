@@ -20,7 +20,6 @@
 use crate::anim::{Anim, View};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::f32::consts::FRAC_PI_2;
 
 /// What a place is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -39,6 +38,9 @@ pub enum Spot {
     /// one of Desktop Hub's desktop widgets
     Widget,
 }
+
+/// This many seconds without anybody, and he naps even with music on (it may be a game's).
+const ALONE: f32 = 180.0;
 
 /// Something he can stand on: the floor above the taskbar, a window top, the text line.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -261,6 +263,10 @@ pub struct Look {
     pub at: (f32, f32),
     pub shadow: f32,
     pub shadow_y: f32,
+    /// climbing a wall
+    pub wall: bool,
+    /// peeking over an edge, this far above his feet
+    pub edge: Option<f32>,
 }
 
 pub struct Pet {
@@ -293,7 +299,6 @@ pub struct Pet {
     drag_hist: Vec<(f32, f32, f32)>,
     names: Vec<String>,
     views: Vec<View>,
-    pixel: bool,
     /// a walk that starts once he has got up ("rise")
     pending_walk: Option<(f32, bool, bool)>,
     // where he is going
@@ -383,7 +388,6 @@ impl Pet {
             names: anims.iter().map(|a| a.name.clone()).collect(),
             views: anims.iter().map(|a| a.view).collect(),
             pending_walk: None,
-            pixel: anims.iter().any(|a| a.pixel),
             goal: None,
             jump: None,
             climb: None,
@@ -467,7 +471,7 @@ impl Pet {
         &self.names[self.anim]
     }
 
-    fn on_ground(&self) -> bool {
+    pub fn on_ground(&self) -> bool {
         self.on.is_some() && !matches!(self.mode, Mode::Held | Mode::Fall | Mode::Climb { .. })
     }
 
@@ -517,6 +521,10 @@ impl Pet {
 
     pub fn asleep(&self) -> bool {
         self.asleep
+    }
+
+    pub fn facing(&self) -> f32 {
+        self.facing
     }
 
     pub fn running(&self) -> bool {
@@ -912,8 +920,8 @@ impl Pet {
             self.plan(vec![once("hop_off")]);
             return;
         }
-        // music: keep dancing (or keep watching the video)
-        if self.music_on && self.energy > 0.12 {
+        // music: keep dancing (or keep watching the video), as long as somebody is there
+        if self.music_on && self.energy > 0.12 && w.user_idle < ALONE {
             if w.video {
                 if self.chance(0.8) {
                     let secs = 4.0 + self.rand() * 6.0;
@@ -944,7 +952,7 @@ impl Pet {
         // sleepy?
         let lazy = self.soul.lazy;
         let sleepy = (w.user_idle > 90.0 && !self.music_on)
-            || w.user_idle > 400.0
+            || w.user_idle > ALONE
             || self.energy < 0.12
             || (w.night && self.energy < 0.35 + 0.2 * lazy && self.chance(0.3));
         if sleepy {
@@ -1954,7 +1962,7 @@ impl Pet {
     fn update_hide(&mut self, w: &World, dt: f32, id: isize, until: f32) {
         let k = self.k;
         let full = self.body + 8.0 * self.unit;
-        let peek = self.body * if id == 0 { 0.34 } else { 0.62 };
+        let peek = self.body * if id == 0 { 0.34 } else { 0.42 };
         let (cx, cy) = w.cursor;
         let deep = self.sink > full - 1.0 && self.sink_to >= full;
         if self.clock >= until {
@@ -2089,22 +2097,17 @@ impl Pet {
 
     pub fn look(&self, anims: &[Anim], w: &World) -> Look {
         let a = &anims[self.anim];
-        // side pictures face left: mirror them when he goes right. Front pictures are mirrored
-        // too (his tail swaps sides), except "watch", which already looks the right way.
-        let watching = self.names[self.anim].starts_with("watch");
-        let mut mirror = self.facing > 0.0 && (a.view == View::Side || !watching);
-        let q = self.squash.v.clamp(-0.35, 0.35);
-        let (sx, sy) = if self.pixel { (1.0, 1.0) } else { (1.0 - q * 0.7, 1.0 + q) };
-        let mut rot = if self.pixel { 0.0 } else { self.swing.v };
-        // climbing: the walk turned on its side, feet on the wall, nose up
-        if let Mode::Climb { side, latched: true, .. } = self.mode {
-            mirror = side > 0.0;
-            rot = -side * FRAC_PI_2;
-        }
+        // (things he holds are on his right, except going left)
+        let mirror = a.view == View::Side && self.facing > 0.0;
         let held = self.mode == Mode::Held;
-        let snap = |v: f32| if self.pixel { (v / self.unit).round() * self.unit } else { v };
-        let lift = if self.bob > 0.45 { snap(2.0 * self.unit) } else { 0.0 };
-        let (pivot, at) = if held { (a.grab, self.grab_at) } else { (a.anchor, (self.x, self.y + snap(self.sink) - lift)) };
+        let rot = if held || self.mode == Mode::Fall { self.swing.v } else { 0.0 };
+        // climbing: next to the wall, his hands on it
+        let wall = match self.mode {
+            Mode::Climb { side, latched: true, .. } => Some(side),
+            _ => None,
+        };
+        let away = wall.map_or(0.0, |s| -s * self.body * 0.24);
+        let (pivot, at) = if held { (a.grab, self.grab_at) } else { (a.anchor, (self.x + away, self.y + self.sink)) };
         let gy = match self.on {
             Some(g) => g.y,
             None => w.all().filter(|g| g.has(self.x) && g.y >= self.y - 1.0).map(|g| g.y).fold(w.floor.y, f32::min),
@@ -2114,13 +2117,51 @@ impl Pet {
         Look {
             anim: self.anim,
             t: self.t,
-            sx: if mirror { -sx } else { sx },
-            sy,
+            sx: if mirror { -1.0 } else { 1.0 },
+            sy: 1.0,
             rot,
             pivot,
             at,
             shadow: if hidden { 0.0 } else { (1.0 - height / (500.0 * self.k)).clamp(0.0, 1.0) },
             shadow_y: gy,
+            wall: wall.is_some(),
+            edge: (self.hiding() && self.sink > 0.5 && self.sink < self.body * 0.8).then_some(self.sink),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// how much of ten minutes he sleeps while music plays, with somebody there or not
+    fn asleep(anims: &[Anim], alone: bool) -> f32 {
+        let floor = Ground::floor(1000.0, 0.0, 1900.0);
+        let mut p = Pet::new(anims, 150.0, 1.0, 900.0, 990.0, Soul::default());
+        let (dt, mut naps, mut all) = (0.05, 0u32, 0u32);
+        for i in 0..16_000u32 {
+            let t = i as f32 * dt;
+            let w = World {
+                floor, ledges: vec![], caret: None, cursor: (100.0, 100.0),
+                user_idle: if alone { t } else { 1.0 },
+                night: false, music: 1.0, beat: i % 10 == 0, music_at: None, video: false,
+                typing: 0.0, typing_in: None, sent: false, message: None, fg: None, fg_changed: false,
+                page_changed: false, music_app: None, perch_new: false, perching: false,
+            };
+            p.update(anims, &w, dt);
+            if t > 200.0 {
+                all += 1;
+                naps += p.asleep() as u32;
+            }
+        }
+        naps as f32 / all as f32
+    }
+
+    #[test]
+    fn he_naps_when_alone_even_with_music() {
+        let anims = crate::anim::all(150.0);
+        let (alone, with_you) = (asleep(&anims, true), asleep(&anims, false));
+        println!("asleep: alone {alone:.2}, with somebody {with_you:.2}");
+        assert!(alone > 0.7 && with_you < 0.5 && alone > with_you, "{alone} {with_you}");
     }
 }

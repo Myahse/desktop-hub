@@ -48,7 +48,7 @@ fn online() -> bool {
 }
 
 /// (busy, all) processor time so far
-fn cpu() -> (u64, u64) {
+pub fn cpu() -> (u64, u64) {
     let (mut i, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
     if unsafe { GetSystemTimes(Some(&mut i), Some(&mut k), Some(&mut u)) }.is_err() {
         return (0, 0);

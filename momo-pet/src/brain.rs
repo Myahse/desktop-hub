@@ -39,6 +39,8 @@ static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
 static TX: OnceLock<Mutex<Sender<Said>>> = OnceLock::new();
 /// set by the window thread every frame
 pub static BUSY: AtomicBool = AtomicBool::new(false);
+/// Desktop Hub says a game is on
+pub static GAME: AtomicBool = AtomicBool::new(false);
 pub static IDLE_SECS: AtomicU32 = AtomicU32::new(0);
 pub static CHAT_OPEN: AtomicBool = AtomicBool::new(false);
 
@@ -46,7 +48,7 @@ pub fn store() -> std::sync::MutexGuard<'static, Store> {
     STORE.get_or_init(|| Mutex::new(Store::load())).lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn say(s: Said) {
+pub(crate) fn say(s: Said) {
     if let Some(tx) = TX.get() {
         if let Ok(tx) = tx.lock() {
             let _ = tx.send(s);
@@ -267,6 +269,18 @@ fn run(orders: Vec<String>, turn: u32, island: bool, mut off: bool) -> Step {
 
 /// One thing you said.
 fn one(asked: &str, island: bool) -> Step {
+    // he plays Zuma, or stops
+    if let Some(t) = crate::zuma_hands::asked(asked, talk::french(asked)) {
+        crate::order::understood(asked, None);
+        say(Said::Reply(t, island));
+        return Step::Talk;
+    }
+    // what he learned by himself
+    if let Some(t) = crate::school::asked(asked, talk::french(asked)) {
+        crate::order::understood(asked, None);
+        say(Said::Reply(t, island));
+        return Step::Talk;
+    }
     // his question about the apps in the background
     if let Some(t) = crate::care::quick(asked) {
         say(Said::Reply(t, island));

@@ -1,5 +1,5 @@
 //! Momo, the desktop pet: a separate small app (`momo-pet/` in this repository) that ships
-//! next to Desktop Hub (`momo-pet.exe` + its `anims` folder). The Shijima widget lets him out
+//! next to Desktop Hub (`momo-pet.exe`). The Shijima widget lets him out
 //! or puts him away; he comes and goes with desktop mode. We talk to him over his local
 //! WebSocket (see `momo_link.rs`): new songs, notifications, downloads, games...
 

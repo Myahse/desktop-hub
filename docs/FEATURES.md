@@ -1,7 +1,7 @@
 # Desktop Hub: everything it does, and how
 
 Desktop Hub replaces the Windows desktop with a macOS-style one: a floating taskbar, a
-"dynamic island" at the top of the screen, desktop widgets, and Momo, a red panda who
+"dynamic island" at the top of the screen, desktop widgets, and Momo, a pet in a red panda outfit who
 lives on your desktop. Everything is native Rust (Direct2D / DirectComposition), with no
 web views, so it stays light. Your wallpaper is never changed.
 
@@ -79,7 +79,7 @@ More than 200, from clocks and calendars to system stats, notes, app chips and f
 
 ## Momo, the desktop pet
 
-A pixel-art red panda who walks on the taskbar and your windows, naps, dances to your
+A small 3D character in a red panda outfit who walks on the taskbar and your windows, naps, dances to your
 music, runs over when a message comes in, hides in folders, and can be picked up and
 thrown. Turn him on with the **Shijima** widget → **Let them out**. He hides during games.
 
@@ -90,6 +90,7 @@ thrown. Turn him on with the **Shijima** widget → **Let them out**. He hides d
 | **Chat** | Click him and type; he answers in the same small pill beside him. The chat is kept between restarts. |
 | **Doing things** | Files, apps, web search, sound, music, brightness, dark mode, timers, sleep and more, also several in one sentence. He asks before anything that can't be taken back. |
 | **Learning** | "When I say cinema, open Netflix". Kept on this PC. |
+| **Practice while you're away** | After ten minutes alone, plugged in and with no game open, he goes over what you taught him so he understands sentences like it, and plays practice Zuma to look for better ways. He keeps something new only if his exams still go well, or if it wins again in new games. A quarter of an hour a day at most, on this PC only. Ask "what did you learn?", say "go practise", or switch it off in his right-click menu. |
 | **Notes and reminders** | "Remind me to call Sam tomorrow at 6pm": he notes it and reminds you on time (beside him and on the island). |
 | **Watching (opt-in)** | Reads new messages, emails and the screen every few minutes for plans and dates, and notes them. Switch it off in his right-click menu. Never reads password fields. |
 | **Memory page** | Right-click → **What I remember…**: edit, finish or delete notes, clear the chat. |
@@ -176,6 +177,20 @@ and a low-battery notice), `LUCENT_PROBE_REC=1` (a 6-second recording), `--deskt
 ## New in 0.3.18
 
 - **Low-memory warning** in the island: when free RAM stays under 3 GB (a tenth of the RAM on smaller PCs), it says how much is left and which app uses the most; click it to free some. At most every 15 minutes, never over a full-screen app.
+
+## New in 0.3.33
+
+- **A new Momo**: a new character in a red panda outfit, soft and alive. Every move is worked out live:
+  breathing, blinking, looking at your pointer, squashing on landing, ears, hair and tail that swing and
+  settle. Drawn by the processor alone, in half the memory of the old one.
+- **Momo plays Zuma**: with your own Zuma Deluxe (Steam), say "play Zuma". Start a level and he plays it, and the next ones too. When there is time he sets up dominoes: one shot, and group after group falls. He knows the special balls (bomb, slower, backwards, aim) and goes for the ones that give time.
+  Click in the game, press Esc or say "stop" and it is your turn. He looks only at the game's window,
+  and only while it is in front; nothing leaves the PC.
+- **Momo learns by himself**: while you're away he goes over what you taught him and practises Zuma. Ask "what did you learn?"
+  and he tells you as it was, also when he found nothing better. Never during a game.
+- **A bigger brain for Momo (optional)**: on a PC with a strong graphics card he can talk with a much larger model,
+  still only on your PC. It steps aside as soon as a game runs. How to add it: `momo-pet/README.md`.
+- **Momo rests when you're away**: even with music on, or a game controller plugged in.
 
 ## New in 0.3.32
 

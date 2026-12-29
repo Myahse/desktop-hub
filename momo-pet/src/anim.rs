@@ -1,9 +1,5 @@
-//! Momo's animations: folders of PNG frames made by the art pipeline (art/make_frames.py),
-//! each with an anim.json. Frames are scaled once at load to Momo's on-screen size and kept
-//! as premultiplied BGRA, ready to blend into the layered window.
-
-use serde::Deserialize;
-use std::path::{Path, PathBuf};
+//! The moves the pet knows, by name: how long each takes and which way it is seen. How the body does
+//! them is worked out live (acting.rs).
 
 pub struct Frame {
     pub w: usize,
@@ -12,157 +8,88 @@ pub struct Frame {
     pub px: Vec<u32>,
 }
 
-#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum View {
-    #[default]
     Front,
-    /// seen from the side, facing left in the pictures
+    /// seen from the side, going somewhere
     Side,
-}
-
-#[derive(Deserialize)]
-struct Meta {
-    fps: f32,
-    #[serde(default)]
-    looping: bool,
-    /// where his feet are, in source pixels
-    anchor: [f32; 2],
-    #[serde(default)]
-    view: View,
-    /// walking speed that matches the steps, in source pixels per second
-    #[serde(default)]
-    speed: f32,
-    /// a point to hold him by (top of the head), in source pixels
-    #[serde(default)]
-    grab: Option<[f32; 2]>,
-    /// pixel art: scale by whole numbers, no smoothing
-    #[serde(default)]
-    pixel: bool,
 }
 
 pub struct Anim {
     pub name: String,
-    pub fps: f32,
+    secs: f32,
     pub looping: bool,
     pub view: View,
+    /// where the feet are, and the top of the head from there
     pub anchor: (f32, f32),
     pub grab: (f32, f32),
     /// on-screen pixels per second
     pub speed: f32,
-    pub pixel: bool,
-    pub frames: Vec<Frame>,
 }
 
 impl Anim {
     pub fn duration(&self) -> f32 {
-        self.frames.len() as f32 / self.fps
-    }
-    pub fn frame_at(&self, t: f32) -> &Frame {
-        let n = self.frames.len();
-        let i = (t * self.fps).max(0.0) as usize;
-        let i = if self.looping { i % n } else { i.min(n - 1) };
-        &self.frames[i]
+        self.secs
     }
 }
 
-pub fn anims_dir() -> PathBuf {
-    // next to the exe (installed), else the project's art folder (cargo run)
-    if let Ok(exe) = std::env::current_exe() {
-        let d = exe.with_file_name("anims");
-        if d.is_dir() {
-            return d;
-        }
-    }
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("art").join("anims")
-}
+use View::{Front, Side};
 
-fn frame_files(dir: &Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.extension().is_some_and(|x| x == "png"))
-                .collect()
-        })
-        .unwrap_or_default();
-    v.sort();
-    v
-}
+/// (name, seconds, over and over, view, body heights a second)
+const ALL: &[(&str, f32, bool, View, f32)] = &[
+    ("air", 0.375, true, Side, 0.0),
+    ("blink", 0.4, false, Front, 0.0),
+    ("bop", 2.0, true, Front, 0.0),
+    ("bop_cool", 2.0, true, Front, 0.0),
+    ("bump", 0.6, false, Side, 0.0),
+    ("coffee", 6.8, true, Front, 0.0),
+    ("crouch", 0.14, false, Side, 0.0),
+    ("dance", 3.8, false, Front, 0.0),
+    ("dizzy", 1.6, false, Front, 0.0),
+    ("eat", 3.6, false, Front, 0.0),
+    ("fall_scared", 0.375, true, Side, 0.0),
+    ("guitar", 4.0, true, Front, 0.0),
+    ("guitar_cool", 4.0, true, Front, 0.0),
+    ("happy", 1.3, false, Front, 0.0),
+    ("happy_sheet", 0.9, false, Front, 0.0),
+    ("held", 2.0, true, Front, 0.0),
+    ("hurt", 0.5, false, Front, 0.0),
+    ("idle", 2.0, true, Front, 0.0),
+    ("land", 0.35, false, Side, 0.0),
+    ("land_hard", 0.6, false, Front, 0.0),
+    ("leap", 0.375, true, Side, 0.0),
+    ("lie_down", 1.0, false, Front, 0.0),
+    ("listen", 2.0, true, Front, 0.0),
+    ("look_around", 4.6, true, Front, 0.0),
+    ("love", 2.2, false, Front, 0.0),
+    ("play", 0.9, false, Front, 0.0),
+    ("pounce_ready", 0.3, false, Side, 0.0),
+    ("read", 2.4, true, Front, 0.0),
+    ("rise", 0.18, false, Side, 0.0),
+    ("run", 0.43, true, Side, 0.95),
+    ("scratch", 1.1, false, Front, 0.0),
+    ("settle", 0.25, false, Front, 0.0),
+    ("sit", 0.75, true, Front, 0.0),
+    ("sit_down", 0.5, true, Front, 0.0),
+    ("sleep", 4.0, true, Front, 0.0),
+    ("sniff", 1.8, true, Front, 0.0),
+    ("stand_up", 0.4, false, Front, 0.0),
+    ("surprised", 0.9, false, Front, 0.0),
+    ("teeter", 0.6, true, Side, 0.0),
+    ("think", 2.4, false, Front, 0.0),
+    ("trip", 0.7, false, Side, 0.0),
+    ("tumble", 0.375, true, Side, 0.0),
+    ("wake", 0.9, false, Front, 0.0),
+    ("walk", 0.6, true, Side, 0.45),
+    ("watch_l", 2.0, true, Front, 0.0),
+    ("watch_r", 2.0, true, Front, 0.0),
+    ("wave", 1.7, false, Front, 0.0),
+    ("yawn", 2.2, true, Front, 0.0),
+];
 
-/// Loads every animation. `height` is how tall Momo should stand on screen (pixels), measured
-/// on "idle"; pixel-art animations round that to a whole-number zoom so pixels stay square.
-/// Returns the animations and the zoom used. `dressed`: with his Christmas clothes on (the
-/// pictures in each animation's "xmas" folder, made by art/pixel/xmas.py).
-pub fn load_all(height: f32, dressed: bool) -> Result<(Vec<Anim>, f32), String> {
-    let root = anims_dir();
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(&root)
-        .map_err(|e| format!("no animations in {}: {e}", root.display()))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.join("anim.json").is_file())
-        .collect();
-    dirs.sort();
-
-    // one scale for every animation, so Momo keeps his size: from the idle pose's height
-    let idle = root.join("idle");
-    let first = frame_files(&idle).into_iter().next().ok_or("the idle animation is missing")?;
-    let img = image::open(&first).map_err(|e| e.to_string())?.to_rgba8();
-    let src_h = img.height() as f32;
-    let pixel = std::fs::read_to_string(idle.join("anim.json")).is_ok_and(|t| t.contains("\"pixel\": true"));
-    let scale = if pixel { (height / src_h).round().max(1.0) } else { height / src_h };
-
-    let mut out = Vec::new();
-    for d in dirs {
-        let meta: Meta = serde_json::from_str(&std::fs::read_to_string(d.join("anim.json")).map_err(|e| e.to_string())?)
-            .map_err(|e| format!("{}: {e}", d.display()))?;
-        let mut frames = Vec::new();
-        for f in frame_files(&d) {
-            let mut img = image::open(&f).map_err(|e| format!("{}: {e}", f.display()))?.to_rgba8();
-            if dressed {
-                // (without them he just goes as he is)
-                if let Some(c) = f.file_name().and_then(|n| image::open(d.join("xmas").join(n)).ok()) {
-                    image::imageops::overlay(&mut img, &c.to_rgba8(), 0, 0);
-                }
-            }
-            frames.push(prepare(img, scale, meta.pixel));
-        }
-        if frames.is_empty() {
-            continue;
-        }
-        let grab = meta.grab.unwrap_or([meta.anchor[0], 0.0]);
-        out.push(Anim {
-            name: d.file_name().unwrap().to_string_lossy().into_owned(),
-            fps: meta.fps,
-            looping: meta.looping,
-            view: meta.view,
-            anchor: (meta.anchor[0] * scale, meta.anchor[1] * scale),
-            grab: (grab[0] * scale, grab[1] * scale),
-            speed: meta.speed * scale,
-            pixel: meta.pixel,
-            frames,
-        });
-    }
-    Ok((out, scale))
-}
-
-fn prepare(mut img: image::RgbaImage, scale: f32, pixel: bool) -> Frame {
-    // premultiply first so the resize does not drag dark fringes in from transparent pixels
-    for p in img.pixels_mut() {
-        let a = p[3] as u32;
-        for c in 0..3 {
-            p[c] = ((p[c] as u32 * a + 127) / 255) as u8;
-        }
-    }
-    let w = ((img.width() as f32 * scale).round() as u32).max(1);
-    let h = ((img.height() as f32 * scale).round() as u32).max(1);
-    let filter = if pixel { image::imageops::FilterType::Nearest } else { image::imageops::FilterType::Lanczos3 };
-    let img = image::imageops::resize(&img, w, h, filter);
-    let px = img
-        .pixels()
-        .map(|p| {
-            let a = p[3];
-            let c = |v: u8| v.min(a) as u32; // Lanczos can ring past alpha
-            (a as u32) << 24 | c(p[0]) << 16 | c(p[1]) << 8 | c(p[2])
-        })
-        .collect();
-    Frame { w: w as usize, h: h as usize, px }
+/// Every move, for a pet this tall (feet to the top of the hood, screen pixels).
+pub fn all(height: f32) -> Vec<Anim> {
+    ALL.iter()
+        .map(|&(name, secs, looping, view, speed)| Anim { name: name.into(), secs, looping, view, anchor: (0.0, 0.0), grab: (0.0, -height), speed: speed * height })
+        .collect()
 }

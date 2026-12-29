@@ -153,6 +153,11 @@ pub fn learn(said: &str, order: &str) -> bool {
     write(&m)
 }
 
+/// All of it: what you said, what it means.
+pub fn lessons() -> Vec<(String, String)> {
+    learned().into_iter().collect()
+}
+
 /// "When I say cinema, open Netflix", "forget what I taught you": what he answers.
 pub fn taught(text: &str, fr: bool) -> Option<String> {
     let t = |en: String, f: String| if fr { f } else { en };
@@ -160,6 +165,7 @@ pub fn taught(text: &str, fr: bool) -> Option<String> {
     if matches!(&*low, "forget what i taught you" | "forget what you learned" | "forget everything you learned" | "oublie ce que je t ai appris" | "oublie ce que tu as appris" | "oublie tout ce que tu as appris") {
         let n = learned().len();
         write(&BTreeMap::new());
+        crate::school::forget_words();
         return Some(t(format!("Forgotten: {n} things you had taught me."), format!("Oublié : {n} choses que tu m'avais apprises.")));
     }
     let start = ["when i say ", "whenever i say ", "if i say ", "quand je dis ", "lorsque je dis ", "si je dis "].iter().find(|s| low.starts_with(**s))?;

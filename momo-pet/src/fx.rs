@@ -41,6 +41,9 @@ fn colour(c: char) -> u32 {
 const ART: &[(&str, &str)] = &[
     ("heart", ".pp.pp./ppppppp/pwppppp/ppppppp/.ppppp./..ppp../...p..."),
     ("star", "...y.../...y.../.yywyy./yywwwyy/.yywyy./...y.../...y..."),
+    ("zed", "vvvv/..v./.v../vvvv"),
+    ("steam", ".aa./aaaa/.aa."),
+    ("wow", ".yy./.yy./.yy./.yy./..../.yy."),
     ("spark", ".y./ywy/.y."),
     ("dust", ".aa./aaaa/aaaa/.aa."),
     ("puff", "..aaa../.aaaaa./aaaaaaa/aaaaaaa/.aaaaa."),
@@ -232,6 +235,11 @@ impl Fx {
         self.next = 0.0;
     }
 
+    /// Something is drawn around him now.
+    pub fn showing(&self) -> bool {
+        self.now.is_some() || self.hold.is_some() || self.spray.is_some() || self.sign.is_some() || !self.bits.is_empty()
+    }
+
     pub fn playing(&self) -> bool {
         self.now.is_some()
     }
@@ -281,6 +289,37 @@ impl Fx {
     pub fn throw(&mut self, name: &str, from: (f32, f32), to: (f32, f32), secs: f32, arc: f32, spin: bool, end: &'static [&'static str]) {
         if let Some(f) = self.art.get(name).map(twin) {
             self.fly(f, from, to, secs, arc, spin, end);
+        }
+    }
+
+    /// The little things a move brings with it: hearts, notes, a "?", Zzz. `t`: seconds into it.
+    pub fn mood(&mut self, name: &str, t: f32, dt: f32, at: &Spot) {
+        let (pic, every, once) = match name {
+            "sleep" => ("zed", 3.2, false),
+            "love" => ("heart", 0.45, false),
+            "dance" => ("note", 0.5, false),
+            "bop" | "bop_cool" | "listen" | "guitar" | "guitar_cool" => ("note", 1.5, false),
+            "dizzy" => ("star", 0.35, false),
+            "teeter" | "fall_scared" => ("drop", 0.4, false),
+            "coffee" => ("steam", 1.1, false),
+            "think" => ("ask", 0.35, true),
+            "surprised" => ("wow", 0.05, true),
+            _ => return,
+        };
+        // (the moment one is due falls in this frame)
+        let n = (t / every).floor();
+        if n < 1.0 || (t - dt) / every >= n || once && n > 1.0 {
+            return;
+        }
+        let (k, r) = (self.unit / 2.0, self.rand() - 0.5);
+        let (x, y) = at.head;
+        let b = at.body;
+        match name {
+            "coffee" => self.bit(pic, (at.feet.0 + b * 0.05, at.feet.1 - b * 0.42), (r * 8.0 * k, -16.0 * k), 0.0, 1.2),
+            "teeter" | "fall_scared" => self.bit(pic, (x + b * 0.34, y + b * 0.1), ((30.0 + r * 30.0) * k, -30.0 * k), 160.0 * k, 0.6),
+            "dizzy" => self.bit(pic, (x + r * b * 0.7, y - b * 0.04), (-r * 90.0 * k, -8.0 * k), 0.0, 0.7),
+            "think" | "surprised" => self.bit(pic, (x + b * 0.36, y - b * 0.05), (0.0, -7.0 * k), 0.0, 1.1),
+            _ => self.bit(pic, (x + b * (0.30 + r * 0.25), y + b * 0.02), ((9.0 + r * 26.0) * k, -24.0 * k), 0.0, 1.6),
         }
     }
 
@@ -393,7 +432,7 @@ impl Fx {
             if let Some(f) = self.art.get(b.pic) {
                 // it shrinks away at the end
                 let s = ((b.life - b.age) / (b.life * 0.35)).clamp(0.05, 1.0);
-                c.draw(f, &Place { pivot: (f.w as f32 * 0.5, f.h as f32 * 0.5), at: on((b.x, b.y)), sx: s, sy: s, rot: 0.0, nearest: true });
+                c.draw(f, &Place { pivot: (f.w as f32 * 0.5, f.h as f32 * 0.5), at: on((b.x, b.y)), sx: s, sy: s, rot: 0.0, nearest: false });
             }
         }
         if let Some((_, f, left)) = &self.sign {
@@ -405,7 +444,7 @@ impl Fx {
             let y = (at.head.1 - origin.1 - lift).max(f.h as f32 + 1.0);
             let half = f.w as f32 * 0.5;
             let x = (at.head.0 - origin.0).clamp(half, (c.w as f32 - half).max(half));
-            c.draw(f, &Place { pivot: (half, f.h as f32), at: (x.round(), y.round()), sx: s, sy: s, rot: 0.0, nearest: true });
+            c.draw(f, &Place { pivot: (half, f.h as f32), at: (x.round(), y.round()), sx: s, sy: s, rot: 0.0, nearest: false });
         }
     }
 }
@@ -420,13 +459,33 @@ fn picture(art: &str, z: usize) -> Frame {
     let (w, h) = (rows.iter().map(|r| r.len()).max().unwrap_or(1), rows.len());
     // the things he holds: twice the size in the same art pixels, corners filled in (Scale2x)
     let (rows, w, h) = if w < 9 { (rows, w, h) } else { (twice(&rows, w), w * 2, h * 2) };
+    // soft: the letter that weighs most around each spot, so the steps become curves
+    let spot = |x: f32, y: f32| {
+        let (cx, cy) = (x.floor() as i32, y.floor() as i32);
+        let mut sums: [(char, f32); 9] = [('.', 0.0); 9];
+        for j in cy - 1..=cy + 1 {
+            for i in cx - 1..=cx + 1 {
+                let c = if i < 0 || j < 0 { '.' } else { rows.get(j as usize).and_then(|r| r.get(i as usize)).copied().unwrap_or('.') };
+                let d = (i as f32 + 0.5 - x).powi(2) + (j as f32 + 0.5 - y).powi(2);
+                let v = (-d * 2.2).exp() * if c == '.' { 0.8 } else { 1.0 };
+                let k = sums.iter().position(|s| s.0 == c || s.1 == 0.0).unwrap_or(0);
+                sums[k] = (c, sums[k].1 + v);
+            }
+        }
+        sums.iter().fold(('.', 0.0), |a, b| if b.1 > a.1 { *b } else { a }).0
+    };
     let mut px = vec![0u32; w * z * h * z];
     for (i, p) in px.iter_mut().enumerate() {
-        let (x, y) = (i % (w * z) / z, i / (w * z) / z);
-        let c = rows[y].get(x).map_or(0, |c| colour(*c));
-        let a = c >> 24;
-        let m = |s: u32| ((c >> s & 255) * a / 255) << s;
-        *p = a << 24 | m(16) | m(8) | m(0);
+        let (x, y) = ((i % (w * z)) as f32, (i / (w * z)) as f32);
+        let mut sum = [0u32; 4];
+        for k in 0..9 {
+            let c = colour(spot((x + (k % 3) as f32 / 3.0 + 0.17) / z as f32, (y + (k / 3) as f32 / 3.0 + 0.17) / z as f32));
+            let a = c >> 24;
+            for (s, v) in sum.iter_mut().zip([a, (c >> 16 & 255) * a / 255, (c >> 8 & 255) * a / 255, (c & 255) * a / 255]) {
+                *s += v;
+            }
+        }
+        *p = sum[0] / 9 << 24 | sum[1] / 9 << 16 | sum[2] / 9 << 8 | sum[3] / 9;
     }
     Frame { w: w * z, h: h * z, px }
 }

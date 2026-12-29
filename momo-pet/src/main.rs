@@ -7,7 +7,9 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod acting;
 mod anim;
+mod away;
 mod banter;
 mod brain;
 mod care;
@@ -18,6 +20,9 @@ mod draw;
 mod enhance;
 mod errand;
 mod eyes;
+mod figure;
+#[cfg(test)]
+mod figure_tests;
 mod flight;
 mod fx;
 mod glass;
@@ -36,6 +41,7 @@ mod paste;
 mod paws;
 mod pc;
 mod pet;
+mod school;
 mod senses;
 mod talk;
 mod study;
@@ -44,6 +50,9 @@ mod voice;
 mod when;
 mod writer;
 mod ws;
+mod zuma;
+mod zuma_eyes;
+mod zuma_hands;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -55,14 +64,16 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Media::timeBeginPeriod;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount};
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// how tall a frame is at 100 % display scale (72 px pixel-art frames shown x2, also at 150 %)
+/// how much room he takes at 100 % display scale, the tips of his ears included
 const HEIGHT_AT_96DPI: f32 = 108.0;
+/// from his feet to the top of his hood, of that
+const TALL: f32 = 0.86;
 
 enum Input {
     Down,
@@ -117,18 +128,6 @@ fn work_area_at(x: f32, y: f32) -> RECT {
     }
 }
 
-/// seconds since the user last used the mouse or keyboard
-fn user_idle() -> f32 {
-    unsafe {
-        let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
-        if GetLastInputInfo(&mut li).as_bool() {
-            GetTickCount().wrapping_sub(li.dwTime) as f32 / 1000.0
-        } else {
-            0.0
-        }
-    }
-}
-
 fn is_night() -> bool {
     let h = unsafe { GetLocalTime() }.wHour;
     !(7..22).contains(&h)
@@ -159,7 +158,7 @@ fn title_of(h: HWND) -> String {
     String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
 
-fn menu(hwnd: HWND, opens_folders: bool, watching: bool, talking: bool, dressed: bool, helps: bool, curious: bool, studying: bool) -> u32 {
+fn menu(hwnd: HWND, opens_folders: bool, watching: bool, talking: bool, dressed: bool, helps: bool, curious: bool, practises: bool, studying: bool) -> u32 {
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return 0 };
         let _ = AppendMenuW(m, MF_STRING, 20, w!("Talk to Momo..."));
@@ -172,6 +171,7 @@ fn menu(hwnd: HWND, opens_folders: bool, watching: bool, talking: bool, dressed:
         let _ = AppendMenuW(m, MF_STRING | if talking { MF_CHECKED } else { MF_UNCHECKED }, 24, w!("Momo talks out loud"));
         let _ = AppendMenuW(m, MF_STRING | if helps { MF_CHECKED } else { MF_UNCHECKED }, 26, w!("Momo helps by himself"));
         let _ = AppendMenuW(m, MF_STRING | if curious { MF_CHECKED } else { MF_UNCHECKED }, 30, w!("Momo asks what I'm doing"));
+        let _ = AppendMenuW(m, MF_STRING | if practises { MF_CHECKED } else { MF_UNCHECKED }, 31, w!("Momo practises while I'm away"));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(m, MF_STRING, 1, w!("Wave"));
         let _ = AppendMenuW(m, MF_STRING, 2, w!("Jump"));
@@ -448,11 +448,92 @@ fn selftest() {
         }
         return;
     }
+    if let Some(i) = std::env::args().position(|a| a == "--zuma-try") {
+        return zuma_hands::try_out(&std::env::args().skip(i + 1).collect::<Vec<_>>());
+    }
+    // --zuma FOLDER picture.png x,y ...: what he sees in pictures of the game, the frog looking at x,y
+    if std::env::args().any(|a| a == "--zuma") {
+        let a: Vec<String> = std::env::args().skip_while(|a| a != "--zuma").skip(1).collect();
+        let mut all = zuma_eyes::levels(std::path::Path::new(&a[0]));
+        println!("LEVELS {}", all.len());
+        let marks = zuma_eyes::Marks::new(std::path::Path::new(&a[0]));
+        for p in a[1..].chunks(2) {
+            let Ok(img) = image::open(&p[0]) else { continue };
+            let pic: Vec<u32> = img.to_rgb8().pixels().map(|p| (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32).collect();
+            let Some(l) = zuma_eyes::which(&all, &pic) else {
+                println!("PIC {} none", p[0]);
+                continue;
+            };
+            all[l].open();
+            let t0 = Instant::now();
+            let found = zuma_eyes::balls(&all[l], &pic);
+            let ms = t0.elapsed().as_secs_f32() * 1000.0;
+            let aim: Vec<f32> = p[1].split(',').filter_map(|v| v.parse().ok()).collect();
+            let looks = zuma_eyes::Frog::new(std::path::Path::new(&a[0])).and_then(|f| f.looks(&all[l], &pic));
+            println!("PIC {} {} {:?} {looks:.2?} aim {:.2},{:.2} {ms:.1}ms", p[0], all[l].name.replace(' ', "_"), zuma_eyes::mouth(&all[l], &pic, looks.unwrap_or((0.0, 1.0))), (aim[0] - all[l].frog.0) / 100.0, (aim[1] - all[l].frog.1) / 100.0);
+            for f in found {
+                let g = marks.as_ref().map(|m| m.on(&all[l], &pic, &f));
+                println!("B {} {} {} {g:?}", f.lane, f.s, f.colour);
+            }
+        }
+        return;
+    }
+    // --moves out.png [size] [name,name] [shots]: every move, a few moments of each, and what a picture costs
+    if std::env::args().any(|a| a == "--moves") {
+        let a: Vec<String> = std::env::args().skip_while(|a| a != "--moves").skip(1).collect();
+        let Some(out) = a.first() else { return };
+        let tall: f32 = a.get(1).and_then(|s| s.parse().ok()).unwrap_or(139.0);
+        let only: Vec<&str> = a.get(2).map(|s| s.split(',').collect()).unwrap_or_default();
+        let list: Vec<_> = anim::all(tall).into_iter().filter(|m| only.is_empty() || only.contains(&m.name.as_str())).collect();
+        let shots = a.get(3).and_then(|s| s.parse().ok()).unwrap_or(if only.is_empty() { 3 } else { 8 });
+        let (w, h) = ((tall * 1.7) as usize, (tall * 1.6) as usize);
+        let cols = shots * if only.is_empty() { 4 } else { 1 };
+        let rows = (list.len() * shots).div_ceil(cols);
+        let mut all = vec![0u8; cols * w * rows * h * 3];
+        let (mut spent, mut n) = (0.0, 0);
+        for (i, m) in list.iter().enumerate() {
+            let mut actor = acting::Actor::new();
+            let secs = m.duration().max(if m.looping { 1.6 } else { 0.0 });
+            for k in 0..shots {
+                let to = secs * (k as f32 + 0.6) / shots as f32;
+                let from = if k == 0 { -1.0 } else { secs * (k as f32 - 0.4) / shots as f32 };
+                let mut t = from;
+                while t < to {
+                    let side = m.view == anim::View::Side;
+                    let v = m.speed / (tall / (figure::TOP - figure::FEET));
+                    let name = if t < 0.0 { "idle" } else { m.name.as_str() };
+                    let pointer = if m.name == "watch_l" { (-6.0, 2.0) } else { (6.0, 2.0) };
+                    actor.update(1.0 / 60.0, &acting::Now { name, t: t.max(0.0), secs: m.duration(), side, facing: -1.0, speed: (-v, 0.0), pointer, rested: 9.0, ..Default::default() });
+                    t += 1.0 / 60.0;
+                }
+                let mut c = draw::Canvas::new(w, h);
+                let t0 = Instant::now();
+                let held = m.name == "held";
+                actor.draw(&mut c, (w as f32 * 0.5, if held { tall * 0.38 } else { h as f32 - tall * 0.12 }), tall, held, 0.0);
+                spent += t0.elapsed().as_secs_f32() * 1000.0;
+                n += 1;
+                let cell = i * shots + k;
+                for (j, p) in c.px.iter().enumerate() {
+                    let q = ((cell / cols * h + j / w) * cols * w + cell % cols * w + j % w) * 3;
+                    let rest = 255 - (p >> 24);
+                    for (d, sh, bg) in [(0, 16, 104), (1, 8, 92), (2, 0, 170)] {
+                        all[q + d] = ((p >> sh & 255) + bg * rest / 255).min(255) as u8;
+                    }
+                }
+            }
+            println!("{} {}", i, m.name);
+        }
+        println!("{:.2} ms a picture", spent / n as f32);
+        let _ = image::save_buffer(out, &all, (cols * w) as u32, (rows * h) as u32, image::ColorType::Rgb8);
+        return;
+    }
     // --scenes out.png: a moment of every scene, side by side
     if std::env::args().any(|a| a == "--scenes") {
         let Some(out) = std::env::args().skip_while(|a| a != "--scenes").nth(1) else { return };
-        let Ok((anims, unit)) = anim::load_all(HEIGHT_AT_96DPI * 1.5, false) else { return };
-        let body = anims.iter().find(|a| a.name == "idle").unwrap().anchor.1;
+        let body = HEIGHT_AT_96DPI * 1.5;
+        let (tall, unit) = (body * TALL, 2.0);
+        let anims = anim::all(tall);
+        let mut actor = acting::Actor::new();
         let (w, h, n) = (300usize, 260usize, fx::SCENES.len());
         let (cols, rows) = (8, n.div_ceil(8));
         let mut all = vec![0u8; cols * w * rows * h * 3];
@@ -469,7 +550,11 @@ fn selftest() {
             for _ in 0..170 {
                 f.tick(1.0 / 60.0, &at, false, false, true);
             }
-            c.draw(a.frame_at(0.4), &draw::Place { pivot: a.anchor, at: feet, sx: 1.0, sy: 1.0, rot: 0.0, nearest: true });
+            let now = acting::Now { name: step, secs: a.duration(), side: !front, facing: -1.0, rested: 9.0, ..Default::default() };
+            for j in 0..60 {
+                actor.update(1.0 / 60.0, &acting::Now { t: j as f32 / 60.0, ..now });
+            }
+            actor.draw(&mut c, feet, tall, false, 0.0);
             f.draw(&mut c, &at, (0.0, 0.0));
             for (j, p) in c.px.iter().enumerate() {
                 let (x, y) = (i % cols * w + j % w, i / cols * h + j / w);
@@ -512,6 +597,11 @@ fn selftest() {
                 let t = curious::pretend(exe, title, std::env::var_os("MOMO_FR").is_some()).unwrap_or_else(|| "(not his business)".into());
                 println!("{q}\n   [asks] {t}");
                 talk.push(("assistant".into(), t));
+                continue;
+            }
+            // ("school:20": he practises that long)
+            if let Some(n) = q.strip_prefix("school:").and_then(|n| n.parse().ok()) {
+                println!("{q}\n   {}", school::try_out(n));
                 continue;
             }
             // (MOMO_TALK: one talk, instead of a new one each time)
@@ -572,26 +662,25 @@ fn main() {
     let dpi = unsafe { GetDpiForSystem() } as f32 / 96.0;
     let soul = load_soul();
     let mut wearing = dressed(&soul);
-    let (mut anims, zoom) = match anim::load_all(HEIGHT_AT_96DPI * dpi, wearing) {
-        Ok(a) if !a.0.is_empty() => a,
-        Ok(_) => fail("No animations found. Run art/make_frames.py first."),
-        Err(e) => fail(&e),
-    };
+    let height = HEIGHT_AT_96DPI * dpi;
+    let tall = height * TALL;
+    let anims = anim::all(tall);
+    let mut actor = acting::Actor::new();
+    // (how big the little things around him are)
+    let zoom = (height / 72.0).round().max(1.0);
 
-    // canvas big enough for any frame, swung around, with room for the shadow below
-    // how tall he really stands (pixel art rounds the zoom to a whole number)
-    let height = anims.iter().find(|a| a.name == "idle").map(|a| a.anchor.1).unwrap_or(HEIGHT_AT_96DPI * dpi);
-    let pixel = anims.iter().any(|a| a.pixel);
-    let maxdim = anims.iter().flat_map(|a| a.frames.iter()).map(|f| f.w.max(f.h)).max().unwrap_or(200) as f32;
+    // canvas big enough for any pose, swung around, with room for the shadow below
+    let maxdim = height * 1.15;
     let cw = (maxdim * 2.0).ceil() as usize;
     // room above his feet for any pose, below for the shadow and his tail when he climbs
-    let ch = (maxdim * 1.75).ceil() as usize;
+    let ch = (maxdim * 1.95).ceil() as usize;
     let feet_in_canvas = ((cw as f32 / 2.0).round(), (ch as f32 - maxdim * 0.6).round());
 
     let (events_tx, events) = mpsc::channel();
     ws::start(events_tx);
     let (said_tx, said) = mpsc::channel();
     brain::start(said_tx);
+    school::start();
     let heard = voice::start();
 
     unsafe {
@@ -706,6 +795,8 @@ fn main() {
         let mut down_at: Option<(Instant, (f32, f32))> = None;
         let mut last_top = Instant::now();
         let frame = Duration::from_micros(16_667);
+        let (mut was_at, mut drawn) = ((start_x, wa.top as f32 - 20.0), 0u32);
+        let (mut was_in, mut was_origin) = ((0.0f32, 0.0f32, 0.0f32, 0.0f32), (0.0f32, 0.0f32));
         let mut msg = MSG::default();
         'run: loop {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -734,6 +825,9 @@ fn main() {
             let now = Instant::now();
             let dt = (now - last).as_secs_f32().min(0.05);
             last = now;
+            // asleep and nobody there: 20 looks around a second instead of 60
+            let napping = momo.asleep() && !momo.is_held() && errand.is_none() && !chat.open && away::secs() > 60.0;
+            let frame = if napping { frame * 3 } else { frame };
 
             let cur = cursor();
             let wa = work_area_at(momo.x, momo.y.max(0.0)); // above the screen counts as the screen below
@@ -762,7 +856,7 @@ fn main() {
                 ledges,
                 caret,
                 cursor: cur,
-                user_idle: user_idle(),
+                user_idle: away::secs(),
                 night: is_night(),
                 music: s.music,
                 beat: s.beat,
@@ -809,11 +903,11 @@ fn main() {
                     }
                     Input::Menu => {
                         // (read first: the notebook must be free again for what you choose)
-                        let (watch, talk, helps, curious) = {
+                        let (watch, talk, helps, curious, practises) = {
                             let st = brain::store();
-                            (st.watch, st.talk, st.helps, st.curious)
+                            (st.watch, st.talk, st.helps, st.curious, st.practises)
                         };
-                        match menu(hwnd, momo.soul.opens_folders, watch, talk, wearing, helps, curious, study.as_ref().is_some_and(|s| s.running())) {
+                        match menu(hwnd, momo.soul.opens_folders, watch, talk, wearing, helps, curious, practises, study.as_ref().is_some_and(|s| s.running())) {
                         24 => {
                             let on = {
                                 let mut st = brain::store();
@@ -851,6 +945,12 @@ fn main() {
                                 chat.show((momo.x, momo.y), height, false);
                                 chat.tell(&t);
                             }
+                        }
+                        31 => {
+                            let on = !brain::store().practises;
+                            let t = school::switch(on, tasks::in_french(chat.last_said()));
+                            chat.show((momo.x, momo.y), height, false);
+                            chat.tell(&t);
                         }
                         20 => {
                             chat.show((momo.x, momo.y), height, true);
@@ -954,7 +1054,7 @@ fn main() {
                     }
                     // Desktop Hub's look at the PC, every minute: is there something to say?
                     "pc" => {
-                        let calm = !chat.open && !chat.waiting && !s.video && s.typing < 0.3 && user_idle() < 90.0 && errand.is_none() && held.is_none() && study.is_none() && letter.is_none() && !momo.is_held() && !tasks::waiting() && !helps::waiting();
+                        let calm = !chat.open && !chat.waiting && !s.video && s.typing < 0.3 && away::secs() < 90.0 && errand.is_none() && held.is_none() && study.is_none() && letter.is_none() && !momo.is_held() && !tasks::waiting() && !helps::waiting();
                         if let Some(t) = calm.then(|| care::news(care::load(), tasks::in_french(chat.last_said()))).flatten() {
                             chat.show((momo.x, momo.y), height, false);
                             chat.reply(&t);
@@ -1049,14 +1149,12 @@ fn main() {
                 let want = dressed(&momo.soul);
                 if want != wearing {
                     wearing = want;
-                    if let Ok((a, _)) = anim::load_all(HEIGHT_AT_96DPI * dpi, want) {
-                        anims = a;
-                        momo.command("happy", None);
-                    }
+                    momo.command("happy", None);
                 }
             }
-            brain::IDLE_SECS.store(user_idle() as u32, std::sync::atomic::Ordering::Relaxed);
+            brain::IDLE_SECS.store(away::secs() as u32, std::sync::atomic::Ordering::Relaxed);
             brain::BUSY.store(gaming || s.video, std::sync::atomic::Ordering::Relaxed);
+            brain::GAME.store(gaming, std::sync::atomic::Ordering::Relaxed);
             // the app you are in and its title (switched off: not even that)
             if looked.elapsed() > Duration::from_secs(5) {
                 looked = Instant::now();
@@ -1064,7 +1162,7 @@ fn main() {
                 let class = class_of(f);
                 let ours = class.starts_with("Momo") || class.starts_with("DesktopHub") || matches!(&*class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "");
                 if !ours && brain::store().curious {
-                    curious::look(&pc::exe(f), &title_of(f), gaming && eyes::fullscreen(f), user_idle());
+                    curious::look(&pc::exe(f), &title_of(f), gaming && eyes::fullscreen(f), away::secs());
                 }
             }
             // his errand: the next bit of it, and what he says when it's done
@@ -1230,7 +1328,7 @@ fn main() {
                 }
             }
             // a timer runs out (also over a game: then only the island says so)
-            deeds::alarm_ends(user_idle());
+            deeds::alarm_ends(away::secs());
             if let Some(t) = deeds::rings() {
                 quiet_until = Instant::now() + Duration::from_secs(3);
                 ws::island("Momo", &t, "bell");
@@ -1370,9 +1468,9 @@ fn main() {
             // ideas of his own about your day: only when it's calm
             if helped.elapsed() > Duration::from_secs(20) {
                 helped = Instant::now();
-                let calm = !chat.open && !chat.waiting && !s.video && s.typing < 0.3 && user_idle() < 60.0 && errand.is_none() && held.is_none() && study.is_none() && letter.is_none() && !momo.is_held() && !tasks::waiting() && !care::waiting() && !eyes::fullscreen(GetForegroundWindow());
+                let calm = !chat.open && !chat.waiting && !s.video && s.typing < 0.3 && away::secs() < 60.0 && errand.is_none() && held.is_none() && study.is_none() && letter.is_none() && !momo.is_held() && !tasks::waiting() && !care::waiting() && !eyes::fullscreen(GetForegroundWindow());
                 let fr = tasks::in_french(chat.last_said());
-                if let Some(t) = calm.then(|| helps::news(fr).or_else(|| curious::news(fr))).flatten() {
+                if let Some(t) = calm.then(|| helps::news(fr).or_else(|| school::news(fr)).or_else(|| curious::news(fr))).flatten() {
                     chat.show((momo.x, momo.y), height, false);
                     chat.reply(&t);
                     spoke = Some(Instant::now());
@@ -1532,7 +1630,7 @@ fn main() {
                     if *oid == id {
                         // done with it: close it again, unless you started using it
                         let h = HWND(id as *mut _);
-                        if IsWindow(Some(h)).as_bool() && title_of(h) == *title && (GetForegroundWindow() != h || user_idle() > 10.0) {
+                        if IsWindow(Some(h)).as_bool() && title_of(h) == *title && (GetForegroundWindow() != h || away::secs() > 10.0) {
                             let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
                         }
                         opened = None;
@@ -1557,40 +1655,76 @@ fn main() {
 
             // draw
             let look = momo.look(&anims, &world);
-            let mut origin = (momo.x - feet_in_canvas.0, momo.y - feet_in_canvas.1);
-            if pixel {
-                origin = (origin.0.round(), origin.1.round());
+            let a = &anims[look.anim];
+            // how fast he really goes, in his own size
+            let px = tall / (figure::TOP - figure::FEET);
+            let v = ((look.at.0 - was_at.0) / px / dt.max(0.004), (was_at.1 - look.at.1) / px / dt.max(0.004));
+            was_at = look.at;
+            let jumped = v.0.abs() > 160.0 || v.1.abs() > 160.0;
+            let eyes = (look.at.0, look.at.1 - tall * 0.57);
+            let doing = acting::Now {
+                name: &a.name,
+                t: look.t,
+                secs: a.duration(),
+                side: a.view == anim::View::Side,
+                facing: momo.facing(),
+                speed: if jumped { (0.0, 0.0) } else { v },
+                pointer: ((cur.0 - eyes.0) / px, (eyes.1 - cur.1) / px),
+                rested: world.user_idle,
+                beat: world.beat && world.music > 0.3,
+                talking: voice::SPEAKING.load(std::sync::atomic::Ordering::Relaxed),
+                landed: momo.landed,
+                wall: look.wall,
+                edge: look.edge.map(|e| figure::FEET + e / px),
+                dressed: wearing,
+            };
+            actor.update(dt, &doing);
+            fx.mood(&a.name, look.t, dt, &spot);
+            // a new picture only when he visibly moved: 60 a second in your hand and in the air, 30 when
+            // busy, 20 when calm, 12 asleep.
+            // Between two, his window is only moved along.
+            drawn += 1;
+            let origin = ((momo.x - feet_in_canvas.0).round(), (momo.y - feet_in_canvas.1).round());
+            let within = (look.at.0 - origin.0, look.at.1 - origin.1, look.rot, look.shadow);
+            let lively = momo.is_held() || !momo.on_ground();
+            let shift = (within.0 - was_in.0).abs().max((within.1 - was_in.1).abs()).max((within.2 - was_in.2).abs() * tall).max((within.3 - was_in.3).abs() * 20.0);
+            let around = errand.is_some() || held.is_some() || fx.showing() || momo.below().is_some();
+            let same = !(actor.moved(px) || shift > 0.8 || around || drawn > 240);
+            let gap = if lively {
+                1
+            } else if napping {
+                3
+            } else if momo.asleep() {
+                5
+            } else if momo.idle() && !fx.showing() {
+                3
+            } else {
+                2
+            };
+            if same || drawn < gap {
+                if origin != was_origin {
+                    was_origin = origin;
+                    let _ = SetWindowPos(hwnd, None, origin.0 as i32, origin.1 as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                let spent = now.elapsed();
+                if spent < frame {
+                    std::thread::sleep(frame - spent);
+                }
+                continue;
             }
+            (drawn, was_in, was_origin) = (0, within, origin);
             canvas.clear();
             let sw = 46.0 * (height / 150.0) * (0.5 + 0.5 * look.shadow);
-            canvas.shadow(momo.x - origin.0, look.shadow_y - origin.1 - 2.0, sw, sw * 0.22, look.shadow * 0.9, if pixel { zoom } else { 0.0 });
-            let a = &anims[look.anim];
-            canvas.draw(
-                a.frame_at(look.t),
-                &draw::Place {
-                    pivot: look.pivot,
-                    // pixel art: whole canvas pixels, so each art pixel is an exact block
-                    at: if pixel {
-                        ((look.at.0 - origin.0).round(), (look.at.1 - origin.1).round())
-                    } else {
-                        (look.at.0 - origin.0, look.at.1 - origin.1)
-                    },
-                    sx: look.sx,
-                    sy: look.sy,
-                    rot: look.rot,
-                    nearest: pixel,
-                },
-            );
+            canvas.shadow(momo.x - origin.0, look.shadow_y - origin.1 - 2.0, sw, sw * 0.22, look.shadow * 0.9);
+            actor.draw(&mut canvas, (look.at.0 - origin.0, look.at.1 - origin.1), tall, momo.is_held(), look.rot);
             if let Some((e, _)) = &errand {
                 e.draw(&mut canvas, &look, a, origin, height);
             }
             if let Some(p) = &held {
                 p.draw(&mut canvas, &look, a, origin, height);
             }
-            // the top of his head, turned as he is
-            let (u, v) = ((a.grab.0 - look.pivot.0) * look.sx, (a.grab.1 - look.pivot.1) * look.sy);
-            let (sn, cs) = look.rot.sin_cos();
-            spot = fx::Spot { feet: look.at, head: (look.at.0 + u * cs - v * sn, look.at.1 + u * sn + v * cs), side: momo.side(&look), body: height };
+            // the top of his head, as it was just drawn
+            spot = fx::Spot { feet: look.at, head: (actor.head.0 + origin.0, actor.head.1 + origin.1), side: momo.side(&look), body: height };
             if let Some(y) = momo.below() {
                 canvas.cut(y - origin.1);
             } else if momo.behind().is_none() {
@@ -1640,10 +1774,4 @@ fn main() {
     }
 }
 
-fn fail(msg: &str) -> ! {
-    unsafe {
-        let text: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
-        MessageBoxW(None, PCWSTR(text.as_ptr()), w!("Momo"), MB_ICONERROR);
-    }
-    std::process::exit(1)
-}
+

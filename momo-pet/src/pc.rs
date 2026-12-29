@@ -378,22 +378,69 @@ fn windows() -> Vec<Win> {
     v
 }
 
+/// A game (or something as heavy) is running: one that fills the screen, or any program that
+/// holds more than 4 GB, wherever its window is. Looked up every two seconds at most.
+pub fn game_on() -> bool {
+    use std::time::{Duration, Instant};
+    static LAST: std::sync::Mutex<Option<(Instant, bool)>> = std::sync::Mutex::new(None);
+    let mut l = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, v)) = l.filter(|l| l.0.elapsed() < Duration::from_secs(2)) {
+        return v;
+    }
+    // (with a taskbar that hides, any maximized window covers the screen: that is no game)
+    let front = unsafe { GetForegroundWindow() };
+    let v = crate::eyes::fullscreen(front) && !unsafe { IsZoomed(front) }.as_bool() || heaviest() > 4 << 30;
+    *l = Some((Instant::now(), v));
+    v
+}
+
+/// The memory of the program that holds the most.
+fn heaviest() -> usize {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    let mut most = 0;
+    unsafe {
+        let Ok(all) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return 0 };
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(all, &mut e).is_ok();
+        while more {
+            // (his own bigger brain, while he answers, is no game)
+            let name = String::from_utf16_lossy(&e.szExeFile);
+            if let Some(p) = (!name.starts_with("llama-completion")).then(|| OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, e.th32ProcessID).ok()).flatten() {
+                let mut m = PROCESS_MEMORY_COUNTERS::default();
+                if K32GetProcessMemoryInfo(p, &mut m, std::mem::size_of_val(&m) as u32).as_bool() {
+                    most = most.max(m.WorkingSetSize);
+                }
+                let _ = CloseHandle(p);
+            }
+            more = Process32NextW(all, &mut e).is_ok();
+        }
+        let _ = CloseHandle(all);
+    }
+    most
+}
+
 pub fn exe(h: HWND) -> String {
+    program(h).and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_default()
+}
+
+pub fn program(h: HWND) -> Option<std::path::PathBuf> {
     use windows::Win32::System::Threading::*;
     let mut pid = 0;
     let mut buf = [0u16; 512];
     let mut n = buf.len() as u32;
     unsafe {
         GetWindowThreadProcessId(h, Some(&mut pid));
-        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return None };
         let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n).is_ok();
         let _ = CloseHandle(p);
         if !ok {
-            return String::new();
+            return None;
         }
     }
-    let path = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..n as usize]));
-    path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+    Some(std::path::PathBuf::from(String::from_utf16_lossy(&buf[..n as usize])))
 }
 
 /// What an app calls itself: the end of its title ("notes.txt - Notepad"), else its program.
@@ -542,5 +589,14 @@ mod tests {
         assert_eq!((list_name("my chill playlist"), list_name("la playlist du matin")), ("chill".into(), "du matin".into()));
         assert!(matches!(place("tile", &["no such app at all".into()], false), Said::Now(_)));
         assert!(matches!(close("no such app at all", false), Said::Now(_)));
+    }
+
+    /// (qemu, a browser: not a game; what holds the most is found, and quickly)
+    #[test]
+    fn sees_what_is_heavy() {
+        let t0 = std::time::Instant::now();
+        let m = super::heaviest();
+        println!("heaviest {} MB in {:?}", m >> 20, t0.elapsed());
+        assert!(m > 20 << 20 && t0.elapsed().as_millis() < 500);
     }
 }

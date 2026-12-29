@@ -39,8 +39,7 @@ impl Canvas {
     }
 
     /// soft shadow on the ground under him
-    /// `block` > 0: pixel-art shadow, hard edged, in blocks of that many screen pixels
-    pub fn shadow(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, strength: f32, block: f32) {
+    pub fn shadow(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, strength: f32) {
         if strength <= 0.01 || rx < 1.0 {
             return;
         }
@@ -50,22 +49,14 @@ impl Canvas {
         let y1 = ((cy + ry).ceil().min(self.h as f32 - 1.0)) as usize;
         for y in y0..=y1 {
             for x in x0..=x1 {
-                let (mut px, mut py) = (x as f32 + 0.5, y as f32 + 0.5);
-                if block > 0.0 {
-                    px = ((px - cx) / block).floor() * block + block * 0.5 + cx;
-                    py = ((py - cy) / block).floor() * block + block * 0.5 + cy;
-                }
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
                 let dx = (px - cx) / rx;
                 let dy = (py - cy) / ry;
                 let d = dx * dx + dy * dy;
                 if d >= 1.0 {
                     continue;
                 }
-                let a = if block > 0.0 {
-                    (strength * 70.0) as u32
-                } else {
-                    ((1.0 - d) * (1.0 - d) * strength * 90.0) as u32
-                };
+                let a = ((1.0 - d) * (1.0 - d) * strength * 90.0) as u32;
                 // shadow tint: a dark warm brown, premultiplied
                 self.px[y * self.w + x] = a << 24 | (a * 30 / 255) << 16 | (a * 18 / 255) << 8 | (a * 20 / 255);
             }
@@ -147,7 +138,7 @@ fn sample(f: &Frame, x: f32, y: f32) -> u32 {
 }
 
 #[inline]
-fn over(s: u32, d: u32) -> u32 {
+pub fn over(s: u32, d: u32) -> u32 {
     let ia = 255 - (s >> 24);
     if ia == 0 {
         return s;

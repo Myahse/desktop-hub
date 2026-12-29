@@ -1,11 +1,11 @@
 # Momo pet
 
-Momo, the red panda, living on the Windows desktop. A small native Rust app (no web page
+Momo, a little character in a red panda outfit, living on the Windows desktop. A small native Rust app (no web page
 inside): one see-through, always-on-top window that walks around with him.
 
-- **Your Momo**: the red panda from your own pixel art (`art/reference/momo_ref.gif` and
-  `momo_sheet.webp`), rebuilt on a clean pixel grid (80 × 72 frames, one colour per pixel), shown
-  at a whole-number zoom (×2) so every pixel stays sharp.
+- **Alive, not a flip-book**: a small 3D character in a red panda outfit, drawn live by the
+  processor alone (no graphics card, no web page). It breathes, blinks, looks at your pointer, and
+  its ears, hair, hem and tail lag behind and settle by themselves.
 - **Lives on the desktop**: walks along the taskbar, idles and breathes, blinks, waves when your
   pointer comes close, chases it when it zooms by low, loves being petted (pointer resting on
   him), hops, dances, naps when you are away (click to wake him).
@@ -56,6 +56,12 @@ shows it, "forget what I told you" or *Clear chat* erases it. He gets only what
 has to do with your sentence, never the whole talk: with more he mixes things up. Answers that repeat,
 echo you or make no sense are thrown away and he tries once more. Names, dates and numbers he offers to look up.
 
+**A bigger brain, if you want one**: with `Qwen3.5-9B-Q4_K_M.gguf` (5.7 GB, huggingface.co/unsloth) and llama.cpp's
+`win-vulkan-x64` build (b13747) in `%LOCALAPPDATA%\MomoPet\writer\big`, he talks with that one, on the graphics card: it follows a
+whole talk, explains and does sums, in about 6 seconds. It needs 9 GB free on the card, is loaded only while he answers,
+and gives way to games: none is started beside a game (a full screen, Desktop Hub's game signal, or a program holding
+more than 4 GB), and one that is answering is stopped when a game comes. The small brain answers then.
+
 **How it is made** (`brain/`): `sentences.py` makes up training sentences, `train.py` trains (two small
 GRU layers over pieces of words) and writes `momo.brain`, `exam.txt` is 221 sentences written by hand
 that are never trained on; `cargo test` makes the Rust side pass that same exam. To train it again:
@@ -66,6 +72,12 @@ that are never trained on; `cargo test` makes the Rust side pass that same exam.
 bin, sleep, restart and shutdown (what can't be taken back waits for a yes). `src/order.rs` cuts a
 sentence into several orders, knows "again" and "same for ...", and keeps the words you teach him in
 `%APPDATA%\MomoPet\learned.json`.
+
+**He learns while you're away** (`src/school.rs`). Ten minutes alone, plugged in, no game open and the PC calm: he
+goes over the words you taught him (only the last layer of his brain moves, `practise` in `src/mind.rs`; it is kept
+only if his exams go as well as before, give or take one question in some 500) and plays practice Zuma, keeping a new
+way of playing only if it wins again in games he hasn't seen. At most a quarter of an hour a day, one gentle thread,
+no internet. Ask "what did you learn?", say "go practise", or switch it off in his menu.
 
 - **Talk to him**: click Momo (or right-click > *Talk to Momo...*). A small light pill opens beside
   him; type, Enter sends, and his answer takes the place of your line. Type again to answer him, Up and
@@ -133,6 +145,10 @@ sentence into several orders, knows "again" and "same for ...", and keeps the wo
   choices opens. Pictures, sound, video, PDF and text recognition are Windows' own; the cut-out uses
   u2netp (Apache-2.0, `src/cutout.onnx`, inside the program) through Windows ML. Results are new files. A folder can also be
   tidied: he says what he would do and asks first (`tidy_this` in `src/tasks.rs`).
+- **Zuma** (`src/zuma*.rs`): "play Zuma" with your own Zuma Deluxe. `zuma_eyes.rs` reads the levels from the
+  game's folder (nothing of the game is copied here) and finds the balls in a picture of its window;
+  `zuma.rs` chooses the shot; `zuma_hands.rs` looks and clicks, in that window only. Practice on the real
+  levels: `ZUMA=<game folder> cargo test plays_the_real_levels -- --ignored --nocapture`.
 - **Study mode** (`src/study.rs`): he sits on a clock and closes what you chose to stay away from. It
   looks at the address and title of the window in front only while it runs. "Can I take a break?" has to
   be earned (`may_rest`): five minutes in which nothing is closed.
@@ -180,34 +196,26 @@ this PC). Only one Momo runs at a time.
 
 | What | File |
 |---|---|
-| Your reference art | `art/reference/` |
-| Rebuild a reference frame on a clean pixel grid (shared palette, one colour per pixel) | `art/pixel/trace.py` |
-| Cut the sprite sheet into single sprites (background removed) | `art/pixel/sheet_cut.py` |
-| Build every animation + `anim.json` (and the names the behaviour uses) | `art/pixel/build_anims.py` |
-| Frames per animation | `art/anims/<name>/` |
+| The character: body, outfit, face, colours, bones, and what it holds (glasses, guitar, cup...) | `art/model/character.py` |
+| Write it as `figure.bin` (570 KB, built into the app) | `art/model/export.py` |
+| Look at it in Blender's own light | `art/model/look.py` |
+| Skeleton, light and drawing | `src/figure.rs` |
+| Every move, breathing, blinking, looking, springs | `src/acting.rs` |
+| Names and lengths of the moves | `src/anim.rs` |
 | The app: window, mouse, drawing | `src/main.rs`, `src/draw.rs` |
 | What he notices on the computer | `src/senses.rs` |
 | His brain: personality, moods, goals, route through windows, physics | `src/pet.rs` |
 
-Rebuild the frames (Python 3 with Pillow and NumPy):
+After changing the character (Blender 5), then build the app again:
 
 ```powershell
-python art\pixel\build_anims.py     # also writes art/pixel/anims_preview.png
+blender -b --factory-startup -P art\model\export.py
 ```
 
-Animations: idle, blink, happy, walk, run, crouch / air / land (jump), sit, lie_down, sleep,
-wave, play (paw), hurt. Extras drawn on top of your frames (never redrawing him, `art/pixel/extras.py`, eyes found
-automatically in each frame): *bop* / *bop_cool* (nodding his head to the music, with or without
-sunglasses), *guitar* / *guitar_cool* (strumming, nodding, notes coming out), *read* (round
-glasses: when you type or watch a video), *dance* (your happy frames + nodding + notes),
-*surprised* (head jerks up, a "!"), *love* (hearts, when petted), *dizzy* (stars going round),
-*think* (a "?"), *teeter* (a drop of sweat at a window edge), *listen* (headphones, nodding),
-*eat* (a bamboo snack), *coffee* (a steaming mug, keeping you company while you type).
-Right-click > *Play guitar* / *Glasses on* / *Headphones* / *Bamboo snack* / *Coffee break*.
-Transitions keep him coherent: *settle* (the landing frames: crouched
-sideways -> sitting facing you) after every walk, *rise* (the same, backwards) before every
-walk, *wake* (lying down, backwards), so he never snaps between side view and front view. Older experiments (code-drawn Momo) are in `art/pixel/momo.py`,
-`hand.py`, `momo2.py`, unused.
+`momo-pet.exe --selftest --moves out.png` draws every move side by side and says what one picture
+costs. A new picture is only made when the body visibly moved: 60 a second while you hold it, 30 while
+busy, 20 when calm, 12 asleep. The first Momo, in pixel art, is still in `art/reference`, `art/pixel`
+and `art/anims`, unused.
 
 ## Talking to Momo (for widget_desktop)
 

@@ -170,8 +170,86 @@ pub fn talk(system: &str, turns: &[(bool, String)], most: usize, heat: f32) -> R
     run(p, most, heat, seed, 45, false)
 }
 
+/// The bigger brain (Qwen3.5 9B on the graphics card), in a folder of its own: used when it is
+/// there, the card has room for it and no game runs. The small one does it otherwise.
+const BIG: (&str, u64) = ("Qwen3.5-9B-Q4_K_M.gguf", 5_680_522_464);
+/// what it needs of the graphics card, with something to spare
+const CARD: u64 = 9 << 30;
+
+/// (its folder, and the engine's name for the card)
+fn big() -> Option<(PathBuf, String)> {
+    let d = dir()?.join("big");
+    let there = d.join(EXE).is_file() && std::fs::metadata(d.join(BIG.0)).is_ok_and(|m| m.len() == BIG.1);
+    if !there || in_the_way() {
+        return None;
+    }
+    let (free, name) = card();
+    let dev = device(&d, &name).filter(|_| free >= CARD)?;
+    Some((d, dev))
+}
+
+/// "Vulkan1" for "NVIDIA GeForce …": left alone, the engine takes the first one, often the slow
+/// graphics inside the processor. Asked once.
+fn device(d: &std::path::Path, card: &str) -> Option<String> {
+    static DEV: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    DEV.get_or_init(|| {
+        let o = Command::new(d.join(EXE)).current_dir(d).arg("--list-devices").stdin(Stdio::null()).creation_flags(NO_WINDOW).output().ok()?;
+        let all = [o.stdout, o.stderr].concat();
+        named(&String::from_utf8_lossy(&all), card)
+    })
+    .clone()
+}
+
+fn named(list: &str, card: &str) -> Option<String> {
+    list.lines().filter_map(|l| l.trim().split_once(": ")).find(|(id, n)| !card.is_empty() && !id.contains(' ') && n.starts_with(card)).map(|(id, _)| id.to_string())
+}
+
+/// The bigger brain would answer now.
+pub fn strong() -> bool {
+    big().is_some()
+}
+
+/// A game is on: the graphics card is the game's.
+fn in_the_way() -> bool {
+    crate::brain::GAME.load(Ordering::Relaxed) || crate::pc::game_on()
+}
+
+/// The best graphics card: how much of it is free for us, in bytes, and its name.
+pub fn card() -> (u64, String) {
+    use windows::core::Interface;
+    use windows::Win32::Graphics::Dxgi::*;
+    let mut most = (0, String::new());
+    unsafe {
+        let Ok(f) = CreateDXGIFactory1::<IDXGIFactory1>() else { return most };
+        let mut i = 0;
+        while let Ok(a) = f.EnumAdapters1(i) {
+            i += 1;
+            let mut m = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+            let Ok(d) = a.GetDesc1() else { continue };
+            let name = String::from_utf16_lossy(&d.Description).trim_end_matches('\0').trim().to_string();
+            if let Ok(a) = a.cast::<IDXGIAdapter3>() {
+                if a.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut m).is_ok() {
+                    most = most.max((m.Budget.saturating_sub(m.CurrentUsage).min(d.DedicatedVideoMemory as u64), name));
+                }
+            }
+        }
+    }
+    most
+}
+
 fn run(p: String, most: usize, heat: f32, seed: u32, secs: u64, stops: bool) -> Result<String, String> {
+    if let Some((d, dev)) = big() {
+        match run_with(&d, Some(&dev), &p, most, heat, seed, secs, stops) {
+            Err(e) if e != "stopped" => {} // (a game came, or it wouldn't start: the small one)
+            r => return r,
+        }
+    }
     let d = dir().filter(|_| ready()).ok_or("not here")?;
+    run_with(&d, None, &p, most, heat, seed, secs, stops)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_with(d: &std::path::Path, big: Option<&str>, p: &str, most: usize, heat: f32, seed: u32, secs: u64, stops: bool) -> Result<String, String> {
     let mut free = windows::Win32::System::SystemInformation::MEMORYSTATUSEX { dwLength: std::mem::size_of::<windows::Win32::System::SystemInformation::MEMORYSTATUSEX>() as u32, ..Default::default() };
     unsafe {
         let _ = windows::Win32::System::SystemInformation::GlobalMemoryStatusEx(&mut free);
@@ -181,13 +259,14 @@ fn run(p: String, most: usize, heat: f32, seed: u32, secs: u64, stops: bool) -> 
     }
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let f = std::env::temp_dir().join(format!("momo-{}-{}.txt", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-    std::fs::write(&f, &p).map_err(|e| e.to_string())?;
+    std::fs::write(&f, p).map_err(|e| e.to_string())?;
     let room = (p.len() / 2 + most * 2 + 256).next_multiple_of(1024).clamp(2048, 16384);
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     let child = Command::new(d.join(EXE))
-        .current_dir(&d)
+        .current_dir(d)
         .arg("-m")
-        .arg(d.join(MODEL.0))
+        .arg(d.join(if big.is_some() { BIG.0 } else { MODEL.0 }))
+        .args(big.map(|dev| ["-ngl", "99", "-dev", dev]).into_iter().flatten())
         .args(["-no-cnv", "--simple-io", "--no-display-prompt", "--no-warmup", "-f"])
         .arg(&f)
         .args(["-c", &room.to_string(), "-t", &(cores / 2).clamp(2, 8).to_string(), "--temp", &heat.to_string(), "--seed", &seed.to_string(), "-n", &(most * 2).to_string()])
@@ -215,6 +294,11 @@ fn run(p: String, most: usize, heat: f32, seed: u32, secs: u64, stops: bool) -> 
             break if s.success() { Ok(()) } else { Err("it stopped".to_string()) };
         }
         let stop = stops && STOP.load(Ordering::SeqCst);
+        if big.is_some() && in_the_way() {
+            let _ = child.kill();
+            let _ = child.wait();
+            break Err("a game".into());
+        }
         if stop || t0.elapsed() > Duration::from_secs(secs) {
             let _ = child.kill();
             let _ = child.wait();
@@ -770,6 +854,14 @@ pub fn sum_up(page: &str, fr: bool) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn takes_the_real_graphics_card() {
+        let l = "Available devices:\n  Vulkan0: Intel(R) Graphics (18339 MiB, 17571 MiB free)\n  Vulkan1: NVIDIA GeForce RTX 5080 Laptop GPU (16003 MiB, 15235 MiB free)";
+        assert_eq!(named(l, "NVIDIA GeForce RTX 5080 Laptop GPU").as_deref(), Some("Vulkan1"));
+        assert_eq!(named(l, "AMD Radeon"), None);
+        println!("{:?}", card());
+    }
 
     #[test]
     fn watches_over_your_words() {
