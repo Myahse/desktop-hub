@@ -163,13 +163,21 @@ impl Popover {
             left += 26.0;
         }
         let text_area = D2D_RECT_F { left, right: area.right - 12.0, ..area };
+        // longer than the field: show its end, where you type
+        let room = text_area.right - left - 4.0;
+        let mut shown = self.input.clone();
+        if gfx.text_width(&shown, 13.0, 400) > room {
+            let starts: Vec<usize> = self.input.char_indices().map(|(i, _)| i).collect();
+            let cut = starts.partition_point(|&i| gfx.text_width(&self.input[i..], 13.0, 400) > room);
+            shown = self.input[starts.get(cut).copied().unwrap_or(self.input.len())..].to_string();
+        }
         if self.input.is_empty() {
             Self::text(gfx, dc, placeholder, text_area, 13.0, 400, false, fade(th.text, 0.5));
         } else {
-            Self::text(gfx, dc, &self.input, text_area, 13.0, 400, false, th.text);
+            Self::text(gfx, dc, &shown, text_area, 13.0, 400, false, th.text);
         }
         if focus && (self.caret_since.elapsed().as_millis() / 530) % 2 == 0 {
-            let w = if self.input.is_empty() { 0.0 } else { gfx.text_width(&self.input, 13.0, 400) };
+            let w = if shown.is_empty() { 0.0 } else { gfx.text_width(&shown, 13.0, 400) };
             let x = (left + w + 1.0).min(text_area.right);
             let h = area.bottom - area.top;
             Self::fill(gfx, dc, rect(x, area.top + h * 0.25, 1.5, h * 0.5), 0.5, th.text);
@@ -199,7 +207,7 @@ impl Popover {
             let selected = ctx.selected == i;
             if row.armed.is_some() {
                 Self::fill(gfx, dc, r, 10.0, (255, 69, 58, 0.9));
-            } else if selected || self.is_hover(action) {
+            } else if selected {
                 Self::fill(gfx, dc, r, 10.0, fade(self.th.accent, 0.26));
             }
             let ink = if row.armed.is_some() { (255, 255, 255, 1.0) } else { self.th.text };

@@ -29,11 +29,28 @@ const MAX_HITS: usize = 8;
 const MAX_DEPTH: usize = 6;
 
 static INDEX: Mutex<Option<(Instant, Vec<Entry>)>> = Mutex::new(None);
+/// Only one thread reads the app list at a time.
+static BUILD: Mutex<()> = Mutex::new(());
 static ICONS: Mutex<Option<HashMap<PathBuf, Option<String>>>> = Mutex::new(None);
 
 /// For the native taskbar's search (called from a worker thread).
 pub fn search_now(query: &str) -> Vec<AppHit> {
     search(query)
+}
+
+/// The hits right away, from what is in memory (an icon may still be missing).
+/// None: the app list was not read yet.
+pub fn quick(query: &str) -> Option<Vec<AppHit>> {
+    let query = query.trim().to_lowercase();
+    let guard = INDEX.try_lock().ok()?;
+    let best = best(&guard.as_ref()?.1, &query);
+    let icons = ICONS.try_lock().ok();
+    Some(best.into_iter().map(|e| hit(e, |p| icons.as_ref().and_then(|g| g.as_ref()?.get(p).cloned().flatten()))).collect())
+}
+
+/// Reads the app list if it is missing or old (from a worker thread).
+pub fn warm() {
+    let _ = index();
 }
 
 #[tauri::command]
@@ -94,13 +111,19 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<Entry>) {
     }
 }
 
+fn fresh() -> Option<Vec<Entry>> {
+    let guard = INDEX.lock().ok()?;
+    guard.as_ref().filter(|(at, _)| at.elapsed() < INDEX_TTL).map(|(_, entries)| entries.clone())
+}
+
 fn index() -> Vec<Entry> {
-    if let Ok(guard) = INDEX.lock() {
-        if let Some((at, entries)) = guard.as_ref() {
-            if at.elapsed() < INDEX_TTL {
-                return entries.clone();
-            }
-        }
+    if let Some(entries) = fresh() {
+        return entries;
+    }
+    let _one = BUILD.lock();
+    // (another thread may have read it meanwhile)
+    if let Some(entries) = fresh() {
+        return entries;
     }
     let mut entries = Vec::new();
     for root in roots() {
@@ -130,7 +153,7 @@ fn index() -> Vec<Entry> {
 }
 
 /// Lower is better; None means no match.
-fn score(name: &str, query: &str) -> Option<u32> {
+pub fn score(name: &str, query: &str) -> Option<u32> {
     if name == query {
         return Some(0);
     }
@@ -158,40 +181,69 @@ fn score(name: &str, query: &str) -> Option<u32> {
 }
 
 fn icon(path: &Path) -> Option<String> {
-    if let Ok(mut guard) = ICONS.lock() {
-        let cache = guard.get_or_insert_with(HashMap::new);
-        if let Some(hit) = cache.get(path) {
-            return hit.clone();
-        }
-        let p = path.to_string_lossy();
-        let found = if p.starts_with("shell:") {
-            crate::desktop_icons::store_app_icon(&p, 48)
-        } else {
-            crate::taskbar_apps::file_icon_data_uri_sized(&p, 32)
-        };
-        cache.insert(path.to_path_buf(), found.clone());
-        return found;
+    if let Some(hit) = ICONS.lock().ok()?.get_or_insert_with(HashMap::new).get(path) {
+        return hit.clone();
     }
-    None
+    // (read without holding the lock: this can take a while)
+    let p = path.to_string_lossy();
+    let found = if p.starts_with("shell:") {
+        crate::desktop_icons::store_app_icon(&p, 48)
+    } else {
+        crate::taskbar_apps::file_icon_data_uri_sized(&p, 32)
+    };
+    ICONS.lock().ok()?.get_or_insert_with(HashMap::new).insert(path.to_path_buf(), found.clone());
+    found
 }
 
 fn search(query: &str) -> Vec<AppHit> {
     let query = query.trim().to_lowercase();
+    best(&index(), &query).into_iter().map(|e| hit(e, icon)).collect()
+}
+
+/// The entries that match best, best first.
+fn best(entries: &[Entry], query: &str) -> Vec<Entry> {
     if query.is_empty() {
         return Vec::new();
     }
-    let mut hits: Vec<(u32, Entry)> = index()
-        .into_iter()
-        .filter_map(|entry| score(&entry.lower, &query).map(|s| (s, entry)))
-        .collect();
+    let mut hits: Vec<(u32, &Entry)> = entries.iter().filter_map(|e| score(&e.lower, query).map(|s| (s, e))).collect();
     hits.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.name.len().cmp(&b.1.name.len())));
-    hits.into_iter()
-        .take(MAX_HITS)
-        .map(|(_, entry)| AppHit {
-            icon: icon(&entry.path),
-            name: entry.name,
-            path: entry.path.to_string_lossy().to_string(),
-        })
-        .collect()
+    hits.into_iter().take(MAX_HITS).map(|(_, e)| e.clone()).collect()
 }
 
+fn hit(entry: Entry, icon: impl Fn(&Path) -> Option<String>) -> AppHit {
+    AppHit { icon: icon(&entry.path), name: entry.name, path: entry.path.to_string_lossy().to_string() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn best_match_comes_first() {
+        let e = |n: &str| Entry { name: n.into(), lower: n.to_lowercase(), path: PathBuf::from(n) };
+        let list = [e("Barcode Reader"), e("Visual Studio Code"), e("Code"), e("Codecademy")];
+        let names = |q: &str| best(&list, q).into_iter().map(|e| e.name).collect::<Vec<_>>();
+        assert_eq!(names("code"), ["Code", "Codecademy", "Visual Studio Code", "Barcode Reader"]);
+        assert_eq!(names("vsc"), ["Visual Studio Code"]);
+        assert!(names("").is_empty() && names("zzz").is_empty());
+    }
+
+    /// How long typing waits, with the real lists of this PC: `cargo test --lib typing_time -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn typing_time() {
+        let t = Instant::now();
+        let games = crate::gamer::library().len();
+        println!("reading {games} games: {:?}", t.elapsed());
+        let t = Instant::now();
+        println!("no app list yet: {:?} in {:?}", quick("co").map(|h| h.len()), t.elapsed());
+        let t = Instant::now();
+        warm();
+        println!("reading the apps: {:?}", t.elapsed());
+        for q in ["c", "co", "cod", "code"] {
+            let t = Instant::now();
+            let (a, g) = (quick(q).map_or(0, |h| h.len()), crate::gamer::find(q).len());
+            println!("typing {q:?}: {a} apps, {g} games in {:?}", t.elapsed());
+        }
+    }
+}

@@ -79,7 +79,7 @@ impl Popover {
             let ink = if row.armed.is_some() { (255, 255, 255, 1.0) } else { self.th.text };
             if row.armed.is_some() {
                 Self::fill(gfx, dc, r, 10.0, (255, 69, 58, 0.9));
-            } else if ctx.selected == i || self.is_hover(action) {
+            } else if ctx.selected == i {
                 Self::fill(gfx, dc, r, 10.0, fade(self.th.accent, 0.26));
             }
             match (&row.bitmap, row.svg) {

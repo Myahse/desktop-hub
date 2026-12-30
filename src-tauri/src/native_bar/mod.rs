@@ -1019,6 +1019,13 @@ mod imp {
         search_selected: usize,
         search_armed: Option<usize>,
         search_seq: u64,
+        /// What the search lists now: made when something changes, not for every picture.
+        search_list: Vec<chips::SearchItem>,
+        /// No app hits for this text yet; Enter pressed meanwhile waits for them.
+        search_waiting: bool,
+        search_enter: bool,
+        /// Where the mouse was at the last key: rows moving under a still mouse choose nothing.
+        search_mouse: (i32, i32),
         /// The window that had the keyboard before a popover's text field took it.
         focus_return: isize,
         scale: f32,
@@ -2533,7 +2540,7 @@ mod imp {
                     let Some(p) = self.popover.as_mut() else { return Some(LRESULT(0)) };
                     let hover = p.hit(x, y);
                     if let Some(Action::SearchRun(i)) = hover.and_then(|h| p.action(h)) {
-                        if self.search_selected != i {
+                        if self.search_selected != i && self.search_mouse != chips::mouse_at() {
                             self.search_selected = i;
                             self.search_armed = None;
                         }
@@ -4185,6 +4192,10 @@ mod imp {
                 search_selected: 0,
                 search_armed: None,
                 search_seq: 0,
+                search_list: Vec::new(),
+                search_waiting: false,
+                search_enter: false,
+                search_mouse: (0, 0),
                 start_apps: Vec::new(),
                 start_groups: Vec::new(),
                 start_loading: false,

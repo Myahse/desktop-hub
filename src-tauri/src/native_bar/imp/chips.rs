@@ -3,7 +3,7 @@
 
 use super::popover::{events_upcoming, relative_day_label, Action, Kind, SearchRow, Tile, QUICK_TILES, SEARCH_MAX};
 use super::*;
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicU32, AtomicU64};
 use tauri_plugin_opener::OpenerExt;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP};
 use windows::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, WM_CHAR, WM_KEYDOWN};
@@ -23,6 +23,32 @@ static BRIGHT_BUSY: AtomicBool = AtomicBool::new(false);
 /// The Start menu's apps with their icons (data URIs), loaded on a worker.
 static START_IN: Mutex<Option<Vec<(crate::desktop_icons::InstalledApp, Option<String>)>>> = Mutex::new(None);
 static SEARCH_IN: Mutex<Option<(u64, Vec<crate::app_search::AppHit>)>> = Mutex::new(None);
+/// The newest query: a worker for an older one stops.
+static SEARCH_LATEST: AtomicU64 = AtomicU64::new(0);
+/// The app and game lists are being read, and were just read.
+static WARMING: AtomicBool = AtomicBool::new(false);
+static WARMED: AtomicBool = AtomicBool::new(false);
+
+/// Where the mouse is on the screen.
+pub(super) fn mouse_at() -> (i32, i32) {
+    let mut p = windows::Win32::Foundation::POINT::default();
+    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) };
+    (p.x, p.y)
+}
+
+/// Reads the app and game lists in the background, so typing never waits for them.
+fn warm_search() {
+    if WARMING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        crate::app_search::warm();
+        let _ = crate::gamer::library();
+        WARMED.store(true, Ordering::SeqCst);
+        WARMING.store(false, Ordering::SeqCst);
+        post(WM_APP_WAKE);
+    });
+}
 /// The volume to apply (f32 bits); a worker applies the latest one.
 static VOLUME_TARGET: AtomicU32 = AtomicU32::new(u32::MAX);
 static VOLUME_BUSY: AtomicBool = AtomicBool::new(false);
@@ -370,7 +396,7 @@ impl Bar {
     pub(super) fn click_chip(&mut self, hit: Hit) {
         let r = &self.rects;
         let (kind, anchor, rows) = match hit {
-            Hit::Search => (Kind::Search, r.search, self.search_items().len()),
+            Hit::Search => (Kind::Search, r.search, 0),
             Hit::Calendar => (Kind::Calendar, r.calendar, 0),
             Hit::System => (Kind::System, r.system, self.stats.as_ref().map(Popover::system_rows).unwrap_or(1)),
             Hit::Volume => (Kind::Volume, r.volume, self.outputs.len()),
@@ -391,7 +417,7 @@ impl Bar {
             return;
         }
         if self.open_popover(kind, anchor, rows) && kind == Kind::Search {
-            self.search_selected = 0;
+            self.search_changed();
             self.take_keyboard();
         }
     }
@@ -408,7 +434,7 @@ impl Bar {
             if let Some(p) = self.popover.as_mut() {
                 p.make_spot();
             }
-            self.search_selected = 0;
+            self.search_changed();
             self.take_keyboard();
         }
     }
@@ -742,8 +768,7 @@ impl Bar {
             return;
         }
         if self.open_popover(Kind::Start, self.rects.start, 0) {
-            self.search_selected = 0;
-            self.search_hits.clear();
+            self.search_changed();
             self.take_keyboard();
         }
         // read the app list again at most once a minute (new installs), never on every open
@@ -847,7 +872,8 @@ impl Bar {
 
     // —— Search ——
 
-    pub(super) fn search_items(&self) -> Vec<SearchItem> {
+    /// Makes the list for what is typed.
+    fn search_items(&self) -> Vec<SearchItem> {
         let q = self.popover.as_ref().filter(|p| matches!(p.kind, Kind::Search | Kind::Start) && !p.momo).map(|p| p.input.trim().to_string()).unwrap_or_default();
         if q.is_empty() {
             return Vec::new();
@@ -874,15 +900,21 @@ impl Bar {
         if let Some(value) = crate::native_bar::calc::calculate(&q) {
             out.push(SearchItem { title: format!("= {value}"), hint: "Copy", icon: None, svg: Some("sparkle"), action: SearchAction::Copy(value), confirm: None });
         }
-        // installed games (Steam, Epic, GOG): launch them from here
+        // apps and installed games together, the best name first (an app before a game of that name)
+        let mut named: Vec<(u32, SearchItem)> = self
+            .search_hits
+            .iter()
+            .map(|h| (crate::app_search::score(&h.name.to_lowercase(), &lower).unwrap_or(9), SearchItem { title: h.name.clone(), hint: "App", icon: h.icon.clone(), svg: None, action: SearchAction::OpenPath(h.path.clone()), confirm: None }))
+            .collect();
         if lower.chars().count() >= 2 {
-            for g in crate::gamer::library().into_iter().filter(|g| g.name.to_lowercase().contains(&lower)).take(3) {
-                out.push(SearchItem { title: g.name.clone(), hint: g.store, icon: None, svg: Some("chip"), action: SearchAction::Url(g.launch.clone()), confirm: None });
+            for (rank, name, store, launch) in crate::gamer::find(&lower) {
+                if !named.iter().any(|(_, i)| i.title.eq_ignore_ascii_case(&name)) {
+                    named.push((rank, SearchItem { title: name, hint: store, icon: None, svg: Some("chip"), action: SearchAction::Url(launch), confirm: None }));
+                }
             }
         }
-        for hit in &self.search_hits {
-            out.push(SearchItem { title: hit.name.clone(), hint: "App", icon: hit.icon.clone(), svg: None, action: SearchAction::OpenPath(hit.path.clone()), confirm: None });
-        }
+        named.sort_by_key(|(rank, _)| *rank);
+        out.extend(named.into_iter().map(|(_, i)| i));
         'apps: for app in &self.apps {
             for (hwnd, title) in app.hwnds.iter().zip(&app.titles) {
                 if out.len() > 14 {
@@ -904,6 +936,8 @@ impl Bar {
             let url = if q.starts_with("http://") || q.starts_with("https://") { q.clone() } else { format!("https://{q}") };
             out.push(SearchItem { title: format!("Open {}", shorten(&q, 40)), hint: "Website", icon: None, svg: Some("search"), action: SearchAction::Url(url), confirm: None });
         }
+        // (the last two rows always have their place)
+        out.truncate(SEARCH_MAX - 2);
         out.push(SearchItem {
             title: format!("Search Windows for “{}”", shorten(&q, 32)),
             hint: "Windows",
@@ -920,43 +954,76 @@ impl Bar {
             action: SearchAction::Url(format!("https://www.bing.com/search?q={}", encode_query(&q))),
             confirm: None,
         });
-        out.truncate(SEARCH_MAX);
         out
     }
 
-    /// The search text changed: look for apps on a worker thread.
+    /// The search text changed (or the field just opened): list what is known at once, then
+    /// let a worker thread look again (new apps, icons).
     fn search_changed(&mut self) {
         self.search_selected = 0;
         self.search_armed = None;
+        self.search_enter = false;
+        self.search_mouse = mouse_at();
         self.search_seq += 1;
         let seq = self.search_seq;
-        let q = self.popover.as_ref().map(|p| p.input.trim().to_string()).unwrap_or_default();
+        SEARCH_LATEST.store(seq, Ordering::SeqCst);
+        let q = self.popover.as_ref().filter(|p| !p.momo).map(|p| p.input.trim().to_string()).unwrap_or_default();
+        self.search_hits.clear();
+        self.search_waiting = false;
         if q.is_empty() {
-            self.search_hits.clear();
+            warm_search();
         } else {
+            match crate::app_search::quick(&q) {
+                Some(hits) => self.search_hits = hits,
+                None => self.search_waiting = true,
+            }
             std::thread::spawn(move || {
                 // Let a fast typist finish the word first.
                 std::thread::sleep(Duration::from_millis(70));
+                if SEARCH_LATEST.load(Ordering::SeqCst) != seq {
+                    return;
+                }
                 let hits = crate::app_search::search_now(&q);
                 if let Ok(mut slot) = SEARCH_IN.lock() {
-                    *slot = Some((seq, hits));
+                    // (never over the answer to a newer text)
+                    if slot.as_ref().is_none_or(|(have, _)| *have <= seq) {
+                        *slot = Some((seq, hits));
+                    }
                 }
                 post(WM_APP_WAKE);
             });
         }
-        self.resize_search();
+        self.list_search();
     }
 
     pub(super) fn take_search_results(&mut self) {
-        let Some((seq, hits)) = SEARCH_IN.lock().ok().and_then(|mut s| s.take()) else { return };
-        if seq == self.search_seq {
+        let warmed = WARMED.swap(false, Ordering::SeqCst);
+        let fresh = SEARCH_IN.lock().ok().and_then(|mut s| s.take()).filter(|(seq, _)| *seq == self.search_seq);
+        if fresh.is_none() && !warmed {
+            return;
+        }
+        let answered = fresh.is_some();
+        if let Some((_, hits)) = fresh {
             self.search_hits = hits;
-            self.resize_search();
+            self.search_waiting = false;
+        }
+        self.list_search();
+        // Enter came before the apps did: now it opens the first one
+        if answered && std::mem::take(&mut self.search_enter) && self.popover.as_ref().is_some_and(|p| p.closing.is_none()) {
+            self.run_search(0);
         }
     }
 
-    fn resize_search(&mut self) {
-        let rows = self.search_items().len();
+    /// Makes the list again; what was chosen stays chosen, wherever it went.
+    fn list_search(&mut self) {
+        let chosen = self.search_list.get(self.search_selected).filter(|_| self.search_selected > 0 || self.search_armed.is_some()).map(|i| (i.title.clone(), i.hint));
+        self.search_list = self.search_items();
+        if let Some((title, hint)) = chosen {
+            let at = self.search_list.iter().position(|i| i.title == title && i.hint == hint);
+            self.search_armed = self.search_armed.and(at);
+            self.search_selected = at.unwrap_or(0);
+        }
+        let rows = self.search_list.len();
         if let Some(p) = self.popover.as_mut() {
             if p.kind == Kind::Search {
                 p.set_rows(rows);
@@ -966,24 +1033,25 @@ impl Bar {
     }
 
     pub(super) fn search_rows(&mut self) -> Vec<SearchRow> {
-        let items = self.search_items();
+        let items = std::mem::take(&mut self.search_list);
         let armed = self.search_armed;
-        items
-            .into_iter()
+        let rows = items
+            .iter()
             .enumerate()
             .map(|(i, it)| SearchRow {
                 bitmap: it.icon.as_deref().and_then(|uri| self.icon_bitmap(uri)),
                 svg: it.svg,
                 armed: (armed == Some(i)).then(|| it.confirm.unwrap_or("").to_string()).filter(|s| !s.is_empty()),
-                title: it.title,
+                title: it.title.clone(),
                 hint: it.hint.to_string(),
             })
-            .collect()
+            .collect();
+        self.search_list = items;
+        rows
     }
 
     pub(super) fn run_search(&mut self, index: usize) {
-        let items = self.search_items();
-        let Some(item) = items.get(index).cloned() else { return };
+        let Some(item) = self.search_list.get(index).cloned() else { return };
         if item.confirm.is_some() && self.search_armed != Some(index) {
             self.search_armed = Some(index);
             self.search_selected = index;
@@ -1117,24 +1185,33 @@ impl Bar {
                         Kind::Search if self.popover.as_ref().is_some_and(|p| p.momo) => self.send_to_momo(),
                         Kind::Search | Kind::Start => {
                             let i = self.search_selected;
-                            self.run_search(i);
+                            // the apps are still being looked for: wait for them, not a web search
+                            if self.search_waiting && self.search_list.get(i).is_some_and(|it| matches!(it.action, SearchAction::WindowsSearch(_))) {
+                                self.search_enter = true;
+                            } else {
+                                self.run_search(i);
+                            }
                         }
                         Kind::Calendar => self.add_event(),
                         _ => {}
                     }
                     return;
                 } else if vk == VK_DOWN.0 && matches!(kind, Kind::Search | Kind::Start) {
-                    let n = self.search_items().len();
+                    let n = self.search_list.len();
+                    self.search_mouse = mouse_at();
+                    self.search_enter = false;
                     self.search_selected = (self.search_selected + 1).min(n.saturating_sub(1));
                     self.search_armed = None;
                 } else if vk == VK_UP.0 && matches!(kind, Kind::Search | Kind::Start) {
+                    self.search_mouse = mouse_at();
                     self.search_selected = self.search_selected.saturating_sub(1);
                     self.search_armed = None;
                 } else if ctrl && vk == u16::from(b'V') {
                     if let Some(text) = crate::shelf::clipboard_text() {
                         let line: String = text.lines().next().unwrap_or("").chars().take(120).collect();
                         if let Some(p) = self.popover.as_mut() {
-                            p.input.push_str(&line);
+                            let room = 120usize.saturating_sub(p.input.chars().count());
+                            p.input.extend(line.chars().filter(|c| !c.is_control()).take(room));
                         }
                         changed = true;
                     }

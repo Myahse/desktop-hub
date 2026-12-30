@@ -409,6 +409,17 @@ pub fn known(launch: &str) -> Option<Game> {
     LIBRARY.lock().ok()?.as_ref()?.1.iter().find(|g| g.launch == launch).cloned()
 }
 
+/// Games by name for the search field, best first: (rank, name, store, launch). Only what
+/// was read already, however old, so typing never waits for it.
+pub fn find(lower: &str) -> Vec<(u32, String, &'static str, String)> {
+    let Ok(lib) = LIBRARY.try_lock() else { return Vec::new() };
+    let Some((_, all)) = lib.as_ref() else { return Vec::new() };
+    let mut out: Vec<_> = all.iter().filter_map(|g| Some((crate::app_search::score(&g.name.to_lowercase(), lower)?, g.name.clone(), g.store, g.launch.clone()))).collect();
+    out.sort_by_key(|g| g.0);
+    out.truncate(3);
+    out
+}
+
 /// Reads the library again the next time it is asked for.
 pub fn forget_library() {
     if let Ok(mut l) = LIBRARY.lock() {
