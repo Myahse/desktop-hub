@@ -48,7 +48,7 @@ fn parts(l: &school::Look, (reads, practises, alone): (bool, bool, bool), end: O
         Some(false) => t("Practice game: lost. Next one!", "Partie d'entraînement : perdue. La suivante !"),
         None => t("A practice game, twice as fast", "Une partie d'entraînement, deux fois plus vite"),
     };
-    let days: Vec<(String, f32)> = l.days.iter().filter_map(|d| d.test.map(|x| (date(d.day, fr), x.2))).collect();
+    let days: Vec<(String, f32)> = l.days.iter().filter_map(|d| d.test.map(|x| (date(d.day, fr), x.1 as f32))).collect();
     let days = days[days.len().saturating_sub(12)..].to_vec();
     // (in Broforce: that level, and how he does there)
     if bro.0 {
@@ -85,12 +85,18 @@ fn parts(l: &school::Look, (reads, practises, alone): (bool, bool, bool), end: O
         ];
     }
     let mut v = vec![Part::Title(t("Training room", "Salle d'entraînement")), Part::Note(now), Part::Board(view), Part::Note(game)];
-    if let Some((of, won, _)) = l.days.iter().rev().find_map(|d| d.test) {
-        v.push(Part::Days(t(&format!("Longest domino (mean) · {won} of {of} tests won"), &format!("Plus long domino (moyen) · {won}/{of} gagnées")), days));
+    if let Some((of, won, long)) = l.days.iter().rev().find_map(|d| d.test) {
+        v.push(Part::Days(t(&format!("Test games won: {won} of {of} · domino {long:.1}"), &format!("Tests gagnés : {won} sur {of} · domino {long:.1}")), days));
     } else {
         v.push(Part::Note(t("My first test comes with my next training: the same games every day, to see if I get better.", "Mon premier test viendra au prochain entraînement : les mêmes parties chaque jour, pour voir si je progresse.")));
     }
-    v.push(Part::Row(t("Better ways found", "Progrès trouvés"), String::new(), t(&format!("{} of {} tried", l.kept, l.tried), &format!("{} sur {} essayées", l.kept, l.tried)), Tone::Plain));
+    // (one row: on a small screen the room is as high as it may be)
+    if let Some(r) = l.rules.first() {
+        v.push(Part::Row(t("Rules I made up", "Règles que j'ai inventées"), String::new(), t(&format!("{} · {} ideas tried", l.rules.len(), l.tried), &format!("{} · {} idées", l.rules.len(), l.tried)), Tone::Plain));
+        v.push(Part::Note(if fr { format!("« {r} »") } else { format!("\"{r}\"") }));
+    } else {
+        v.push(Part::Row(t("Better ways found", "Progrès trouvés"), String::new(), t(&format!("{} of {} tried", l.kept, l.tried), &format!("{} sur {} essayées", l.kept, l.tried)), Tone::Plain));
+    }
     let (yours, his) = crate::library::count();
     v.push(Part::Row(t("Topics I've read", "Sujets lus"), String::new(), t(&format!("{} ({his} by myself)", yours + his), &format!("{} (dont {his} seul)", yours + his)), Tone::Plain));
     if l.words.1 > 0 {
@@ -126,7 +132,7 @@ fn now(fr: bool, l: &Live) -> Vec<Part> {
         let s = crate::brain::store();
         (s.reads, s.practises, s.alone == Some(true))
     };
-    parts(&school::look(), (reads, practises, alone), l.end, l.view.clone(), (crate::broforce::trains(), crate::broforce::trained()), (crate::ninja::plays(), crate::ninja::trained()), fr)
+    parts(&school::look(fr), (reads, practises, alone), l.end, l.view.clone(), (crate::broforce::trains(), crate::broforce::trained()), (crate::ninja::plays(), crate::ninja::trained()), fr)
 }
 
 impl Room {
@@ -297,15 +303,16 @@ pub fn pictures() -> Vec<Glass> {
         n < 900
     });
     let view = last.lock().unwrap().take().map(Arc::new);
-    let days = [4.1f32, 4.1, 4.6, 4.5, 5.2, 5.2, 6.0].iter().enumerate().map(|(i, d)| school::Day { day: 20810 + i as i64, read: 1, test: Some((60, 55 + i as u32 / 2, *d)) }).collect();
-    let full = school::Look { doing: Doing::Zuma, told: true, days, tried: 112, kept: 3, words: (9, 11) };
-    let new = school::Look { doing: Doing::Nothing, told: false, days: vec![], tried: 0, kept: 0, words: (0, 0) };
+    let days = [3.1f32, 3.2, 3.2, 3.4, 3.2, 3.5, 3.6].iter().enumerate().map(|(i, d)| school::Day { day: 20810 + i as i64, read: 1, test: Some((60, [43, 42, 44, 52, 53, 55, 56][i], *d)) }).collect();
+    let full = school::Look { doing: Doing::Zuma, told: true, days, tried: 112, kept: 3, words: (9, 11), rules: crate::rules::shown(false) };
+    let french = school::Look { rules: crate::rules::shown(true), days: full.days.clone(), ..full };
+    let new = school::Look { doing: Doing::Nothing, told: false, days: vec![], tried: 0, kept: 0, words: (0, 0), rules: vec![] };
     let none = || (false, crate::broforce::Trained::default());
     let some = |on| (on, crate::broforce::Trained { tried: 5, won: 3, runs: 41, freed: 17, at: Some((1, 16, 3, 62)) });
     let nin = |on| (on, crate::ninja::Trained { minutes: 48, goals: 2, won: 3, steps: 372, goal: Some("Find your friend Futo.".into()) });
     let photo = crate::anim::Frame { w: 640, h: 400, px: (0..256_000).map(|i| 0xff00_0000 | (i % 640 / 3) << 16 | (i / 640 / 2) << 8 | 0x60).collect() };
     let sees = Some(Arc::new(practice::View { photo: Some(Arc::new(photo)), ..Default::default() }));
-    let mut all = vec![parts(&new, (true, true, false), None, view.clone(), none(), (false, Default::default()), false), parts(&full, (true, true, false), None, view.clone(), some(false), nin(false), false), parts(&full, (false, true, false), Some(true), view, none(), (false, Default::default()), true), parts(&full, (true, true, false), None, sees.clone(), none(), nin(true), false), parts(&full, (true, true, false), None, sees, none(), nin(true), true)];
+    let mut all = vec![parts(&new, (true, true, false), None, view.clone(), none(), (false, Default::default()), false), parts(&full, (true, true, false), None, view.clone(), some(false), nin(false), false), parts(&french, (false, true, false), Some(true), view, none(), (false, Default::default()), true), parts(&full, (true, true, false), None, sees.clone(), none(), nin(true), false), parts(&full, (true, true, false), None, sees, none(), nin(true), true)];
     // (a level he was in, written down by his player)
     if let Some(level) = std::env::var_os("MOMO_LOOK").and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| crate::broforce::read_seen(&s)) {
         all.push(parts(&full, (true, true, false), None, Some(Arc::new(practice::View { level: Some(level), ..Default::default() })), some(true), (false, Default::default()), false));

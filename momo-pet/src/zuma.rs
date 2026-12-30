@@ -326,6 +326,9 @@ pub struct Knobs {
     time: f32,
     /// how many seconds of the whole way he counts for each group of a domino
     each: f32,
+    /// the rules he made up himself (rules.rs)
+    #[serde(default)]
+    pub rules: crate::rules::Rules,
 }
 
 impl Knobs {
@@ -333,6 +336,9 @@ impl Knobs {
     pub fn now() -> Knobs {
         #[cfg(test)]
         if let Ok(v) = std::env::var("KNOBS") {
+            if let Some(p) = v.strip_prefix('@') {
+                return serde_json::from_str::<Knobs>(&std::fs::read_to_string(p).unwrap()).unwrap().sane();
+            }
             return Knobs::of(&v);
         }
         (*MINE.lock().unwrap_or_else(|e| e.into_inner())).unwrap_or(KNOBS)
@@ -341,12 +347,26 @@ impl Knobs {
     #[cfg(test)]
     pub fn of(v: &str) -> Knobs {
         let e: Vec<f32> = v.split(',').map(|v| v.parse().unwrap()).collect();
-        Knobs { ahead: e[0], plan: e[1], cost: e[2], goal: e[3], near: e[4], slow: e[5], time: e[6], each: e[7] }
+        Knobs { ahead: e[0], plan: e[1], cost: e[2], goal: e[3], near: e[4], slow: e[5], time: e[6], each: e[7], rules: Default::default() }
     }
 
     /// Plays like this from now on (never far from what makes sense).
     pub fn keep(self) {
         *MINE.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.sane());
+    }
+
+    /// As he was made.
+    pub fn made() -> Knobs {
+        KNOBS
+    }
+
+    pub fn plain() {
+        *MINE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    #[cfg(test)]
+    pub fn with_rules(self, rules: crate::rules::Rules) -> Knobs {
+        Knobs { rules, ..self }
     }
 
     fn all(&mut self) -> [(&mut f32, f32, f32); 8] {
@@ -358,15 +378,13 @@ impl Knobs {
         for ((v, lo, hi), (d, ..)) in self.all().into_iter().zip({ was }.all()) {
             *v = if v.is_finite() { v.clamp(lo, hi) } else { *d };
         }
+        self.rules = self.rules.sane();
         self
     }
 
-    /// One to three of them a bit different.
-    pub fn another(mut self, mut dice: impl FnMut(u32) -> u32) -> Knobs {
-        for _ in 0..1 + dice(3) {
-            let k = dice(8) as usize;
-            let by = 0.7 + dice(1000) as f32 / 1000.0 * 0.7;
-            let (v, ..) = &mut self.all()[k];
+    /// One of the eight settings, so much more or less.
+    pub fn turned(mut self, i: usize, by: f32) -> Knobs {
+        if let Some((v, ..)) = self.all().get_mut(i) {
             **v *= by;
         }
         self.sane()
@@ -375,7 +393,7 @@ impl Knobs {
 
 static MINE: std::sync::Mutex<Option<Knobs>> = std::sync::Mutex::new(None);
 
-const KNOBS: Knobs = Knobs { ahead: 0.3, plan: 0.7, cost: 8.0, goal: 7.0, near: 79.0, slow: 25.0, time: 16.0, each: 5.0 };
+const KNOBS: Knobs = Knobs { ahead: 0.3, plan: 0.7, cost: 8.0, goal: 7.0, near: 79.0, slow: 25.0, time: 16.0, each: 5.0, rules: crate::rules::Rules::NONE };
 
 /// The best the ball after this one can do.
 fn after(lines: &[Vec<Bead>], but: usize, own: &[Bead], colour: u8) -> f32 {
@@ -444,6 +462,7 @@ pub fn choose_as(t: &Table, mut k_: Knobs) -> Option<Shot> {
     let way_secs = whole;
     let calm = if t.tunnels { 0.0 } else { 1.0 } * (2.0 * secs_left / k_.near - 1.0).clamp(0.0, 1.0) * ((way_secs - k_.slow) / 6.0).clamp(0.0, 1.0);
     let mut best: Option<Shot> = None;
+    let own_rules = !k_.rules.none();
     for b in &t.balls {
         // where it will be when the shot gets there
         let mut secs = far(t.frog, b.at) / t.shot;
@@ -510,6 +529,14 @@ pub fn choose_as(t: &Table, mut k_: Knobs) -> Option<Shot> {
                 } + then;
                 let slow = |g: Gain, grown: f32| prize(g, &k_) + k_.plan * (top(l, grown) - now) - 1.0;
                 let worth = if calm > 0.0 { calm * (sure * slow(g, grown) + (1.0 - sure) * slow(g2, grown2)) } else { 0.0 } + (1.0 - calm) * quick - if swap { 0.4 } else { 0.0 } - s / 2000.0;
+                // (and what he found out himself)
+                let worth = if own_rules {
+                    let splits = place > 0 && place < line.len() && line[place - 1].colour == line[place].colour && g.gone == 0;
+                    let part = |v: f32, of: f32| (v / of).clamp(-1.0, 1.0);
+                    worth + k_.rules.lean(&[part(g.gone as f32, 8.0), part(g.times as f32 - 1.0, 4.0).max(0.0), part(g.met as f32, 3.0), danger, part(secs_left, 60.0), calm, part(s, 400.0), swap as u8 as f32, part(t.balls[i].left, 2000.0), part(line.len() as f32, 30.0), part(t.balls.len() as f32, 60.0), part(then, 10.0), splits as u8 as f32, sure, part(top(l, grown) - now, 40.0), part(g2.gone as f32, 6.0), part(g.gifts, 16.0)])
+                } else {
+                    worth
+                };
                 if best.is_none_or(|b| worth > b.worth) {
                     let own = t.balls[i].s;
                     let (lo, hi) = if g.gone > 1 {
@@ -915,10 +942,62 @@ pub mod practice {
     pub fn tracks(game: Option<&std::path::Path>) -> Vec<Track> {
         let mut v: Vec<Track> = game.map(crate::zuma_eyes::levels).unwrap_or_default().into_iter().filter(|l| !l.space && l.lanes.len() == 1 && !l.tunnels()).map(|mut l| (std::mem::take(&mut l.lanes[0].at), l.frog)).collect();
         if v.is_empty() {
-            let g = Game::new(1, 4, 1, 1.0);
-            v.push((g.path, g.frog));
+            v = made_up(0..MADE);
         }
         v
+    }
+
+    /// so many of the ways he makes up are for practising
+    pub const MADE: u32 = 12;
+
+    /// Ways he makes up, each another shape: spirals round the frog, in or out, dented; rows going to and fro.
+    pub fn made_up(which: std::ops::Range<u32>) -> Vec<Track> {
+        which.map(|n| {
+            let f = |k: u32| (n.wrapping_mul(2_654_435_761).wrapping_add(k.wrapping_mul(0x9e37_79b9)).rotate_left(k * 5 + 3).wrapping_mul(0x85eb_ca6b) >> 12) as f32 / (1 << 20) as f32;
+            let (mut raw, frog): (Vec<P>, P) = if n % 3 < 2 {
+                let (dents, deep, from, turns) = (2.0 + (f(1) * 4.0).floor(), f(2) * 0.09, f(3) * std::f32::consts::TAU, 1.7 + f(4) * 0.8);
+                let end = turns * std::f32::consts::TAU;
+                let v = (0..=6000).map(|i| {
+                    let a = i as f32 / 6000.0 * end;
+                    let r = (208.0 - a * 9.8) * (1.0 + deep * (dents * (a + from)).sin());
+                    (320.0 + (a + from).cos() * r * 1.28, 240.0 + (a + from).sin() * r)
+                });
+                (v.collect(), (320.0, 240.0))
+            } else {
+                // (rows above him, or below)
+                let (rows, tall, wave) = (4 + (f(1) * 2.0) as i32, 62.0 + f(2) * 8.0, f(3) * 9.0);
+                let v = (0..rows * 1000).map(|i| {
+                    let (row, t) = (i / 1000, (i % 1000) as f32 / 1000.0);
+                    // a row, then half a circle down to the next
+                    let (y, side) = (45.0 + row as f32 * tall, if row % 2 == 0 { 1.0 } else { -1.0 });
+                    if t < 0.8 {
+                        (320.0 + side * (t / 0.8 * 480.0 - 240.0), y + wave * (t / 0.8 * std::f32::consts::TAU * 2.0).sin())
+                    } else {
+                        let a = (t - 0.8) / 0.2 * std::f32::consts::PI;
+                        (320.0 + side * (240.0 + a.sin() * tall / 2.0), y + (1.0 - a.cos()) * tall / 2.0)
+                    }
+                });
+                (v.collect(), (320.0, 420.0))
+            };
+            if f(6) < 0.5 {
+                raw.iter_mut().for_each(|p| p.0 = 640.0 - p.0);
+            }
+            if n % 3 == 1 && f(7) < 0.5 {
+                raw.reverse();
+            }
+            // a point every pixel
+            let (mut path, mut over) = (vec![raw[0]], 0.0);
+            for w in raw.windows(2) {
+                let d = far(w[0], w[1]);
+                let mut at = 1.0 - over;
+                while at <= d {
+                    path.push((w[0].0 + (w[1].0 - w[0].0) * at / d, w[0].1 + (w[1].1 - w[0].1) * at / d));
+                    at += 1.0;
+                }
+                over = (over + d) % 1.0;
+            }
+            (path, frog)
+        }).collect()
     }
 
     /// One practice game, as fast as he can think: did he win, and his longest domino.
@@ -941,12 +1020,29 @@ pub mod practice {
         let mut g = Game::new(seed % 500_000 + 1, colours, 100_000, roll);
         (g.path, g.frog, g.shot, g.gauge) = (track.0.clone(), track.1, 600.0, gauge);
         (g.rush, g.gifts, g.real_hands) = ((roll * 0.7) as usize, 8.0, HANDS);
+        // (WRONG=0: every ball goes in where he meant it to)
+        #[cfg(test)]
+        if let Ok(v) = std::env::var("WRONG") {
+            g.real_hands.1 = v.parse().unwrap();
+        }
         g
     }
 
     #[cfg(test)]
     mod tests {
     use super::*;
+
+    /// The ways he makes up can be played: inside the picture, not across themselves, clear of the frog.
+    #[test]
+    fn made_up_ways_are_fine() {
+        for (n, (path, frog)) in made_up(0..MADE + 60).iter().enumerate() {
+            assert!((1300..4200).contains(&path.len()), "{n}: {} long", path.len());
+            assert!(path.windows(2).all(|w| far(w[0], w[1]) < 1.05), "{n}: jumps");
+            assert!(path.iter().all(|p| (8.0..632.0).contains(&p.0) && (8.0..472.0).contains(&p.1) && far(*p, *frog) > 45.0), "{n}: out of the picture or over him");
+            let near = (0..path.len()).step_by(8).flat_map(|i| (i + 120..path.len()).step_by(8).map(move |j| (i, j))).map(|(i, j)| far(path[i], path[j])).fold(f32::MAX, f32::min);
+            assert!(near > 36.0, "{n}: {near} from itself");
+        }
+    }
 
     #[test]
     fn wins_at_practice() {
@@ -1003,7 +1099,7 @@ pub mod practice {
     #[ignore]
     fn fourth_stage() {
         let tracks = tracks(Some(std::path::Path::new(&std::env::var("ZUMA").unwrap())));
-        let k = std::env::var("KNOBS").map_or(Knobs::now(), |k| Knobs::of(&k));
+        let k = Knobs::now();
         for (colours, roll, gauge, rush) in [(4, 70.0, 2000, 45), (5, 70.0, 2000, 45), (5, 75.0, 3000, 55), (5, 90.0, 4000, 65)] {
             let all: Vec<Game> = std::thread::scope(|s| {
                 let runs: Vec<_> = tracks.iter().map(|(path, frog)| s.spawn(move || (1..=12).map(|seed| {

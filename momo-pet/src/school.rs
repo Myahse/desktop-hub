@@ -10,6 +10,7 @@
 //! What he knows of you stays in %APPDATA%\MomoPet.
 
 use crate::brain::{self, store};
+use crate::rules;
 use crate::zuma::{practice, Knobs};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,7 +27,7 @@ struct Book {
     day: i64,
     /// seconds practised that day
     spent: f32,
-    /// how he plays Zuma now, when he found something better
+    /// how he played Zuma before he had a notebook of rules (rules.rs has it now)
     knobs: Option<Knobs>,
     /// ways of playing tried and kept
     tried: u32,
@@ -34,6 +35,9 @@ struct Book {
     games: u32,
     /// the last better way, on the same new games: wins and mean longest domino, before and after
     better: Option<Better>,
+    /// the day he last looked whether his last change was worth it, and whether he took one back just now
+    checked: i64,
+    back: bool,
     /// what he had been taught when he last went over it
     lessons: u64,
     /// ways of saying things he understands, of how many
@@ -53,7 +57,8 @@ pub struct Day {
     pub day: i64,
     /// pages he found by himself
     pub read: u32,
-    /// his test: the same games each time; how many, how many won, mean longest domino
+    /// his test: the same games each time, on ways he never practises on; how many, how many won, mean longest domino
+    #[serde(rename = "exam")]
     pub test: Option<(u32, u32, f32)>,
 }
 
@@ -61,6 +66,8 @@ pub struct Day {
 const DAYS: usize = 60;
 /// games of his test
 const TEST: u32 = 60;
+/// games with little changes in them before he thinks about them again
+const LOOKS: u32 = 150;
 /// pages a day he reads by himself; more when you send him to learn
 const PAGES: u32 = 3;
 
@@ -105,7 +112,7 @@ fn today() -> i64 {
 fn may() -> bool {
     // (told to learn now: only a big game stops him, not a film, nor the Zuma he may be playing)
     if NOW.load(Ordering::SeqCst) {
-        return cfg!(test) || !crate::pc::big_game();
+        return cfg!(test) || std::env::var_os("MOMO_HOME").is_some() || !crate::pc::big_game();
     }
     if !cfg!(test) && crate::pc::game_on() {
         return false;
@@ -114,9 +121,7 @@ fn may() -> bool {
 }
 
 pub fn start() {
-    if let Some(k) = book().knobs {
-        k.keep();
-    }
+    rules::start(book().knobs);
     let _ = std::thread::Builder::new().name("momo-school".into()).spawn(|| {
         unsafe {
             use windows::Win32::System::Threading::*;
@@ -197,20 +202,27 @@ fn hour(secs: f32) {
         write(&b);
     }
     doing(Doing::Zuma);
-    if let Some(dir) = crate::zuma_hands::folder(None) {
-        let tracks = practice::tracks(Some(&dir));
+    {
+        // (the game's own ways when it is there, and always some he makes up: what helps on all of them is no fluke)
+        let game = crate::zuma_hands::folder(None);
+        let mut tracks = practice::tracks(game.as_deref());
+        if game.is_some() {
+            tracks.extend(practice::made_up(0..practice::MADE));
+        }
+        let exam = practice::made_up(practice::MADE..practice::MADE + TEST);
         // (the first time that day, and again when he found a better way)
         let mut kept = b.kept;
         if b.days.last().is_some_and(|d| d.test.is_none()) {
-            test(&mut b, &tracks);
+            test(&mut b, &exam);
         }
+        regrets(&mut b, &tracks);
         while may() && t0.elapsed().as_secs_f32() < secs {
             if !games(&mut b, &tracks) {
                 break;
             }
             if b.kept != kept {
                 kept = b.kept;
-                test(&mut b, &tracks);
+                test(&mut b, &exam);
             }
         }
     }
@@ -219,10 +231,10 @@ fn hour(secs: f32) {
     write(&b);
 }
 
-/// His test: always the same games, so that one day compares with another.
+/// His test: always the same games, on ways he never practises on, so that one day compares with another.
 fn test(b: &mut Book, tracks: &[practice::Track]) {
     let k = Knobs::now();
-    let all: Option<Vec<(bool, u32)>> = (0..TEST).map(|i| may().then(|| practice::game(&tracks[i as usize % tracks.len()], 700_001 + i, k))).collect();
+    let all: Option<Vec<(bool, u32)>> = (0..TEST).map(|i| may().then(|| practice::game(&tracks[i as usize % tracks.len()], rules::TESTS + i, k))).collect();
     let (Some(v), Some(d)) = (all, b.days.last_mut()) else { return };
     d.test = Some((TEST, v.iter().filter(|g| g.0).count() as u32, v.iter().map(|g| g.1).sum::<u32>() as f32 / TEST as f32));
     write(b);
@@ -252,12 +264,14 @@ pub struct Look {
     pub tried: u32,
     pub kept: u32,
     pub words: (usize, usize),
+    /// the rules he made up, in words
+    pub rules: Vec<String>,
 }
 
-pub fn look() -> Look {
+pub fn look(fr: bool) -> Look {
     let b = book();
     let doing = *DOING.lock().unwrap_or_else(|e| e.into_inner());
-    Look { doing, told: NOW.load(Ordering::SeqCst), days: b.days, tried: b.tried, kept: b.kept, words: b.words }
+    Look { doing, told: NOW.load(Ordering::SeqCst), days: b.days, tried: b.tried, kept: b.kept, words: b.words, rules: Knobs::now().rules.said(fr) }
 }
 
 /// "Train now" and "Stop" in his room.
@@ -285,61 +299,67 @@ fn words(b: &mut Book) {
     }
 }
 
-/// What a game was worth: its longest domino; losing one costs far more than a domino is worth.
-fn worth((won, domino): (bool, u32)) -> f32 {
-    if won { domino as f32 } else { -14.0 }
-}
-
-type Pair = ((bool, u32), (bool, u32));
-
-/// The same `n` games, played both ways. None: he had to stop.
-fn both(tracks: &[practice::Track], seed: u32, n: u32, a: Knobs, b: Knobs) -> Option<Vec<Pair>> {
-    (0..n).map(|i| {
-        let t = &tracks[(i as usize + seed as usize) % tracks.len()];
-        let s = seed.wrapping_add(i);
-        may().then(|| (practice::game(t, s, a), practice::game(t, s, b)))
-    }).collect()
-}
-
-/// How much better the second way was, in its own uncertainty.
-fn sure(v: &[Pair]) -> f32 {
-    let d: Vec<f32> = v.iter().map(|p| worth(p.1) - worth(p.0)).collect();
-    let n = d.len().max(2) as f32;
-    let mean = d.iter().sum::<f32>() / n;
-    let var = d.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / (n - 1.0);
-    if mean == 0.0 { 0.0 } else { mean / (var / n).sqrt().max(1e-3) }
-}
-
-/// He tries another way of playing. A lucky one is not enough: it has to win again in new games.
+/// He looks for a better way of playing: many games with little changes in them, and when something goes with
+/// winning, he puts it to the test against how he plays now, in new games (rules.rs).
 fn games(b: &mut Book, tracks: &[practice::Track]) -> bool {
     let mut dice = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u32) | 1;
     let mut roll = |n: u32| {
         dice ^= dice << 13;
         dice ^= dice >> 17;
         dice ^= dice << 5;
-        (dice >> 4) % n
+        (dice >> 4) % n.max(1)
     };
     let now = Knobs::now();
-    let other = now.another(&mut roll);
-    let Some(first) = both(tracks, roll(1 << 20), 40, now, other) else { return false };
-    b.tried += 1;
-    b.games += 80;
-    if sure(&first) < 1.0 {
-        return true;
+    let mut s = rules::survey();
+    for _ in 0..LOOKS {
+        if !may() {
+            rules::surveyed(s);
+            return false;
+        }
+        let ((v, k), seed) = (s.next(now, &mut roll), roll(600_000));
+        s.saw(&v, practice::game(&tracks[seed as usize % tracks.len()], seed, k));
+        b.games += 1;
     }
-    let Some(again) = both(tracks, roll(1 << 20), 120, now, other) else { return false };
-    b.games += 240;
-    let count = |f: &dyn Fn(&Pair) -> (bool, u32)| (again.iter().filter(|p| f(p).0).count() as u32, again.iter().map(|p| f(p).1).sum::<u32>() as f32 / again.len() as f32);
-    let (was, is) = (count(&|p| p.0), count(&|p| p.1));
-    if sure(&again) > 2.0 && is.0 >= was.0 {
-        other.keep();
-        b.knobs = Some(other);
+    let idea = if s.ready() { s.idea(now) } else { None };
+    rules::surveyed(s);
+    let Some(idea) = idea else { return true };
+    let tried = rules::examine(&mut roll, |seed, n| (0..n).map(|i| may().then(|| rules::both(tracks, seed, i, now, idea))).collect());
+    let Some(tried) = tried else {
+        // (you came back in the middle of it: the same idea another time)
+        rules::again();
+        return false;
+    };
+    b.tried += 1;
+    b.games += tried.games;
+    if let Some(v) = tried.better {
+        better(b, idea, &v);
+        b.back = false;
         b.kept += 1;
-        b.better = Some(Better { of: again.len() as u32, won: (was.0, is.0), domino: (was.1, is.1) });
-        b.news = true;
         write(b);
     }
     true
+}
+
+fn better(b: &mut Book, idea: Knobs, v: &[rules::Pair]) {
+    let count = |f: fn(&rules::Pair) -> (bool, u32)| (v.iter().filter(|p| f(p).0).count() as u32, v.iter().map(|p| f(p).1).sum::<u32>() as f32 / v.len() as f32);
+    let (was, is) = (count(|p| p.0), count(|p| p.1));
+    rules::keep(today(), idea, (v.len() as u32, was.0, is.0));
+    b.better = Some(Better { of: v.len() as u32, won: (was.0, is.0), domino: (was.1, is.1) });
+    b.news = true;
+}
+
+/// Was his last change worth it? Once a day he looks again, in new games; when it wasn't, he takes it back.
+fn regrets(b: &mut Book, tracks: &[practice::Track]) {
+    let Some(old) = rules::before().filter(|_| b.checked != today()) else { return };
+    let (now, seed) = (Knobs::now(), (crate::notes::now() as u32).wrapping_mul(7919) % 600_000);
+    let all: Option<Vec<rules::Pair>> = (0..160).map(|i| may().then(|| rules::both(tracks, seed, i, old, now))).collect();
+    let Some(v) = all else { return };
+    b.checked = today();
+    b.games += 320;
+    if rules::sure(&v) < -1.8 && rules::undo() {
+        (b.back, b.news, b.better) = (true, true, None);
+    }
+    write(b);
 }
 
 /// "What did you learn?", "go and practise", "stop practising": his answer.
@@ -378,6 +398,9 @@ pub fn asked(text: &str, fr: bool) -> Option<String> {
         let on = matches!(low, "read by yourself" | "lis tout seul");
         reads(on);
         return Some(if on { t("Okay! While I practise I'll read a few Wikipedia pages around what you asked me to read. Only those titles go out, nothing about you.", "D'accord ! Pendant mes entraînements, je lirai quelques pages de Wikipédia autour de ce que tu m'as demandé de lire. Seuls ces titres sortent, rien sur toi.") } else { t("Okay, I'll only read what you ask for.", "D'accord, je ne lis que ce que tu demandes.") });
+    }
+    if let Some(a) = rules::asked(low, fr) {
+        return Some(a);
     }
     match low {
         "what did you learn" | "what have you learned" | "what have you learnt" | "what did you learn today" | "what did you learn by yourself" | "what did you practise" | "what did you practice" | "did you learn something" | "did you learn anything"
@@ -445,10 +468,17 @@ fn report(b: &Book, fr: bool) -> String {
         v.push(match b.better {
             Some(r) if fr => format!("J'en ai gardé {}. La dernière : {} parties gagnées sur {} au lieu de {}, dominos de {:.1} au lieu de {:.1}.", b.kept, r.won.1, r.of, r.won.0, r.domino.1, r.domino.0),
             Some(r) => format!("I kept {}. The last one: {} of {} games won instead of {}, dominoes of {:.1} instead of {:.1}.", b.kept, r.won.1, r.of, r.won.0, r.domino.1, r.domino.0),
+            _ if b.back => String::new(),
             None if fr => "Rien de mieux pour l'instant : je joue comme avant.".into(),
             None => "Nothing better yet, so I still play the way I did.".into(),
         });
     }
+    if b.back {
+        v.push(if fr { "J'ai revérifié mon dernier changement dans de nouvelles parties : il n'aidait pas, je l'ai annulé.".into() } else { "I checked my last change again in new games: it didn't help, so I took it back.".into() });
+    } else if let Some(r) = Knobs::now().rules.said(fr).into_iter().next().filter(|_| b.kept > 0) {
+        v.push(if fr { format!("Une règle que j'ai trouvée tout seul : « {r} » Dis « montre-moi tes règles » pour les voir.") } else { format!("A rule I found by myself: \"{r}\" Say \"show me your rules\" to see them.") });
+    }
+    v.retain(|s| !s.is_empty());
     if v.is_empty() {
         return if fr { "Rien encore. Je m'entraîne quand tu es parti dix minutes, ou dis « entraîne-toi ».".into() } else { "Nothing yet. I practise when you're away for ten minutes, or say \"go practise\".".into() };
     }
@@ -487,22 +517,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn he_knows_better_from_lucky() {
-        let same = vec![((true, 5), (true, 5)); 40];
-        assert_eq!(sure(&same), 0.0);
-        let better: Vec<Pair> = (0..40).map(|i| ((true, 5 + i % 3), (true, 7 + i % 4))).collect();
-        assert!(sure(&better) > 2.0);
-        // bigger dominoes, but a game in five lost: no
-        let risky: Vec<Pair> = (0..40).map(|i| ((true, 5), (i % 5 != 0, 8))).collect();
-        assert!(sure(&risky) < 1.0);
-    }
-
-    #[test]
     fn his_settings_stay_sane() {
         let mut n = 5u32;
         let mut k = Knobs::now().sane();
         for _ in 0..500 {
-            k = k.another(|m| { n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345); (n >> 8) % m });
+            n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            k = k.turned((n >> 8) as usize % 8, if n >> 20 & 1 == 0 { 1.3 } else { 0.7 });
             assert_eq!(k, k.sane());
         }
     }
@@ -528,28 +548,5 @@ mod tests {
         b.kept = 1;
         assert!(report(&b, true).contains("115 parties gagnées sur 120 au lieu de 110"));
         assert!(asked("Momo, what did you learn?", false).is_some() && asked("what did you learn at school in physics", false).is_none());
-    }
-
-    /// Ten rounds of trying other ways (how long, and does it find any).
-    #[test]
-    #[ignore]
-    fn a_day_at_school() {
-        NOW.store(true, Ordering::SeqCst);
-        let dir = std::env::var("ZUMA").unwrap();
-        let tracks = practice::tracks(Some(std::path::Path::new(&dir)));
-        // (from a worse way of playing: does he climb out of it by himself?)
-        if let Ok(v) = std::env::var("FROM") {
-            Knobs::of(&v).keep();
-        }
-        let start = Knobs::now();
-        let (mut b, t0) = (Book::default(), Instant::now());
-        while t0.elapsed().as_secs() < std::env::var("SECS").map_or(50, |s| s.parse().unwrap()) {
-            games(&mut b, &tracks);
-        }
-        println!("{} tracks, {} tried, {} games, kept {} {:?} in {:?}", tracks.len(), b.tried, b.games, b.kept, b.better, t0.elapsed());
-        // from where he began to where he is, in games neither has seen
-        let v = both(&tracks, 987_654, 160, start, Knobs::now()).unwrap();
-        let mean = |f: &dyn Fn(&Pair) -> f32| v.iter().map(f).sum::<f32>() / v.len() as f32;
-        println!("won {:.0}% -> {:.0}%, domino {:.1} -> {:.1}", mean(&|p| p.0 .0 as u8 as f32 * 100.0), mean(&|p| p.1 .0 as u8 as f32 * 100.0), mean(&|p| p.0 .1 as f32), mean(&|p| p.1 .1 as f32));
     }
 }

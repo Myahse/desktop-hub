@@ -934,7 +934,7 @@ impl Glass {
                         p.fill([a, up, b, foot], 4.0 * k, ink, 1.0);
                         p.fill([a, (foot - 4.0 * k).max(up + 4.0 * k), b, foot], 0.0, ink, 1.0);
                         if said == Some(i) {
-                            p.words(&format!("{v:.1}"), Font::Bold, 12.0, [x - slot, up - line, x + slot * 2.0, up], INK, 1.0, 1);
+                            p.words(&if v.fract() == 0.0 { format!("{v:.0}") } else { format!("{v:.1}") }, Font::Bold, 12.0, [x - slot, up - line, x + slot * 2.0, up], INK, 1.0, 1);
                             let half = 30.0 * k;
                             let mid = (x + slot / 2.0).clamp(l + half, r - half);
                             p.words(name, Font::Small, 12.0, [mid - half, foot + 2.0 * k, mid + half, y + high], QUIET, 1.0, 1);

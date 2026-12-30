@@ -42,6 +42,7 @@ mod ninja_mind;
 mod notes;
 mod chatter;
 mod outfit;
+mod rules;
 mod seek;
 mod sight;
 mod tricks;
