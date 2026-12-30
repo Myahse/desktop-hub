@@ -36,6 +36,7 @@ pub struct Room {
 fn parts(l: &school::Look, (reads, practises, alone): (bool, bool, bool), end: Option<bool>, view: Option<Arc<practice::View>>, bro: (bool, crate::broforce::Trained), nin: (bool, crate::ninja::Trained), fr: bool) -> Vec<Part> {
     let t = |en: &str, f: &str| if fr { f.to_string() } else { en.to_string() };
     let now = match l.doing {
+        Doing::Choosing => t("Now: choosing what to do next", "En ce moment : je choisis la suite"),
         Doing::Words => t("Now: going over your words", "En ce moment : je révise tes mots"),
         Doing::Reading => t("Now: reading Wikipedia", "En ce moment : je lis Wikipédia"),
         Doing::Zuma => t("Now: trying ways to play Zuma", "En ce moment : j'essaie de mieux jouer"),
@@ -84,7 +85,12 @@ fn parts(l: &school::Look, (reads, practises, alone): (bool, bool, bool), end: O
             Part::Buttons(vec![("close", t("Close", "Fermer"), false), ("nonin", t("Stop Mini Ninjas", "Arrêter Mini Ninjas"), true)]),
         ];
     }
-    let mut v = vec![Part::Title(t("Training room", "Salle d'entraînement")), Part::Note(now), Part::Board(view), Part::Note(game)];
+    let mut v = vec![Part::Title(t("Training room", "Salle d'entraînement")), Part::Note(now), Part::Board(view)];
+    // (his goal in the place of what the board shows: that one sees)
+    v.push(Part::Note(match &l.goal {
+        Some(g) => t(&format!("My goal: {g}"), &format!("Mon but : {g}")),
+        None => game,
+    }));
     if let Some((of, won, long)) = l.days.iter().rev().find_map(|d| d.test) {
         v.push(Part::Days(t(&format!("Test games won: {won} of {of} · domino {long:.1}"), &format!("Tests gagnés : {won} sur {of} · domino {long:.1}")), days));
     } else {
@@ -304,9 +310,9 @@ pub fn pictures() -> Vec<Glass> {
     });
     let view = last.lock().unwrap().take().map(Arc::new);
     let days = [3.1f32, 3.2, 3.2, 3.4, 3.2, 3.5, 3.6].iter().enumerate().map(|(i, d)| school::Day { day: 20810 + i as i64, read: 1, test: Some((60, [43, 42, 44, 52, 53, 55, 56][i], *d)) }).collect();
-    let full = school::Look { doing: Doing::Zuma, told: true, days, tried: 112, kept: 3, words: (9, 11), rules: crate::rules::shown(false) };
-    let french = school::Look { rules: crate::rules::shown(true), days: full.days.clone(), ..full };
-    let new = school::Look { doing: Doing::Nothing, told: false, days: vec![], tried: 0, kept: 0, words: (0, 0), rules: vec![] };
+    let full = school::Look { doing: Doing::Zuma, told: true, days, tried: 112, kept: 3, words: (9, 11), rules: crate::rules::shown(false), goal: Some("make dominoes of 4.9 on average in Zuma".into()) };
+    let french = school::Look { rules: crate::rules::shown(true), goal: Some("faire des dominos de 4,9 en moyenne à Zuma".into()), days: full.days.clone(), ..full };
+    let new = school::Look { doing: Doing::Nothing, told: false, days: vec![], tried: 0, kept: 0, words: (0, 0), rules: vec![], goal: None };
     let none = || (false, crate::broforce::Trained::default());
     let some = |on| (on, crate::broforce::Trained { tried: 5, won: 3, runs: 41, freed: 17, at: Some((1, 16, 3, 62)) });
     let nin = |on| (on, crate::ninja::Trained { minutes: 48, goals: 2, won: 3, steps: 372, goal: Some("Find your friend Futo.".into()) });

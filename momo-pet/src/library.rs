@@ -220,6 +220,7 @@ pub fn asked(text: &str, fr: bool, say: &dyn Fn(String)) -> Option<String> {
         Ask::Yours => t(fr, "That sounds like something of yours, so I won't send it to the internet. You can teach me yourself: \"learn that\u{2026}\".", "\u{c7}a a l'air personnel, alors je ne l'envoie pas sur internet. Tu peux me l'apprendre toi-m\u{ea}me : \u{ab} apprends que\u{2026} \u{bb}."),
         Ask::Forget => {
             write(&[]);
+            crate::will::forget_likes();
             if let Ok(mut l) = LAST.lock() {
                 *l = None;
             }
@@ -269,6 +270,7 @@ pub fn answer(asked: &str, fr: bool) -> Option<String> {
         find(&v, &l.0)
     })?;
     last(&p.topic);
+    crate::will::liked(p.own.as_deref().unwrap_or(&p.topic));
     let Some(a) = writer::from_text(&p.text, asked, fr).ok()? else {
         // (no guessing about what he has read: he says so, and offers to look)
         let q = asked.trim().trim_end_matches(['?', '!', '.', ' ']).to_string();
@@ -361,10 +363,15 @@ pub fn count() -> (usize, usize) {
 /// pages he reads on from one topic of yours
 const ON: usize = 6;
 
-/// Where he reads on: the topic of yours he has followed least, the newest first.
+/// Where he reads on: the topic you ask him about most, then the one he has followed least, the newest first.
 fn from_where(v: &[Page]) -> Option<&Page> {
     let on = |p: &Page| v.iter().filter(|o| o.own.as_deref() == Some(p.topic.as_str())).count();
-    v.iter().rev().filter(|p| p.own.is_none() && !p.titles.is_empty()).map(|p| (on(p), p)).filter(|x| x.0 < ON).min_by_key(|x| x.0).map(|x| x.1)
+    v.iter().rev().filter(|p| p.own.is_none() && !p.titles.is_empty()).map(|p| (on(p), p)).filter(|x| x.0 < ON).min_by_key(|x| x.0 as i32 - crate::will::likes(&x.1.topic).min(12) as i32).map(|x| x.1)
+}
+
+/// The topic he would read on from now.
+pub fn onward() -> Option<String> {
+    from_where(&shelf()).map(|p| p.topic.clone())
 }
 
 /// He reads one page more by himself, close to something you once asked him to read.

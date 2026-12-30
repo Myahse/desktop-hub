@@ -11,6 +11,7 @@
 
 use crate::brain::{self, store};
 use crate::rules;
+use crate::will::{self, Act};
 use crate::zuma::{practice, Knobs};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,6 +39,8 @@ struct Book {
     /// the day he last looked whether his last change was worth it, and whether he took one back just now
     checked: i64,
     back: bool,
+    /// practice games won and played at each pace, the old ones fading
+    paces: [(f32, f32); 4],
     /// what he had been taught when he last went over it
     lessons: u64,
     /// ways of saying things he understands, of how many
@@ -144,7 +147,7 @@ pub fn start() {
                 let load = quiet.0.saturating_sub(was.0) as f32 / quiet.1.saturating_sub(was.1).max(1) as f32;
                 let plugged = crate::life::battery().is_none_or(|b| b.1);
                 let b = book();
-                if load > 0.35 || !plugged || !may() || brain::IDLE_SECS.load(Ordering::Relaxed) < ALONE || b.day == today() && b.spent >= A_DAY {
+                if load > 0.35 || !plugged || !may() || brain::IDLE_SECS.load(Ordering::Relaxed) < ALONE || b.day == today() && b.spent >= A_DAY || will::rests(today()) {
                     continue;
                 }
             }
@@ -172,7 +175,18 @@ pub fn try_out(secs: f32) -> String {
     report(&book(), false)
 }
 
-/// A little while at school: what you taught him first, then games.
+/// How he stands, for his goals.
+fn stand(b: &Book) -> will::Stand {
+    will::Stand {
+        test: b.days.iter().rev().find_map(|d| d.test).map(|(of, won, long)| (won, of, long)),
+        pages: crate::library::count().1 as u32,
+        topic: crate::library::onward().filter(|_| store().reads),
+        words: (b.words.0 as u32, b.words.1 as u32),
+        ninja: (store().alone == Some(true) && crate::ninja::ready()).then(|| crate::ninja::trained().goals),
+    }
+}
+
+/// A little while at school: he does what he thinks brings him furthest.
 fn hour(secs: f32) {
     let t0 = Instant::now();
     let mut b = book();
@@ -184,48 +198,84 @@ fn hour(secs: f32) {
         let n = b.days.len().saturating_sub(DAYS);
         b.days.drain(..n);
     }
-    doing(Doing::Words);
-    words(&mut b);
     let told = secs >= SENT_SECS;
-    for _ in 0..if told { 2 } else { 1 } {
-        let read = b.days.last().map_or(0, |d| d.read);
-        if !may() || !store().reads || read >= if told { PAGES * 2 } else { PAGES } {
-            break;
-        }
-        doing(Doing::Reading);
-        let Some(f) = crate::library::wander(&may) else { break };
-        b.found = Some(f);
-        b.news = true;
-        if let Some(d) = b.days.last_mut() {
-            d.read += 1;
-        }
-        write(&b);
+    // (the game's own ways when it is there, and always some he makes up: what helps on all of them is no fluke)
+    let game = crate::zuma_hands::folder(None);
+    let mut tracks = practice::tracks(game.as_deref());
+    if game.is_some() {
+        tracks.extend(practice::made_up(0..practice::MADE));
     }
+    let exam = practice::made_up(practice::MADE..practice::MADE + TEST);
     doing(Doing::Zuma);
-    {
-        // (the game's own ways when it is there, and always some he makes up: what helps on all of them is no fluke)
-        let game = crate::zuma_hands::folder(None);
-        let mut tracks = practice::tracks(game.as_deref());
-        if game.is_some() {
-            tracks.extend(practice::made_up(0..practice::MADE));
+    // (the first time that day, and again when he found a better way)
+    if b.days.last().is_some_and(|d| d.test.is_none()) {
+        test(&mut b, &exam);
+    }
+    regrets(&mut b, &tracks);
+    let (mut done, mut offline) = ([0u32; 4], false);
+    while may() && t0.elapsed().as_secs_f32() < secs {
+        doing(Doing::Choosing);
+        will::think(&stand(&b), today());
+        // what he may do now; what of it, he decides (will.rs)
+        let mut can = vec![Act::Zuma];
+        if new_words(&b).is_some() && done[Act::Words as usize] == 0 {
+            can.push(Act::Words);
         }
-        let exam = practice::made_up(practice::MADE..practice::MADE + TEST);
-        // (the first time that day, and again when he found a better way)
-        let mut kept = b.kept;
-        if b.days.last().is_some_and(|d| d.test.is_none()) {
-            test(&mut b, &exam);
+        let read = b.days.last().map_or(0, |d| d.read);
+        if store().reads && !offline && read < if told { PAGES * 2 } else { PAGES } && crate::library::onward().is_some() {
+            can.push(Act::Read);
         }
-        regrets(&mut b, &tracks);
-        while may() && t0.elapsed().as_secs_f32() < secs {
-            if !games(&mut b, &tracks) {
-                break;
+        let Some(act) = will::pick(&can, &done, today(), told) else {
+            will::rest(today());
+            break;
+        };
+        done[act as usize] += 1;
+        let gain = match act {
+            Act::Words => {
+                doing(Doing::Words);
+                let was = b.words.0;
+                words(&mut b);
+                if b.words.0 > was { 1.0 } else { 0.3 }
             }
-            if b.kept != kept {
-                kept = b.kept;
-                test(&mut b, &exam);
+            Act::Read => {
+                doing(Doing::Reading);
+                match crate::library::wander(&may) {
+                    Some(f) => {
+                        // (what you ask about is worth most)
+                        let gain = 0.35 + 0.15 * will::likes(&f.1).min(4) as f32;
+                        b.found = Some(f);
+                        b.news = true;
+                        if let Some(d) = b.days.last_mut() {
+                            d.read += 1;
+                        }
+                        write(&b);
+                        gain
+                    }
+                    None => {
+                        offline = true;
+                        0.0
+                    }
+                }
             }
+            _ => {
+                doing(Doing::Zuma);
+                let kept = b.kept;
+                if !games(&mut b, &tracks) {
+                    break;
+                }
+                if b.kept != kept {
+                    test(&mut b, &exam);
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+        };
+        if may() || gain > 0.0 {
+            will::did(act, gain, today());
         }
     }
+    will::think(&stand(&b), today());
     doing(Doing::Nothing);
     b.spent += t0.elapsed().as_secs_f32();
     write(&b);
@@ -244,6 +294,8 @@ fn test(b: &mut Book, tracks: &[practice::Track]) {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Doing {
     Nothing,
+    /// looking where he stands, and what to do next
+    Choosing,
     Words,
     Reading,
     Zuma,
@@ -266,12 +318,14 @@ pub struct Look {
     pub words: (usize, usize),
     /// the rules he made up, in words
     pub rules: Vec<String>,
+    /// what he wants to reach
+    pub goal: Option<String>,
 }
 
 pub fn look(fr: bool) -> Look {
     let b = book();
     let doing = *DOING.lock().unwrap_or_else(|e| e.into_inner());
-    Look { doing, told: NOW.load(Ordering::SeqCst), days: b.days, tried: b.tried, kept: b.kept, words: b.words, rules: Knobs::now().rules.said(fr) }
+    Look { doing, told: NOW.load(Ordering::SeqCst), days: b.days, tried: b.tried, kept: b.kept, words: b.words, rules: Knobs::now().rules.said(fr), goal: will::goal(fr) }
 }
 
 /// "Train now" and "Stop" in his room.
@@ -282,12 +336,15 @@ pub fn train(on: bool) {
     }
 }
 
-fn words(b: &mut Book) {
+/// What you taught him since he last went over it: its mark.
+fn new_words(b: &Book) -> Option<u64> {
     let v = crate::order::lessons();
     let mark = v.iter().flat_map(|(a, b)| a.bytes().chain([0]).chain(b.bytes()).chain([1])).fold(0xcbf2_9ce4_8422_2325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100_0000_01b3));
-    if v.is_empty() || mark == b.lessons {
-        return;
-    }
+    (!v.is_empty() && mark != b.lessons).then_some(mark)
+}
+
+fn words(b: &mut Book) {
+    let (v, Some(mark)) = (crate::order::lessons(), new_words(b)) else { return };
     let m = crate::mind::practise(&v, may);
     if m.is_none() && !may() {
         return; // (you came back: another time)
@@ -316,8 +373,13 @@ fn games(b: &mut Book, tracks: &[practice::Track]) -> bool {
             rules::surveyed(s);
             return false;
         }
-        let ((v, k), seed) = (s.next(now, &mut roll), roll(600_000));
-        s.saw(&v, practice::game(&tracks[seed as usize % tracks.len()], seed, k));
+        // (half of them at the pace he loses most)
+        let (v, k) = s.next(now, &mut roll);
+        let seed = if roll(2) == 0 { roll(600_000) } else { roll(150_000) * 4 + weakest(&b.paces) };
+        let game = practice::game(&tracks[seed as usize / 4 % tracks.len()], seed, k);
+        s.saw(&v, game);
+        let p = &mut b.paces[seed as usize % 4];
+        *p = (p.0 * 0.995 + game.0 as u8 as f32, p.1 * 0.995 + 1.0);
         b.games += 1;
     }
     let idea = if s.ready() { s.idea(now) } else { None };
@@ -338,6 +400,12 @@ fn games(b: &mut Book, tracks: &[practice::Track]) -> bool {
         write(b);
     }
     true
+}
+
+/// Which of the four paces he loses most at (practice::KINDS).
+fn weakest(p: &[(f32, f32); 4]) -> u32 {
+    let won = |x: &(f32, f32)| (x.0 + 1.0) / (x.1 + 1.0);
+    (0..4).min_by(|&a, &b| won(&p[a]).total_cmp(&won(&p[b]))).unwrap_or(0) as u32
 }
 
 fn better(b: &mut Book, idea: Knobs, v: &[rules::Pair]) {
@@ -376,7 +444,7 @@ pub fn asked(text: &str, fr: bool) -> Option<String> {
     let mine = has(&["i m going to", "i am going to", "i go to", "i want", "to learn", "to practise", "to practice", "to train", "i learn", "i practise", "i practice", "i train", "je vais", "je veux", "pour apprendre", "how to"]);
     if leaves && learns && !mine && low.split(' ').count() <= 14 {
         SENT.store(true, Ordering::SeqCst);
-        return Some(t("Okay, have a good time! A minute after you're gone I'll start: your words, then Zuma, for half an hour at most. I'll tell you when you're back what came of it.", "D'accord, à tout à l'heure ! Une minute après ton départ je commence : tes mots, puis Zuma, une demi-heure au plus. À ton retour je te dis ce que ça a donné."));
+        return Some(t("Okay, have a good time! A minute after you're gone I'll start, for half an hour at most: what you taught me first, then whatever brings me furthest. I'll tell you when you're back what came of it.", "D'accord, à tout à l'heure ! Une minute après ton départ je commence, une demi-heure au plus : d'abord ce que tu m'as appris, puis ce qui me fait le plus progresser. À ton retour je te dis ce que ça a donné."));
     }
     // "learn that my sister is called Anna": noted as ever, and he has it in mind when you talk
     if let Some(n) = ["learn that ", "remember that ", "apprends que ", "retiens que "].iter().find(|s| low.starts_with(**s)) {
@@ -399,7 +467,7 @@ pub fn asked(text: &str, fr: bool) -> Option<String> {
         reads(on);
         return Some(if on { t("Okay! While I practise I'll read a few Wikipedia pages around what you asked me to read. Only those titles go out, nothing about you.", "D'accord ! Pendant mes entraînements, je lirai quelques pages de Wikipédia autour de ce que tu m'as demandé de lire. Seuls ces titres sortent, rien sur toi.") } else { t("Okay, I'll only read what you ask for.", "D'accord, je ne lis que ce que tu demandes.") });
     }
-    if let Some(a) = rules::asked(low, fr) {
+    if let Some(a) = will::asked(low, fr).or_else(|| rules::asked(low, fr)) {
         return Some(a);
     }
     match low {
@@ -522,7 +590,7 @@ mod tests {
         let mut k = Knobs::now().sane();
         for _ in 0..500 {
             n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-            k = k.turned((n >> 8) as usize % 8, if n >> 20 & 1 == 0 { 1.3 } else { 0.7 });
+            k = k.turned((n >> 8) as usize % 10, if n >> 20 & 1 == 0 { 1.3 } else { 0.7 });
             assert_eq!(k, k.sane());
         }
     }

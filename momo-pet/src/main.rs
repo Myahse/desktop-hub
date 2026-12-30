@@ -43,6 +43,7 @@ mod notes;
 mod chatter;
 mod outfit;
 mod rules;
+mod will;
 mod seek;
 mod sight;
 mod tricks;
@@ -1665,7 +1666,7 @@ fn main() {
                 }
                 let calm = game.is_none() && next_game.is_none() && wardrobe.is_none() && training.is_none() && !chat.open && !chat.waiting && !s.video && s.typing < 0.3 && away::secs() < 60.0 && errand.is_none() && held.is_none() && study.is_none() && letter.is_none() && !momo.is_held() && !tasks::waiting() && !care::waiting() && !eyes::fullscreen(GetForegroundWindow());
                 let fr = tasks::in_french(chat.last_said());
-                if let Some(t) = calm.then(|| helps::news(fr).or_else(|| school::news(fr)).or_else(|| curious::news(fr))).flatten() {
+                if let Some(t) = calm.then(|| helps::news(fr).or_else(|| will::news(fr)).or_else(|| school::news(fr)).or_else(|| curious::news(fr))).flatten() {
                     chat.show((momo.x, momo.y), height, false);
                     chat.reply(&t);
                     spoke = Some(Instant::now());

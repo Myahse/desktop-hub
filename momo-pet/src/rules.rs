@@ -169,8 +169,8 @@ pub fn examine(roll: &mut impl FnMut(u32) -> u32, mut play: impl FnMut(u32, u32)
 // ---------------------------------------------------------------- where ideas come from
 
 /// Little changes he can make: each thing he sees, more or less of it, while building or in a hurry; and
-/// his eight settings.
-const NUDGES: usize = SENSES * 2 + 8;
+/// his ten settings.
+const NUDGES: usize = SENSES * 2 + 10;
 /// how strong a nudge is, and how many go into one game
 const NUDGE: f32 = 4.0;
 const AT_ONCE: usize = 6;
@@ -276,8 +276,9 @@ impl Survey {
 }
 
 pub fn both(tracks: &[practice::Track], seed: u32, i: u32, a: Knobs, b: Knobs) -> Pair {
-    let t = &tracks[(i as usize + seed as usize) % tracks.len()];
     let s = seed + i;
+    // (four games on each way, one of every pace)
+    let t = &tracks[s as usize / 4 % tracks.len()];
     (practice::game(t, s, a), practice::game(t, s, b))
 }
 
@@ -297,12 +298,16 @@ pub struct Version {
 pub struct Notebook {
     /// the last one is how he plays now; empty: as he was made
     pub versions: Vec<Version>,
+    /// how he was made when he wrote the last one: made better since, he starts from there
+    made: u32,
     /// what he is finding out just now
     survey: Survey,
     /// versions taken back, by him or by you
     pub undone: u32,
 }
 
+/// counts up when he is made better
+const MADE: u32 = 2;
 /// so many he keeps
 const KEEPS: usize = 40;
 
@@ -330,6 +335,15 @@ pub fn start(old: Option<Knobs>) {
     with(|b| {
         if let Some(way) = old.filter(|_| b.versions.is_empty() && b.undone == 0) {
             b.versions.push(Version { day: 0, way, score: None });
+            save(b);
+        }
+        // (his own way stays in the notebook: he checks himself which one is better, and you can go back to it)
+        if b.made < MADE {
+            b.made = MADE;
+            if !b.versions.is_empty() {
+                b.versions.push(Version { day: 0, way: Knobs::made(), score: None });
+                b.survey = Survey::default();
+            }
             save(b);
         }
         plays(b);
@@ -427,7 +441,7 @@ pub fn asked(low: &str, fr: bool) -> Option<String> {
                 let _ = std::fs::copy(&p, p.with_file_name("rules-before.json"));
             }
             with(|b| {
-                *b = Notebook { undone: b.undone + 1, ..Default::default() };
+                *b = Notebook { undone: b.undone + 1, made: MADE, ..Default::default() };
                 save(b);
                 plays(b);
             });
@@ -544,7 +558,7 @@ mod tests {
             })
         };
         let many = |a: Knobs, b: Knobs, seed: u32, n: u32| on(&tracks, a, b, seed, n);
-        let start = std::env::var("FROM").ok().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Knobs::made());
+        let start = if std::env::var_os("KNOBS").is_some() { Knobs::now() } else { std::env::var("FROM").ok().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Knobs::made()) };
         let (mut now, mut d, t0) = (start, dice(get("DICE", 4242)), std::time::Instant::now());
         let (mut tried, mut kept, mut games, mut survey) = (0, 0, 0, Survey::default());
         while t0.elapsed().as_secs() < secs as u64 {

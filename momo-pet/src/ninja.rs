@@ -96,7 +96,8 @@ pub fn plays() -> bool {
 static ALONE: Mutex<Option<Instant>> = Mutex::new(None);
 static NEXT: Mutex<Option<Instant>> = Mutex::new(None);
 const A_VISIT: Duration = Duration::from_secs(25 * 60);
-const BETWEEN: Duration = Duration::from_secs(3 * 3600);
+/// how he stood when he left
+static WAS: Mutex<Option<Trained>> = Mutex::new(None);
 
 /// The game is there, and you know which profile is his.
 pub fn ready() -> bool {
@@ -118,6 +119,15 @@ pub fn by_himself(may: bool, calm: bool) -> bool {
     if let Some(t) = *a {
         if !plays() {
             *a = None;
+            drop(a);
+            // was it worth it? Then he goes again sooner
+            if let Some(was) = WAS.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let now = trained();
+                let gain = (now.goals.saturating_sub(was.goals) as f32 + now.won.saturating_sub(was.won) as f32 * 0.3 + now.steps.saturating_sub(was.steps) as f32 * 0.01).min(1.0);
+                crate::will::did(crate::will::Act::Ninja, gain, crate::notes::now().div_euclid(1440));
+            }
+            *NEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + crate::will::away());
+            return false;
         } else if t.elapsed() > A_VISIT || !power || !may {
             stop();
         }
@@ -129,8 +139,9 @@ pub fn by_himself(may: bool, calm: bool) -> bool {
     if !may || !calm || !power || plays() || Instant::now() < *since || !ready() || crate::pc::big_game() || crate::pc::runs(GAME) || crate::broforce::plays() {
         return false;
     }
-    *since = Instant::now() + BETWEEN;
+    *since = Instant::now() + crate::will::away();
     *a = Some(Instant::now());
+    *WAS.lock().unwrap_or_else(|e| e.into_inner()) = Some(trained());
     drop((a, next));
     let _ = asked("play mini ninjas", false);
     if !plays() {

@@ -306,6 +306,8 @@ fn room(t: &Table) -> f32 {
 
 /// what throwing a ball away is worth: a little time lost
 const AWAY: f32 = -0.5;
+/// so many shots he thinks further about
+const FEW: usize = 5;
 
 /// How he weighs things.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -326,9 +328,19 @@ pub struct Knobs {
     time: f32,
     /// how many seconds of the whole way he counts for each group of a domino
     each: f32,
+    /// how often a ball goes in on the other side than he meant: every shot is worth what both come to
+    #[serde(default = "none")]
+    miss: f32,
+    /// how much counts what the ball after this one could then build
+    #[serde(default = "none")]
+    deep: f32,
     /// the rules he made up himself (rules.rs)
     #[serde(default)]
     pub rules: crate::rules::Rules,
+}
+
+fn none() -> f32 {
+    0.0
 }
 
 impl Knobs {
@@ -347,7 +359,7 @@ impl Knobs {
     #[cfg(test)]
     pub fn of(v: &str) -> Knobs {
         let e: Vec<f32> = v.split(',').map(|v| v.parse().unwrap()).collect();
-        Knobs { ahead: e[0], plan: e[1], cost: e[2], goal: e[3], near: e[4], slow: e[5], time: e[6], each: e[7], rules: Default::default() }
+        Knobs { ahead: e[0], plan: e[1], cost: e[2], goal: e[3], near: e[4], slow: e[5], time: e[6], each: e[7], miss: e.get(8).copied().unwrap_or(0.0), deep: e.get(9).copied().unwrap_or(0.0), rules: Default::default() }
     }
 
     /// Plays like this from now on (never far from what makes sense).
@@ -369,8 +381,8 @@ impl Knobs {
         Knobs { rules, ..self }
     }
 
-    fn all(&mut self) -> [(&mut f32, f32, f32); 8] {
-        [(&mut self.ahead, 0.0, 1.2), (&mut self.plan, 0.4, 1.0), (&mut self.cost, 1.0, 20.0), (&mut self.goal, 4.0, 14.0), (&mut self.near, 20.0, 90.0), (&mut self.slow, 5.0, 40.0), (&mut self.time, 4.0, 60.0), (&mut self.each, 2.0, 8.0)]
+    fn all(&mut self) -> [(&mut f32, f32, f32); 10] {
+        [(&mut self.ahead, 0.0, 1.2), (&mut self.plan, 0.4, 1.0), (&mut self.cost, 1.0, 20.0), (&mut self.goal, 4.0, 14.0), (&mut self.near, 20.0, 90.0), (&mut self.slow, 5.0, 40.0), (&mut self.time, 4.0, 60.0), (&mut self.each, 2.0, 8.0), (&mut self.miss, 0.0, 0.5), (&mut self.deep, 0.0, 1.5)]
     }
 
     pub fn sane(mut self) -> Knobs {
@@ -393,7 +405,7 @@ impl Knobs {
 
 static MINE: std::sync::Mutex<Option<Knobs>> = std::sync::Mutex::new(None);
 
-const KNOBS: Knobs = Knobs { ahead: 0.3, plan: 0.7, cost: 8.0, goal: 7.0, near: 79.0, slow: 25.0, time: 16.0, each: 5.0, rules: crate::rules::Rules::NONE };
+const KNOBS: Knobs = Knobs { ahead: 0.3, plan: 0.7, cost: 8.0, goal: 7.0, near: 50.0, slow: 25.0, time: 16.0, each: 5.0, miss: 0.4, deep: 0.5, rules: crate::rules::Rules::NONE };
 
 /// The best the ball after this one can do.
 fn after(lines: &[Vec<Bead>], but: usize, own: &[Bead], colour: u8) -> f32 {
@@ -406,6 +418,22 @@ fn after(lines: &[Vec<Bead>], but: usize, own: &[Bead], colour: u8) -> f32 {
                 best = best.max(good(put(&mut l.to_vec(), k, colour)));
             }
         }
+    }
+    best
+}
+
+/// What the ball after this one can build at best on this line: what it sets off, and the plan it leaves.
+fn builds(l: &[Bead], colour: u8, k: &Knobs) -> f32 {
+    let mut best = 0.0f32;
+    for i in 0..=l.len() {
+        // (anywhere in a run comes to the same)
+        let twin = i > 0 && i < l.len() && l[i - 1].colour == l[i].colour && (l[i].colour != colour || l[i - 1].open);
+        if twin || !(i > 0 && l[i - 1].open || i < l.len() && l[i].open) {
+            continue;
+        }
+        let mut own = l.to_vec();
+        let g = put(&mut own, i, colour);
+        best = best.max(prize(g, k) + k.plan * domino(&own, k));
     }
     best
 }
@@ -462,6 +490,8 @@ pub fn choose_as(t: &Table, mut k_: Knobs) -> Option<Shot> {
     let way_secs = whole;
     let calm = if t.tunnels { 0.0 } else { 1.0 } * (2.0 * secs_left / k_.near - 1.0).clamp(0.0, 1.0) * ((way_secs - k_.slow) / 6.0).clamp(0.0, 1.0);
     let mut best: Option<Shot> = None;
+    // (the best few, to think further about: their line, place, swapped or not)
+    let mut few: Vec<(Shot, usize, usize, bool)> = vec![];
     let own_rules = !k_.rules.none();
     for b in &t.balls {
         // where it will be when the shot gets there
@@ -519,14 +549,21 @@ pub fn choose_as(t: &Table, mut k_: Knobs) -> Option<Shot> {
                 let line = &beads[l];
                 let (g, then, grown) = plan(l, place, swap);
                 // the same, had it gone in on the other side
-                let (g2, _, grown2) = plan(l, if place == k { k + 1 } else { k }, swap);
-                let quick = if g.gone > 0 {
-                    good(g) * pressing * if g2.gone > 0 { 1.0 } else { sure }
+                let (g2, then2, grown2) = plan(l, if place == k { k + 1 } else { k }, swap);
+                let fast = |g: Gain, g2: Gain, place: usize| if g.gone > 0 {
+                    good(g) * pressing * if g2.gone > 0 || k_.miss > 0.0 { 1.0 } else { sure }
                 } else {
                     // next to its own colour is a start; between two others it gets in the way
                     let splits = place > 0 && place < line.len() && line[place - 1].colour == line[place].colour;
                     g.met as f32 * 3.0 - if splits { 3.0 } else { 0.0 } - 1.0
-                } + then;
+                };
+                let mut quick = fast(g, g2, place) + then;
+                // (it may go in on the other side: then it is worth what that comes to)
+                let astray = k_.miss + (1.0 - sure) * (0.5 - k_.miss);
+                if k_.miss > 0.0 {
+                    quick += astray * (fast(g2, g, if place == k { k + 1 } else { k }) + then2 - quick);
+                }
+                let sure = if k_.miss > 0.0 { 1.0 - astray } else { sure };
                 let slow = |g: Gain, grown: f32| prize(g, &k_) + k_.plan * (top(l, grown) - now) - 1.0;
                 let worth = if calm > 0.0 { calm * (sure * slow(g, grown) + (1.0 - sure) * slow(g2, grown2)) } else { 0.0 } + (1.0 - calm) * quick - if swap { 0.4 } else { 0.0 } - s / 2000.0;
                 // (and what he found out himself)
@@ -537,7 +574,8 @@ pub fn choose_as(t: &Table, mut k_: Knobs) -> Option<Shot> {
                 } else {
                     worth
                 };
-                if best.is_none_or(|b| worth > b.worth) {
+                let top_few = k_.deep > 0.0 && calm > 0.0;
+                if top_few || best.is_none_or(|b| worth > b.worth) {
                     let own = t.balls[i].s;
                     let (lo, hi) = if g.gone > 1 {
                         let l = &lines[l];
@@ -546,9 +584,30 @@ pub fn choose_as(t: &Table, mut k_: Knobs) -> Option<Shot> {
                         (own, own)
                     };
                     best = Some(Shot { aim, swap, worth, zone: (t.balls[i].lane, lo, hi), flies: s, times: g.times, by: t.balls[i].s, ahead: place == k });
+                    if top_few {
+                        // (the same place aimed at a little differently is the same idea: the better aim stays)
+                        let me = (best.unwrap(), l, place, swap);
+                        match few.iter_mut().find(|f| (f.1, f.2, f.3) == (l, place, swap)) {
+                            Some(f) if f.0.worth < worth => *f = me,
+                            Some(_) => {}
+                            None => few.push(me),
+                        }
+                    }
                 }
             }
         }
+    }
+    if !few.is_empty() {
+        few.sort_by(|a, b| b.0.worth.total_cmp(&a.0.worth));
+        few.truncate(FEW);
+        for (s, l, place, swap) in &mut few {
+            let (c, then) = if *swap { (t.next, t.now) } else { (t.now, t.next) };
+            let mut own = beads[*l].clone();
+            put(&mut own, *place, c);
+            let there = builds(&own, then, &k_);
+            s.worth += k_.deep * calm * (there - k_.plan * now);
+        }
+        best = few.iter().map(|f| f.0).max_by(|a, b| a.worth.total_cmp(&b.worth));
     }
     #[cfg(test)]
     if std::env::var_os("TRACE").is_some() {
@@ -1041,6 +1100,27 @@ pub mod practice {
             assert!(path.iter().all(|p| (8.0..632.0).contains(&p.0) && (8.0..472.0).contains(&p.1) && far(*p, *frog) > 45.0), "{n}: out of the picture or over him");
             let near = (0..path.len()).step_by(8).flat_map(|i| (i + 120..path.len()).step_by(8).map(move |j| (i, j))).map(|(i, j)| far(path[i], path[j])).fold(f32::MAX, f32::min);
             assert!(near > 36.0, "{n}: {near} from itself");
+        }
+    }
+
+    /// How long he thinks about a shot, at worst (a full table).
+    #[test]
+    #[ignore]
+    fn how_long_he_thinks() {
+        for (name, k) in [("as made", Knobs::made()), ("without looking ahead", Knobs { deep: 0.0, ..Knobs::made() })] {
+            for (balls, colours) in [(40, 4), (80, 4), (120, 6)] {
+                let (mut all, mut worst, mut n) = (0.0f32, 0.0f32, 0);
+                for seed in 1..=3 {
+                    Game::new(seed, colours, balls, 22.0).play(|t| {
+                        let t0 = std::time::Instant::now();
+                        let s = choose_as(t, k);
+                        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+                        (all, worst, n) = (all + ms, worst.max(ms), n + 1);
+                        s
+                    });
+                }
+                println!("THINKS {name}, {balls} balls: {:.2} ms, at worst {worst:.1}", all / n as f32);
+            }
         }
     }
 
