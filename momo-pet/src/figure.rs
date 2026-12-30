@@ -16,6 +16,9 @@ struct Place {
     p: V,
     n: V,
     c: [f32; 4],
+    /// its own colour, and what that is for (character.py), so it can be painted anew
+    own: [u8; 3],
+    kind: u8,
     shine: f32,
     b: [u8; 4],
     w: [f32; 4],
@@ -170,8 +173,8 @@ impl Figure {
                     .map(|_| {
                         let p = [0; 3].map(|_: i32| i16::from_le_bytes(b.take()) as f32 / 8192.0);
                         let n = [0; 3].map(|_: i32| b.u8() as i8 as f32 / 127.0);
-                        let c = [0; 4].map(|_: i32| b.u8() as f32 / 255.0);
-                        Place { p, n, c, shine: b.u8() as f32 / 255.0, b: b.take(), w: b.take::<4>().map(|w| w as f32 / 255.0) }
+                        let c = [0; 4].map(|_: i32| b.u8());
+                        Place { p, n, c: c.map(|x| x as f32 / 255.0), own: [c[0], c[1], c[2]], shine: b.u8() as f32 / 255.0, kind: b.u8(), b: b.take(), w: b.take::<4>().map(|w| w as f32 / 255.0) }
                     })
                     .collect();
                 Part { name, flat, v, f: (0..nf).map(|_| [b.u16(), b.u16(), b.u16()]).collect() }
@@ -180,6 +183,35 @@ impl Figure {
         let find = |n: &str| bones.iter().position(|b| b.name == n).unwrap_or(0);
         let eyes = [find("eye.L"), find("eye.R")];
         Figure { turns: vec![Turn::NONE; bones.len()], bones, parts, eyes, seen: vec![], col: vec![], depth: vec![] }
+    }
+
+    #[cfg(test)]
+    pub fn has(&self, part: &str) -> bool {
+        self.parts.iter().any(|p| p.name == part)
+    }
+
+    /// Other colours: for each kind of colour what it was made in, and what it becomes. Light and
+    /// shade stay where they are painted.
+    pub fn paint(&mut self, to: &[Option<(u32, u32)>; 7]) {
+        let rgb = |c: u32| [c >> 16 & 255, c >> 8 & 255, c & 255].map(|v| v as f32 / 255.0);
+        let light = |c: [f32; 3]| 0.30 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+        for v in self.parts.iter_mut().flat_map(|p| &mut p.v) {
+            let own = v.own.map(|x| x as f32 / 255.0);
+            let new = match to.get(v.kind as usize).copied().flatten() {
+                None => own,
+                Some((was, is)) => {
+                    let (base, is) = (light(rgb(was)), rgb(is));
+                    let l = light(own);
+                    if l <= base {
+                        is.map(|c| c * (l / base).powf(0.9))
+                    } else {
+                        let up = ((l - base) / (1.0 - base).max(0.05)).min(1.0);
+                        is.map(|c| c + (1.0 - c) * up)
+                    }
+                }
+            };
+            v.c[..3].copy_from_slice(&new);
+        }
     }
 
     pub fn bone(&self, name: &str) -> usize {

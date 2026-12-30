@@ -37,6 +37,8 @@ pub enum Part {
     Fact(String, String, String),
     /// one of these is chosen: its name, the choices, which one
     Pick(&'static str, Vec<String>, usize),
+    /// steps through what there is: its name, what it is, the chosen one, its colour
+    Step(&'static str, String, String, Option<u32>),
     /// on or off
     Switch(&'static str, String, bool),
     /// what you can click: its name, what stands on it, whether it stands out
@@ -847,6 +849,28 @@ impl Glass {
                         self.spots.push(Spot { id, r: a });
                     }
                 }
+                Part::Step(name, t, v, dot) => {
+                    p.words(t, Font::Plain, 13.0, [l, y, l + 112.0 * k, y + high], INK, 1.0, 3);
+                    let x = l + 116.0 * k;
+                    p.fill([x, y, r, y + high], 8.0 * k, [255.0; 3], 0.08);
+                    let b = 28.0 * k;
+                    for (id, sign, a) in [(format!("{name}#-"), "\u{E76B}", [x, y, x + b, y + high]), (format!("{name}#+"), "\u{E76C}", [r - b, y, r, y + high])] {
+                        if hover(&id) {
+                            p.fill([a[0] + 2.0 * k, a[1] + 2.0 * k, a[2] - 2.0 * k, a[3] - 2.0 * k], 6.0 * k, [255.0; 3], 0.14);
+                        }
+                        p.words(sign, Font::Icon, 10.0, a, INK, 1.0, 1);
+                        self.spots.push(Spot { id, r: a });
+                    }
+                    let mut from = x + b;
+                    if let Some(c) = dot {
+                        let (d, m) = (12.0 * k, y + high / 2.0);
+                        // (a pale rim, so that black shows on the dark glass)
+                        p.fill([from + 3.0 * k, m - d / 2.0 - k, from + 5.0 * k + d, m + d / 2.0 + k], d, [255.0; 3], 0.55);
+                        p.fill([from + 4.0 * k, m - d / 2.0, from + 4.0 * k + d, m + d / 2.0], d / 2.0, [(c >> 16 & 255) as f32, (c >> 8 & 255) as f32, (c & 255) as f32], 1.0);
+                        from += d + 6.0 * k;
+                    }
+                    p.words(v, Font::Bold, 12.0, [from, y, r - b, y + high], INK, 1.0, 1);
+                }
                 Part::Switch(name, t, on) => {
                     p.words(t, Font::Plain, 13.0, [l, y, r - 46.0 * k, y + high], INK, 1.0, 3);
                     let (tw, th) = (36.0 * k, 20.0 * k);
@@ -1001,6 +1025,7 @@ fn height(p: &Part, k: f32) -> f32 {
         Part::Fact(_, a, b) => measure(a, Font::Small, 12.0, inner, k) + measure(b, Font::Bold, 13.0, inner, k) + 2.0 * k,
         Part::Pick(..) => 32.0 * k,
         Part::Switch(..) => 26.0 * k,
+        Part::Step(..) => 26.0 * k,
         Part::Buttons(_) => 34.0 * k,
         Part::Pictures(v) => {
             // as high as the pictures are, side by side
@@ -1288,6 +1313,9 @@ impl Paint {
         let Some(v) = v else { return };
         if let Some(l) = &v.level {
             return self.level(r, l);
+        }
+        if let Some(p) = &v.photo {
+            return self.picture(p, r, 10.0 * k);
         }
         let s = (r[2] - r[0]) / 640.0;
         let at = |p: (f32, f32)| (r[0] + p.0 * s, r[1] + p.1 * s);

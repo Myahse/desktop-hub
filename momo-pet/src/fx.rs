@@ -304,6 +304,11 @@ impl Fx {
             "coffee" => ("steam", 1.1, false),
             "think" => ("ask", 0.35, true),
             "surprised" => ("wow", 0.05, true),
+            "cry" => ("drop", 0.3, false),
+            "kiss" | "hug" => ("heart", 0.5, false),
+            "doze" => ("zed", 2.4, false),
+            "headbang" | "robot" | "twist" | "drum" => ("note", 0.6, false),
+            "tada" | "trophy" | "hero" => ("star", 0.5, false),
             _ => return,
         };
         // (the moment one is due falls in this frame)

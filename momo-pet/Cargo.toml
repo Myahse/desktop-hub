@@ -48,6 +48,10 @@ windows = { version = "0.61", features = [
     "Win32_System_Diagnostics_Debug",
     "Win32_Networking_WinInet",
     "Media_Control",
+    # hide and seek with the camera, when you allow it: is there a face?
+    "Media_Capture",
+    "Media_Capture_Frames",
+    "Media_FaceAnalysis",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_Accessibility",

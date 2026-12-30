@@ -67,6 +67,7 @@ pub fn asked(text: &str, fr: bool) -> Option<String> {
         Ask::Stop => {
             STOP.store(true, Ordering::SeqCst);
             crate::broforce::stop();
+            crate::ninja::stop();
             Some(t("Okay, your turn!", "D'accord, à toi !"))
         }
         Ask::Play if ON.load(Ordering::SeqCst) => Some(t("I'm on it! Say \"stop\" when you want to play.", "J'y suis ! Dis « stop » quand tu veux jouer.")),

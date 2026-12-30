@@ -74,11 +74,29 @@ pub struct Store {
     /// what he calls you
     #[serde(default)]
     pub name: String,
+    /// may he look through the camera while you play? (not asked yet: nothing)
+    #[serde(default)]
+    pub camera: Option<bool>,
+    /// hide and seek: how often you won, and he
+    #[serde(default)]
+    pub seek_you: u32,
+    #[serde(default)]
+    pub seek_me: u32,
+    /// how much he says of his own accord: 0 hardly, 1, 2 a lot
+    #[serde(default = "one")]
+    pub chatty: u8,
+    /// he goes and plays his own games while you work (not asked yet: nothing)
+    #[serde(default)]
+    pub alone: Option<bool>,
+}
+
+fn one() -> u8 {
+    1
 }
 
 impl Default for Store {
     fn default() -> Self {
-        Store { notes: Vec::new(), next_id: 1, watch: false, talk: false, leave: Default::default(), helps: true, greeted: 0, curious: true, practises: true, reads: true, curious_told: false, name: String::new() }
+        Store { notes: Vec::new(), next_id: 1, watch: false, talk: false, leave: Default::default(), helps: true, greeted: 0, curious: true, practises: true, reads: true, curious_told: false, name: String::new(), camera: None, seek_you: 0, seek_me: 0, chatty: 1, alone: None }
     }
 }
 

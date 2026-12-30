@@ -45,15 +45,23 @@ def tail_at(u):
 for i in range(4): bone('tail.%d' % (i + 1), 'body' if i == 0 else 'tail.%d' % i, tail_at(i / 4), tail_at((i + 1) / 4))
 
 PIECES = []
-def piece(name, P, F, col, bones, shine=40, flat=False):
-    """col, bones: one value, or a function of (place, index)"""
+# what a piece's colour is for, so the app can paint it anew: 0 as it is, then
+FUR, HAIRS, DARK, EYES, FACE, CLOTH = 1, 2, 3, 4, 5, 6
+KIND = {'hood': FUR, 'bell': FUR, 'sleeve': FUR, 'ear': FUR, 'tail': FUR, 'hair': HAIRS, 'brow': HAIRS, 'belly': DARK, 'under': DARK, 'mitt': DARK, 'boot': DARK, 'eye': EYES, 'skin': FACE}
+def piece(name, P, F, col, bones, shine=40, flat=False, part=None, kind=None, way=None):
+    """col, bones: one value, or a function of (place, index); `part`: shown only when asked for ('+...');
+    `way`(middle of a face): where that side of a thin sheet looks"""
     c = [col(p, i) if callable(col) else col for i, p in enumerate(P)]
     b = [bones(p, i) if callable(bones) else [(1.0, bones)] for i, p in enumerate(P)]
+    if way:
+        def turn(f):
+            A, B, C = (V3(P[i]) for i in f); return f if (B - A).cross(C - A).dot(way((A + B + C) / 3)) > 0 else (f[0], f[2], f[1])
+        F = [turn(f) for f in F]
     # a closed thing that is inside out is turned round (thin patches are written the right way)
-    if not flat and name not in ('brow spot', 'cheek', 'ear in', 'belly', 'under'):
+    elif not flat and name not in ('brow spot', 'cheek', 'ear in', 'belly', 'under'):
         m = sum((V3(p) for p in P), V3((0, 0, 0))) / len(P)
         if sum((V3(P[a]) - m).dot((V3(P[b_]) - m).cross(V3(P[c_]) - m)) for a, b_, c_ in F) < 0: F = [(a, c_, b_) for a, b_, c_ in F]
-    PIECES.append(dict(name=name, P=[V3(p) for p in P], F=F, col=c, bones=b, shine=shine, flat=flat))
+    PIECES.append(dict(name=name, P=[V3(p) for p in P], F=F, col=c, bones=b, shine=shine, flat=flat, part=part or (name if name[0] == '+' else None), kind=KIND.get(name, 0) if kind is None else kind))
 def grid(nu, nv, f, closed_u=False):
     """a sheet of places f(u, v); faces turned so that u x v looks out"""
     P = [f(i / (nu if closed_u else nu), j / nv) for j in range(nv + 1) for i in range(nu if closed_u else nu + 1)]
@@ -125,17 +133,27 @@ for s in (-1, 1):
 def trim(v): a = tau * v; return hood_at(a, rim(a) + 0.02, 1.0)
 P, F = grid(8, 66, lambda u, v: None or (lambda c, q: c + q)(trim(v), (lambda a, b: ((trim(v) - DC).normalized() * cos(a) + V3((cos(b), sin(b), 0)) * sin(a)) * (0.125 + 0.022 * abs(sin(11 * b))))(tau * u, tau * v)), True)
 piece('trim', P, F, lambda p, i: mix(CREAM, CREAMD, 0.35 * abs(cos(11 * tau * (i // 8) / 66)) ** 3), 'head', 15)
-for s, k in ((-1, 'L'), (1, 'R')):
-    T = turned(rx=-0.12, ry=s * 0.22, rz=-s * 0.42); Ti = T.inverted(); c = V3((s * 0.98, 1.62, -0.12))
-    def ear(p, i, T=Ti, c=c):
-        q = T @ (p - c); e = math.hypot(q.x / 0.31, (q.y + 0.03) / 0.36)
-        return mix(RUSTD, COCOA, step(-0.1, 0.42, q.y))
-    P, F = ball(c, (0.45, 0.50, 0.21), 20, 12, T)
-    piece('ear', P, F, ear, lambda p, i, k=k: [(step(1.18, 1.5, p.y), 'ear.' + k), (1 - step(1.18, 1.5, p.y), 'head')], 30)
-    for rx, ry, dz, dy, cc in ((0.33, 0.37, 0.0, -0.035, CREAM), (0.20, 0.21, 0.020, -0.15, hexc(0xF3B9A4))):
-        def inner(u, v, rx=rx, ry=ry, dz=dz, dy=dy):
-            x, y = rx * cos(tau * u) * v, dy - ry * sin(tau * u) * v; return c + T @ V3((x, y, 0.21 * math.sqrt(1 - (x / 0.45) ** 2 - (y / 0.5) ** 2) + 0.014 + dz - 0.02 * v ** 8))
-        piece('ear in', *grid(24, 3, inner), cc, lambda p, i, k=k: [(step(1.18, 1.5, p.y), 'ear.' + k), (1 - step(1.18, 1.5, p.y), 'head')], 20)
+def ear_w(k, lo=1.18, hi=1.5): return lambda p, i: [(step(lo, hi, p.y), 'ear.' + k), (1 - step(lo, hi, p.y), 'head')]
+def ears(kind, c0, r, turn, inner, tip=COCOA, narrow=None):
+    """a pair of ears; `narrow`(h: 0 at the root .. 1 at the tip) how much of its width is left"""
+    for s, k in ((-1, 'L'), (1, 'R')):
+        T = turned(rx=-0.12, ry=s * 0.22, rz=-s * turn); Ti = T.inverted(); c = V3((s * c0[0], c0[1], c0[2])); part = '+ears.' + kind
+        def shape(x, y, z):
+            h = max(0.0, min(1.0, (y / r[1] + 1) / 2)); n = narrow(h) if narrow else 1; return c + T @ V3((x * n, y, z * (0.35 + 0.65 * n) if narrow else z))
+        P, F = ball((0, 0, 0), r, 20, 14); P = [shape(*q) for q in P]
+        def col(p, i):
+            q = Ti @ (p - c); return mix(RUSTD, tip, step(-0.1, 0.42, q.y / r[1] * 0.5))
+        piece('ear', P, F, col, ear_w(k), 30, part=part)
+        for rx, ry, dz, dy, cc in inner:
+            def face(u, v):
+                x, y = rx * cos(tau * u) * v, dy - ry * sin(tau * u) * v; h = max(0.0, min(1.0, (y / r[1] + 1) / 2)); n = narrow(h) if narrow else 1
+                z = r[2] * math.sqrt(max(0.02, 1 - (x / r[0]) ** 2 - (y / r[1]) ** 2)) + 0.014 / max(n, 0.4) + dz - 0.02 * v ** 8; return shape(x, y, z)
+            piece('ear in', *grid(24, 3, face), cc, ear_w(k), 20, part=part)
+PINKISH = hexc(0xF3B9A4)
+ears('panda', (0.98, 1.62, -0.12), (0.45, 0.50, 0.21), 0.42, ((0.33, 0.37, 0.0, -0.035, CREAM), (0.20, 0.21, 0.020, -0.15, PINKISH)))
+ears('cat', (0.90, 1.70, -0.12), (0.46, 0.62, 0.20), 0.30, ((0.32, 0.44, 0.0, -0.06, PINKISH),), RUSTD, lambda h: 1.08 - 0.98 * h ** 1.25)
+ears('bunny', (0.62, 2.02, -0.14), (0.27, 0.92, 0.17), 0.16, ((0.16, 0.70, 0.0, -0.05, PINKISH),), RUSTL)
+ears('bear', (0.90, 1.52, -0.12), (0.37, 0.37, 0.20), 0.45, ((0.23, 0.23, 0.0, -0.03, CREAM),), RUSTD)
 
 # ---------- hair: thick soft locks ----------
 random.seed(11)
@@ -158,9 +176,9 @@ for s, k in ((-1, 'L'), (1, 'R')):
 lock(bezier((0.02, 1.10, 0.88), (0.10, 1.42, 1.16), (0.42, 1.62, 1.18), (0.50, 1.36, 1.24)), 0.09, 'fringe', 8, 10, 0.7, 0.1)
 
 # ---------- the face, painted on: thin patches that follow the head ----------
-def patch(name, cx, cy, f, nu, nv, col, b, lift, shine=0):
+def patch(name, cx, cy, f, nu, nv, col, b, lift, kind=None, shine=0):
     """f(u, v) -> (dx, dy) in the face's plane"""
-    P, F = grid(nu, nv, lambda u, v: on(HC, HR, cx + f(u, v)[0], cy + f(u, v)[1], lift)); piece(name, P, F, col, b, shine, True)
+    P, F = grid(nu, nv, lambda u, v: on(HC, HR, cx + f(u, v)[0], cy + f(u, v)[1], lift)); piece(name, P, F, col, b, shine, True, kind=kind)
 def disc(rx, ry, sq=2.0):
     def f(u, v):
         a = tau * u; k = (abs(cos(a)) ** sq + abs(sin(a)) ** sq) ** (-1 / sq); return rx * cos(a) * k * v, ry * sin(a) * k * v
@@ -174,8 +192,8 @@ EX, EY, EW, EH = 0.40, 0.06, 0.165, 0.225
 for s, k in ((-1, 'L'), (1, 'R')):
     e = 'eye.' + k; pv = on(HC, HR, s * EX, EY); bone(e, 'head', pv)
     bone('arc.' + k, 'head', on(HC, HR, s * EX, EY - 0.04)); bone('brow.' + k, 'head', on(HC, HR, s * EX, EY + 0.40)); bone('blush.' + k, 'head', on(HC, HR, s * 0.66, -0.14))
-    patch('eye', s * EX, EY, disc(EW, EH, 2.3), 28, 5, lambda p, i, y0=EY: mix(INK, AMBER, 0.85 * step(0.0, -0.95, (p.y - y0) / EH) * step(1.02, 0.78, i // 29 / 5 + 0.0)), e, 0.012, 120)
-    patch('eye', s * EX - 0.055, EY + 0.085, disc(0.055, 0.065), 14, 2, WHITE, e, 0.022); patch('eye', s * EX + 0.06, EY - 0.10, disc(0.026, 0.028), 10, 1, mix(WHITE, AMBER, 0.2), e, 0.022)
+    patch('eye', s * EX, EY, disc(EW, EH, 2.3), 28, 5, lambda p, i, y0=EY: mix(INK, AMBER, 0.85 * step(0.0, -0.95, (p.y - y0) / EH) * step(1.02, 0.78, i // 29 / 5 + 0.0)), e, 0.012, None, 120)
+    patch('eye', s * EX - 0.055, EY + 0.085, disc(0.055, 0.065), 14, 2, WHITE, e, 0.022, 0); patch('eye', s * EX + 0.06, EY - 0.10, disc(0.026, 0.028), 10, 1, mix(WHITE, AMBER, 0.2), e, 0.022, 0)
     LW = EW + 0.035
     patch('lash', s * EX, EY + EH + 0.02, stroke([(-LW, -0.055), (-LW * 0.5, 0.035), (LW * 0.5, 0.035), (LW, -0.055)], 0.030), 16, 2, INK, 'lash.' + k, 0.036)
     bone('lash.' + k, 'head', on(HC, HR, s * EX, EY + EH + 0.02))
@@ -204,7 +222,7 @@ def belly(u, v):
     a = tau * u; k = (abs(cos(a)) ** 2.5 + abs(sin(a)) ** 2.5) ** (-1 / 2.5); an = 0.62 * cos(a) * k * v; h = 0.68 + 0.42 * sin(a) * k * v
     q = bell(an / tau % 1.0, 1 - h); return q + V3((q.x, 0, q.z)).normalized() * (0.018 * (1 - v ** 6) - 0.004)
 piece('belly', *grid(30, 6, lambda u, v: belly(-u % 1.0, v)), lambda p, i: mix(COCOAL, COCOA, step(-1.0, -1.9, p.y)), bell_w, 20)
-piece('under', *grid(24, 1, lambda u, v: V3((sin(tau * u), 0, cos(tau * u) * 0.9)) * (0.85 * (1 - v)) + V3((0, -2.06, 0)), True), COCOA, 'hem', 10)
+piece('under', *grid(24, 1, lambda u, v: V3((sin(tau * u), 0, cos(tau * u) * 0.9)) * (0.85 * (1 - v)) + V3((0, -2.06, 0)), True), COCOA, 'hem', 10, way=lambda m: V3((0, -1, 0)))
 def ruff(u, v):
     b = tau * v; a = tau * u; r = 0.185 + 0.05 * abs(sin(6.5 * b)); d = V3((sin(b), 0, cos(b)))
     return V3((0, -0.70 - 0.05 * cos(b), 0.03)) + V3((d.x * 0.58, 0, d.z * 0.56)) + (d * cos(a) * 1.05 + V3((0, 1, 0)) * sin(a) * 0.8) * r
@@ -264,6 +282,87 @@ for x, y, rx, ry in ((0.30, -1.60, 0.42, 0.38), (-0.05, -1.42, 0.31, 0.29)): pie
 piece('+guitar', *ball((0.10, -1.50, 1.225), (0.12, 0.12, 0.03), 16, 8), COCOA, 'chest', 60)
 piece('+guitar', *tube(bezier((0.02, -1.46, 1.22), (-0.95, -0.98, 1.22)), lambda v: 0.06, 8, 6), COCOAL, 'chest', 100); piece('+guitar', *ball((-1.03, -0.94, 1.22), (0.15, 0.085, 0.05), 14, 8, turned(rz=-0.46)), COCOA, 'chest', 100)
 
+# ---------- his wardrobe ----------
+GOLD, CLOTHC, CLOTHD = hexc(0xF6C445), hexc(0xE2455A), hexc(0xA62A44)
+def round_neck(v, r=1.0, y=-0.62): b = tau * v; return V3((0.66 * r * sin(b), y - 0.05 * cos(b), 0.03 + 0.64 * r * cos(b)))
+def knit(p, i): return mix(CLOTHC, CLOTHD, 0.5 * (sin(p.x * 26 + p.y * 20) > 0.2))
+piece('+scarf', *tube(round_neck, lambda v: 0.17, 10, 48), knit, 'chest', 15, kind=CLOTH)
+piece('+scarf', *tube(bezier((-0.28, -0.70, 0.72), (-0.40, -0.95, 1.05), (-0.36, -1.30, 1.10), (-0.42, -1.62, 1.12)), lambda v: 0.0 if v in (0, 1) else 0.17, 10, 14, 0.45, lambda p: V3((0, 0.2, 1))), knit, 'chest', 15, kind=CLOTH)
+piece('+bell', *tube(lambda v: round_neck(v, 1.0, -0.66), lambda v: 0.085, 8, 48), CLOTHC, 'chest', 60, kind=CLOTH)
+piece('+bell', *ball((0, -0.88, 0.80), (0.15, 0.15, 0.15), 18, 12), lambda p, i: mix(GOLD, hexc(0x8A5A10), 0.9 * (abs(p.y + 0.92) < 0.018)), 'chest', 230)
+for s in (-1, 1):
+    piece('+tie', *ball((s * 0.21, -0.80, 0.80), (0.22, 0.15, 0.09), 14, 10, turned(rz=s * 0.25, ry=s * 0.3)), lambda p, i: mix(CLOTHC, CLOTHD, step(0.2, 0.05, abs(p.x))), 'chest', 90, kind=CLOTH)
+piece('+tie', *ball((0, -0.80, 0.86), (0.08, 0.09, 0.07), 10, 8), CLOTHD, 'chest', 90, kind=CLOTH)
+BOW = V3((-0.52, 1.66, 0.42))
+for s in (-1, 1):
+    T = turned(rz=0.35) @ turned(rz=s * 0.18, ry=s * 0.35)
+    P, F = ball((0, 0, 0), (0.27, 0.21, 0.12), 16, 10); piece('+bow', [BOW + T @ V3((s * 0.24 + q.x, q.y * (0.55 + 1.2 * abs(q.x + s * 0.27)), q.z)) for q in P], F, lambda p, i: mix(CLOTHC, CLOTHD, step(0.26, 0.04, (p - BOW).length)), 'head', 110, kind=CLOTH)
+piece('+bow', *ball(BOW + V3((0, 0, 0.05)), (0.10, 0.11, 0.10), 12, 8), CLOTHD, 'head', 110, kind=CLOTH)
+def crown(u, v):
+    a = tau * u; r = 0.50 + 0.07 * v; top = 0.26 + 0.24 * abs(((u * 6) % 1) * 2 - 1); return V3((r * sin(a), 1.58 + top * v, -0.05 + r * cos(a)))
+P, F = grid(72, 5, crown, True); piece('+crown', P + [V3((p.x * 0.93, p.y, -0.05 + (p.z + 0.05) * 0.93)) for p in P], F + [(a + len(P), c + len(P), b + len(P)) for a, b, c in F], lambda p, i: mix(GOLD, hexc(0xC9861B), step(1.75, 1.58, p.y) * 0.6), 'head', 220)
+piece('+crown', *tube(lambda v: V3((0.51 * sin(tau * v), 1.60, -0.05 + 0.51 * cos(tau * v))), lambda v: 0.055, 8, 40), GOLD, 'head', 220)
+for i in range(6):
+    a = tau * i / 6; piece('+crown', *ball((0.565 * sin(a), 2.10, -0.05 + 0.565 * cos(a)), (0.065, 0.065, 0.065), 10, 8), hexc(0xFFF3D0), 'head', 230)
+    a += tau / 12; piece('+crown', *ball((0.55 * sin(a), 1.74, -0.05 + 0.55 * cos(a)), (0.07, 0.07, 0.04), 10, 6), CLOTHC, 'head', 240, kind=CLOTH)
+piece('+cap', *grid(32, 10, lambda u, v: V3((0.74 * sin(tau * u) * cos(v * pi / 2), 1.40 + 0.66 * sin(v * pi / 2), 0.04 + 0.74 * cos(tau * u) * cos(v * pi / 2))), True), lambda p, i: mix(CLOTHC, CLOTHD, 0.45 * (abs(sin(3 * math.atan2(p.x, p.z - 0.04))) < 0.09)), 'head', 50, kind=CLOTH)
+def brim(side):
+    def f(u, v): a = (u - 0.5) * 2.0; r = 0.70 + 0.52 * v * cos(a * 1.35) ** 0.6 if abs(a * 1.35) < pi / 2 else 0.70; return V3((r * sin(a), 1.50 - 0.13 * v - 0.12 * abs(sin(a)) + side * 0.03, 0.04 + r * cos(a)))
+    return f
+for d in (1, -1):
+    P, F = grid(20, 6, brim(d)); piece('+cap', P, F if d < 0 else [(a, c, b) for a, b, c in F], CLOTHD, 'head', 50, kind=CLOTH, way=lambda m, d=d: V3((0, d, 0)))
+piece('+cap', *ball((0, 2.07, 0.04), (0.08, 0.05, 0.08), 10, 6), CLOTHD, 'head', 50, kind=CLOTH)
+P, F = tube(lambda v: V3((0, 1.55 + 1.05 * v, -0.05)), lambda v: 0.44 * (1 - v) + 0.012, 24, 16); piece('+party', P, F, lambda p, i: CLOTHC if int((i % 24) / 24 * 6 + (p.y - 1.55) * 3.2) % 2 else hexc(0xFFF3E3), 'head', 60, kind=CLOTH)
+piece('+party', *ball((0, 2.63, -0.05), (0.15, 0.15, 0.15), 12, 8), GOLD, 'head', 30)
+FL = V3((0.60, 1.50, 0.62)); T = turned(rx=-0.55, ry=0.45)
+for i in range(6):
+    a = tau * i / 6; piece('+flower', *ball(FL + T @ V3((0.17 * cos(a), 0.17 * sin(a), 0)), (0.125, 0.125, 0.05), 12, 8, T), hexc(0xFFF6FA), 'head', 60)
+piece('+flower', *ball(FL + T @ V3((0, 0, 0.05)), (0.10, 0.10, 0.06), 12, 8, T), GOLD, 'head', 60)
+piece('+leafhat', *tube(bezier((0.02, 1.66, 0.0), (0.0, 1.95, 0.0), (0.06, 2.05, 0.03)), lambda v: 0.035, 6, 6), LEAFD, 'head', 60)
+for r in (1.05, -0.95):
+    P, F = ball((0, 0.26, 0), (0.15, 0.28, 0.045), 14, 10); T = turned(rx=0.3, rz=-r); piece('+leafhat', [V3((0.05, 2.02, 0.03)) + T @ p for p in P], F, lambda p, i: mix(LEAF, LEAFD, step(0.14, 0.0, abs(p.x - 0.05))), 'head', 90)
+def cape(k):
+    def f(u, v):
+        a = pi + (u - 0.5) * (2.2 + 0.5 * v); r = 0.66 + 0.95 * v ** 1.25 + 0.05 * sin(u * 22) * v; return V3((r * sin(a), -0.66 - 1.32 * v - 0.05 * abs(u - 0.5), r * cos(a) * 0.92 + 0.02 + k * 0.05))
+    return f
+for k in (0, 1):
+    P, F = grid(32, 12, cape(k)); m = [(a, c, b) for a, b, c in F]
+    piece('+cape', P, F if k == 0 else m, (lambda p, i: mix(CLOTHC, CLOTHD, step(-1.0, -2.0, p.y) * 0.7)) if k == 0 else CLOTHD, lambda p, i: [(step(-0.8, -1.9, p.y), 'hem'), (1 - step(-0.8, -1.9, p.y), 'chest')], 40, kind=CLOTH, way=lambda m, k=k: V3((m.x, 0, m.z)) * (1 if k == 0 else -1))
+for s in (-1, 1): piece('+cape', *ball((s * 0.24, -0.76, 0.72), (0.09, 0.09, 0.05), 12, 8), GOLD, 'chest', 220)
+piece('+cape', *tube(lambda v: V3((-0.24 + 0.48 * v, -0.76 - 0.06 * sin(pi * v), 0.76)), lambda v: 0.025, 6, 10), GOLD, 'chest', 220)
+P, F = ball((0, 0, 0), (0.62, 0.62, 0.36), 28, 18); sq = lambda x, r: math.copysign(abs(x / r) ** 0.62 * r, x)
+piece('+pack', [V3((sq(q.x, 0.62), -1.22 + sq(q.y, 0.62), -1.02 + sq(q.z, 0.36))) for q in P], F, lambda p, i: mix(CLOTHC, CLOTHD, step(-1.0, -1.06, p.y) * 0.8), 'chest', 60, kind=CLOTH)
+piece('+pack', *ball((0, -1.45, -1.36), (0.36, 0.24, 0.13), 16, 10), CLOTHD, 'chest', 60, kind=CLOTH)
+for s in (-1, 1): piece('+pack', *tube(bezier((s * 0.40, -0.78, -0.62), (s * 0.62, -0.42, 0.10), (s * 0.55, -0.80, 0.78), (s * 0.70, -1.55, 0.45)), lambda v: 0.075, 8, 18, 0.5), CLOTHD, 'chest', 60, kind=CLOTH)
+def wing(s):
+    def f(u, v): a = -tau * u; x, y = 0.52 * cos(a) * v, 0.36 * sin(a) * v; lobe = 1 + 0.16 * cos(5 * a) * v; return V3((s * (1.12 + x * lobe * 1.25), -0.82 + y * lobe * 1.25 + 0.45 * x, -0.70 - 0.15 * abs(x)))
+    return f
+for s in (-1, 1):
+    for d in (1, -1):
+        P, F = grid(36, 4, wing(s)); piece('+wings', [p + V3((0, 0, 0.03 * d)) for p in P], F, lambda p, i: mix(WHITE, hexc(0xBFD8FF), step(0.7, 1.25, abs(p.x)) * 0.8), 'chest', 120, way=lambda m, d=d: V3((0, 0, d)))
+# held
+MID = V3((0, -1.18, 1.22))
+def box(c, r, turn=None, nu=20, nv=12, sq=0.35):
+    P, F = ball((0, 0, 0), (1, 1, 1), nu, nv); q = lambda x: math.copysign(abs(x) ** sq, x); c = V3(c)
+    P = [V3((q(p.x) * r[0], q(p.y) * r[1], q(p.z) * r[2])) for p in P]; return [c + (turn @ p if turn else p) for p in P], F
+for s in (-1, 1):
+    T = turned(rx=-0.62, ry=s * -0.30); piece('+book', *box(MID + V3((s * 0.27, -0.06, 0.02)), (0.29, 0.36, 0.035), T), CLOTHC, 'chest', 60, kind=CLOTH); piece('+book', *box(MID + V3((s * 0.255, -0.02, -0.035)), (0.25, 0.32, 0.03), T), hexc(0xFFF9EC), 'chest', 20)
+T = turned(rx=-0.35); piece('+laptop', *box(MID + V3((0, 0.04, 0.10)), (0.50, 0.32, 0.03), T), hexc(0xC9CED8), 'chest', 150); piece('+laptop', *ball(MID + T @ V3((0, 0.04, 0.135)), (0.075, 0.075, 0.02), 12, 8, T), CLOTHC, 'chest', 120, kind=CLOTH)
+piece('+laptop', *box(MID + V3((0, -0.30, -0.10)), (0.50, 0.03, 0.26)), hexc(0xAEB4C0), 'chest', 100)
+piece('+pad', *box(MID, (0.34, 0.17, 0.08), turned(rx=-0.5), sq=0.6), hexc(0x2D2E3A), 'chest', 120)
+for s in (-1, 1): piece('+pad', *ball(MID + V3((s * 0.30, -0.10, 0)), (0.14, 0.20, 0.09), 14, 10, turned(rz=s * 0.35)), hexc(0x2D2E3A), 'chest', 120); piece('+pad', *ball(MID + V3((s * 0.14, 0.02, 0.09)), (0.055, 0.055, 0.04), 10, 6), hexc(0x55586A), 'chest', 160)
+for x, y, c in ((0.27, 0.07, 0x5BD16E), (0.33, 0.01, 0xF25C5C), (0.21, 0.01, 0x4BA3F0), (0.27, -0.05, 0xF7C948)): piece('+pad', *ball(MID + V3((x, y, 0.095)), (0.03, 0.03, 0.02), 8, 5), hexc(c), 'chest', 200)
+L = H + V3((0.06, 0.62, 0.16)); piece('+lens', *tube(lambda v: L + V3((0.30 * cos(tau * v), 0.30 * sin(tau * v), 0)), lambda v: 0.045, 8, 30), GOLD, 'hand.R', 220); piece('+lens', *tube(lambda v: H + V3((0.0, -0.12 + 0.46 * v, 0.17)), lambda v: 0.0 if v in (0, 1) else 0.06, 10, 8), hexc(0x7A4A2B), 'hand.R', 90)
+piece('+lens', *ball(L, (0.27, 0.27, 0.02), 24, 10), hexc(0xCFEBFA), 'hand.R', 255)
+B = H + V3((0.20, 2.35, -0.10)); piece('+balloon', *ball(B, (0.44, 0.52, 0.44), 24, 18), CLOTHC, 'hand.R', 230, kind=CLOTH); piece('+balloon', *ball(B - V3((0, 0.54, 0)), (0.07, 0.06, 0.07), 8, 6), CLOTHD, 'hand.R', 90, kind=CLOTH)
+piece('+balloon', *tube(bezier(B - V3((0, 0.56, 0)), H + V3((0.26, 1.2, 0.02)), H + V3((-0.05, 0.7, 0.10)), H + V3((0, 0.1, 0.12))), lambda v: 0.012, 5, 14), WHITE, 'hand.R', 20)
+def heart(k):
+    def f(u, v): a = tau * u; w = sin(pi * v); x = 16 * sin(a) ** 3 / 17; y = (13 * cos(a) - 5 * cos(2 * a) - 2 * cos(3 * a) - cos(4 * a)) / 17; return MID + V3((x * w * k, y * w * k + 0.05, -0.24 * k * cos(pi * v) * 1.3 + 0.12))
+    return f
+piece('+heart', *grid(36, 12, heart(0.46), True), lambda p, i: mix(hexc(0xF2456B), hexc(0xFF8FA8), step(-1.2, -0.85, p.y) * 0.6), 'chest', 220)
+piece('+trophy', *tube(lambda v: MID + V3((0, -0.36 + 0.92 * v, 0.02)), lambda v: 0.0 if v in (0, 1) else 0.20 if v < 0.12 else 0.06 if v < 0.36 else 0.10 + 0.22 * step(0.36, 0.7, v), 20, 26), GOLD, 'chest', 235)
+for s in (-1, 1): piece('+trophy', *tube(lambda v: MID + V3((s * (0.28 + 0.15 * sin(pi * v)), 0.06 + 0.36 * v, 0.02)), lambda v: 0.035, 6, 12), GOLD, 'chest', 235)
+
 def normals(p):
     n = [V3((0, 0, 0)) for _ in p['P']]
     for a, b, c in p['F']:
@@ -283,10 +382,10 @@ def build(rays=30):
     P, F = [], []
     for p in PIECES:
         p['N'] = normals(p)
-        if not p['flat'] and p['name'][0] != '+': o = len(P); P += p['P']; F += [tuple(i + o for i in f) for f in p['F']]
+        if not p['flat'] and p['part'] in (None, '+ears.panda'): o = len(P); P += p['P']; F += [tuple(i + o for i in f) for f in p['F']]
     tree = BVHTree.FromPolygons(P, F)
     for p in PIECES:
-        if p['flat'] or p['name'][0] == '+': continue
+        if p['flat'] or p['part'] and not p['part'].startswith('+ears.'): continue
         out = []
         for q, n, c in zip(p['P'], p['N'], p['col']):
             hit = 0; R = 0.6; t = n.orthogonal().normalized(); b = n.cross(t)

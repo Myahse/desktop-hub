@@ -46,7 +46,7 @@ const NOT_GAMES: &[&str] = &[
 pub fn detect() -> Option<GameInfo> {
     #[cfg(windows)]
     {
-        if let Some(id) = steam_running_app() {
+        if let Some(id) = steam_running_app().filter(|id| !momos_own(*id)) {
             return Some(cached(&format!("steam:{id}"), || steam_game(id)));
         }
         if let Some((pid, exe, title)) = fullscreen_program() {
@@ -67,6 +67,27 @@ pub fn detect() -> Option<GameInfo> {
         }
     }
     None
+}
+
+/// Momo's own hidden Mini Ninjas is no game of yours: his helper says so in the memory it shares.
+#[cfg(windows)]
+fn momos_own(id: u32) -> bool {
+    use windows::core::w;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Memory::{MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ};
+    if id != 35000 {
+        return false;
+    }
+    unsafe {
+        let Ok(map) = OpenFileMappingW(FILE_MAP_READ.0, false, w!("Local\\MomoNinja")) else { return false };
+        let view = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 20);
+        let his = !view.Value.is_null() && (view.Value as *const u32).add(4).read_volatile() == 1;
+        if !view.Value.is_null() {
+            let _ = UnmapViewOfFile(view);
+        }
+        let _ = CloseHandle(map);
+        his
+    }
 }
 
 fn cached(key: &str, make: impl FnOnce() -> GameInfo) -> GameInfo {

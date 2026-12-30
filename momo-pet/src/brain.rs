@@ -31,6 +31,10 @@ pub enum Said {
     Island(String, String, String),
     /// a little scene of his (fx.rs)
     Scene(&'static str),
+    /// how he looks: something else, or the card
+    Look(Vec<crate::outfit::Wish>),
+    /// these moves, one after the other
+    Tricks(Vec<&'static str>),
     /// his bubble goes away for a moment: he takes a picture of the screen
     Smile,
 }
@@ -279,6 +283,27 @@ fn run(orders: Vec<String>, turn: u32, island: bool, mut off: bool) -> Step {
 
 /// One thing you said.
 fn one(asked: &str, island: bool) -> Step {
+    // what he asked or offered of his own accord, and his games with you
+    if let Some(t) = crate::chatter::asked(asked, talk::french(asked)).or_else(|| crate::seek::asked(asked, talk::french(asked))) {
+        crate::order::understood(asked, None);
+        say(Said::Reply(t, island));
+        return Step::Talk;
+    }
+    // his looks, his moves
+    if let Some(w) = crate::outfit::asked(asked) {
+        let fr = talk::french(asked);
+        crate::order::understood(asked, None);
+        let t = if w.contains(&crate::outfit::Wish::Card) { if fr { "Ma garde-robe ! Choisis, je l'enfile tout de suite." } else { "My wardrobe! Pick something, I'll put it on right away." } } else if fr { "Et voilà ! Ça me va bien ?" } else { "Ta-da! Does it suit me?" };
+        say(Said::Reply(t.into(), island));
+        say(Said::Look(w));
+        return Step::Talk;
+    }
+    if let Some(v) = crate::tricks::asked(asked) {
+        crate::order::understood(asked, None);
+        say(Said::Reply(crate::tricks::says(&v, talk::french(asked)), island));
+        say(Said::Tricks(v));
+        return Step::Talk;
+    }
     // he plays Zuma, or stops
     if let Some(t) = crate::zuma_hands::asked(asked, talk::french(asked)) {
         crate::order::understood(asked, None);
@@ -287,6 +312,12 @@ fn one(asked: &str, island: bool) -> Step {
     }
     // the same for Broforce
     if let Some(t) = crate::broforce::asked(asked, talk::french(asked)) {
+        crate::order::understood(asked, None);
+        say(Said::Reply(t, island));
+        return Step::Talk;
+    }
+    // and for Mini Ninjas
+    if let Some(t) = crate::ninja::asked(asked, talk::french(asked)) {
         crate::order::understood(asked, None);
         say(Said::Reply(t, island));
         return Step::Talk;

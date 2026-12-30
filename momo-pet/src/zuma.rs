@@ -606,6 +606,8 @@ pub mod practice {
         pub balls: Vec<(P, u8, bool)>,
         /// another game: Broforce, as his player there sees it
         pub level: Option<crate::broforce::Seen>,
+        /// Mini Ninjas: what he sees there
+        pub photo: Option<std::sync::Arc<crate::anim::Frame>>,
     }
 
     impl Game {
@@ -798,7 +800,7 @@ pub mod practice {
                 }
                 if let Some(mut w) = self.watch.take() {
                     let balls = self.line.iter().filter(|b| b.0 > 0.0).map(|b| (self.at(b.0), b.1 & 15, b.1 > 15)).chain(air.iter().map(|a| (a.0, a.2, false))).collect::<Vec<_>>();
-                    let go = w(&|| View { path: way.clone().unwrap_or_default(), frog, aim, now, next, balls: balls.clone(), level: None });
+                    let go = w(&|| View { path: way.clone().unwrap_or_default(), frog, aim, now, next, balls: balls.clone(), level: None, photo: None });
                     if !go {
                         return false;
                     }

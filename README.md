@@ -116,7 +116,7 @@ hides in folder windows, and lets you pick him up and throw him. He's his own li
 4. Click **Let them out** on the widget. Click **Put away** to send him back.
 
 Once out, he comes back by himself whenever desktop mode starts. Right-click him for his
-menu (wave, jump, dance, hide and seek, nap, guitar, about him…). While you play a game he
+menu (change his look, his moves, hide and seek, nap, guitar, about him…). While you play a game he
 tucks himself away.
 
 **He has a brain of his own.** A small model made and trained just for him, in English and

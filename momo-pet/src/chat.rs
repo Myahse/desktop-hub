@@ -21,7 +21,7 @@ const SEND: char = '\u{E74A}';
 
 /// A question of his is open (buttons only then: not under a list, nor under old talk).
 fn asking() -> bool {
-    crate::care::waiting() || crate::tasks::waiting() || crate::helps::waiting()
+    crate::care::waiting() || crate::tasks::waiting() || crate::helps::waiting() || crate::seek::waiting() || crate::chatter::waiting()
 }
 
 /// The answers his question takes: "(yes / no)" at its end, or a numbered list.

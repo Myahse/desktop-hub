@@ -36,7 +36,16 @@ mod library;
 mod life;
 mod memory;
 mod mind;
+mod ninja;
+mod ninja_hands;
+mod ninja_mind;
 mod notes;
+mod chatter;
+mod outfit;
+mod seek;
+mod sight;
+mod tricks;
+mod wardrobe;
 mod order;
 mod page;
 mod paste;
@@ -111,6 +120,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_DESTROY => {
             zuma_hands::let_go();
             broforce::stop();
+            ninja::let_go();
             PostQuitMessage(0);
             LRESULT(0)
         }
@@ -175,6 +185,8 @@ fn menu(hwnd: HWND, opens_folders: bool, watching: bool, talking: bool, dressed:
         let _ = AppendMenuW(m, MF_STRING, 27, if studying { w!("Stop studying") } else { w!("Study mode...") });
         let _ = AppendMenuW(m, MF_STRING, 21, w!("What I remember..."));
         let _ = AppendMenuW(m, MF_STRING, 32, w!("Training room..."));
+        let _ = AppendMenuW(m, MF_STRING, 33, w!("Change his look..."));
+        let _ = AppendMenuW(m, MF_STRING, 34, w!("Show me your moves"));
         let _ = AppendMenuW(m, MF_STRING | if watching { MF_CHECKED } else { MF_UNCHECKED }, 22, w!("Momo reads my screen && messages"));
         let _ = AppendMenuW(m, MF_STRING | if talking { MF_CHECKED } else { MF_UNCHECKED }, 24, w!("Momo talks out loud"));
         let _ = AppendMenuW(m, MF_STRING | if helps { MF_CHECKED } else { MF_UNCHECKED }, 26, w!("Momo helps by himself"));
@@ -189,7 +201,7 @@ fn menu(hwnd: HWND, opens_folders: bool, watching: bool, talking: bool, dressed:
         let _ = AppendMenuW(m, MF_STRING, 12, w!("Headphones"));
         let _ = AppendMenuW(m, MF_STRING, 13, w!("Bamboo snack"));
         let _ = AppendMenuW(m, MF_STRING, 14, w!("Coffee break"));
-        let _ = AppendMenuW(m, MF_STRING, 5, w!("Hide and seek"));
+        let _ = AppendMenuW(m, MF_STRING, 5, w!("Play hide and seek"));
         let _ = AppendMenuW(m, MF_STRING, 4, w!("Nap time"));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(m, MF_STRING | if opens_folders { MF_CHECKED } else { MF_UNCHECKED }, 7, w!("Momo may open folders"));
@@ -393,6 +405,12 @@ fn selftest() {
         if let Some(p) = pic {
             all.push(Glass::card(vec![Part::Pictures(vec![(p.clone(), "3.2 MB".into()), (p, "1.1 MB".into())]), Part::Note("Saved in the same folder".into()), b("Undo", "Show it")], at));
         }
+        if std::env::var_os("MOMO_WARDROBE").is_some() {
+            let mut o = outfit::Outfit::default();
+            all = vec![Glass::card(wardrobe::parts(&o, false), at)];
+            (o.fur, o.cloth, o.hair, o.head, o.face, o.neck, o.back) = (10, 4, 4, 6, 2, 2, 2);
+            all.push(Glass::card(wardrobe::parts(&o, true), at));
+        }
         if std::env::var_os("MOMO_ROOM").is_some() {
             all = room::pictures().into_iter().map(Some).collect();
         }
@@ -501,6 +519,10 @@ fn selftest() {
         return;
     }
     // --moves out.png [size] [name,name] [shots]: every move, a few moments of each, and what a picture costs
+    if let Some(i) = std::env::args().position(|a| a == "--ninja") {
+        println!("{}", ninja::try_out(&std::env::args().skip(i + 1).collect::<Vec<_>>()));
+        return;
+    }
     if std::env::args().any(|a| a == "--moves") {
         let a: Vec<String> = std::env::args().skip_while(|a| a != "--moves").skip(1).collect();
         let Some(out) = a.first() else { return };
@@ -515,6 +537,11 @@ fn selftest() {
         let (mut spent, mut n) = (0.0, 0);
         for (i, m) in list.iter().enumerate() {
             let mut actor = acting::Actor::new();
+            let mut o = outfit::Outfit::default();
+            for (k, v) in a.get(4).iter().flat_map(|s| s.split(',')).filter_map(|s| s.split_once('=')) {
+                *o.slot(k) = v.parse().unwrap_or(0);
+            }
+            actor.wear(o);
             let secs = m.duration().max(if m.looping { 1.6 } else { 0.0 });
             for k in 0..shots {
                 let to = secs * (k as f32 + 0.6) / shots as f32;
@@ -546,6 +573,39 @@ fn selftest() {
             println!("{} {}", i, m.name);
         }
         println!("{:.2} ms a picture", spent / n as f32);
+        let _ = image::save_buffer(out, &all, (cols * w) as u32, (rows * h) as u32, image::ColorType::Rgb8);
+        return;
+    }
+    // --looks out.png "head=1,fur=4" ...: him in each of these
+    if std::env::args().any(|a| a == "--looks") {
+        let a: Vec<String> = std::env::args().skip_while(|a| a != "--looks").skip(1).collect();
+        let Some(out) = a.first() else { return };
+        let (w, h, cols) = (250usize, 250usize, 6usize);
+        let rows = (a.len() - 1).div_ceil(cols).max(1);
+        let mut all = vec![0u8; cols * w * rows * h * 3];
+        for (i, s) in a[1..].iter().enumerate() {
+            let (mut o, mut name) = (outfit::Outfit::default(), "idle");
+            for (k, v) in s.split(',').filter_map(|s| s.split_once('=')) {
+                match k {
+                    "do" => name = v,
+                    k => *o.slot(k) = v.parse().unwrap_or(0),
+                }
+            }
+            let mut actor = acting::Actor::new();
+            actor.wear(o);
+            for _ in 0..90 {
+                actor.update(1.0 / 60.0, &acting::Now { name, t: 1.0, secs: 2.4, pointer: (0.0, 0.0), rested: 0.0, ..Default::default() });
+            }
+            let mut c = draw::Canvas::new(w, h);
+            actor.draw(&mut c, (w as f32 * 0.45, h as f32 - 20.0), 175.0 * o.scale().min(1.0), false, 0.0);
+            for (j, p) in c.px.iter().enumerate() {
+                let q = ((i / cols * h + j / w) * cols * w + i % cols * w + j % w) * 3;
+                let rest = 255 - (p >> 24);
+                for (d, sh, bg) in [(0, 16, 120), (1, 8, 150), (2, 0, 190)] {
+                    all[q + d] = ((p >> sh & 255) + bg * rest / 255).min(255) as u8;
+                }
+            }
+        }
         let _ = image::save_buffer(out, &all, (cols * w) as u32, (rows * h) as u32, image::ColorType::Rgb8);
         return;
     }
@@ -667,6 +727,11 @@ fn selftest() {
 }
 
 fn main() {
+    // --sight: the camera, in a process of its own (sight.rs)
+    if std::env::args().nth(1).as_deref() == Some("--sight") {
+        sight::child(&std::env::args().skip(2).collect::<Vec<_>>());
+        return;
+    }
     if std::env::args().any(|a| a == "--selftest") {
         return selftest();
     }
@@ -686,6 +751,7 @@ fn main() {
     let mut wearing = dressed(&soul);
     let height = HEIGHT_AT_96DPI * dpi;
     let tall = height * TALL;
+    let zoom_k = height / 150.0;
     let anims = anim::all(tall);
     let mut actor = acting::Actor::new();
     // (how big the little things around him are)
@@ -781,6 +847,14 @@ fn main() {
         let mut want_study: Option<Option<u32>> = None;
         let mut training: Option<room::Room> = None;
         let mut room_again = false;
+        let mut wardrobe: Option<wardrobe::Wardrobe> = None;
+        let mut want_look: Vec<outfit::Wish> = vec![];
+        let mut worn = momo.soul.outfit;
+        actor.wear(worn);
+        // hide and seek, and what comes next (his words stay up for a moment first)
+        let mut game: Option<seek::Game> = None;
+        let mut next_game: Option<(seek::Want, Instant)> = None;
+        let mut goals = ninja::trained().goals;
         let mut give: Option<(Vec<PathBuf>, Option<crafts::Craft>)> = None;
         // a folder Momo opened himself: (when asked, window in front before) then (window, its title)
         let mut fx = fx::Fx::new(zoom);
@@ -909,7 +983,9 @@ fn main() {
                             momo.release();
                         } else if down_at.is_some() {
                             // a click: open (or close) the chat bubble
-                            if momo.fed_up() {
+                            if game.is_some() {
+                                momo.poke(); // (found!)
+                            } else if momo.fed_up() {
                                 banter::feels("cross");
                                 // clicked again and again: off he goes
                                 voice::hush();
@@ -1008,7 +1084,12 @@ fn main() {
                         2 => momo.command("jump", None),
                         3 => momo.command("dance", None),
                         4 => momo.command("sleep", None),
-                        5 => momo.command("hide", None),
+                        5 => {
+                            chat.hide();
+                            seek::play();
+                        }
+                        33 => want_look.push(outfit::Wish::Card),
+                        34 => momo.tricks(&tricks::SHOW),
                         10 => momo.command("guitar", None),
                         11 => momo.command("glasses", None),
                         12 => momo.command("music", None),
@@ -1135,7 +1216,7 @@ fn main() {
             // game is in front of you (Desktop Hub counts it as on until it closes, behind your windows too).
             if game_on && game_seen.elapsed() > Duration::from_millis(400) {
                 game_seen = Instant::now();
-                his_game |= broforce::plays();
+                his_game |= broforce::plays() || ninja::plays();
                 let f = GetForegroundWindow();
                 ahead = if his_game && eyes::fullscreen(f) && !IsZoomed(f).as_bool() {
                     let exe = pc::exe(f).to_lowercase();
@@ -1367,6 +1448,37 @@ fn main() {
                     training = None;
                 }
             }
+            // his looks: what you asked for, and the card
+            for w in std::mem::take(&mut want_look) {
+                let o = &mut momo.soul.outfit;
+                match w {
+                    outfit::Wish::Card if wardrobe.is_none() => {
+                        chat.hide();
+                        wardrobe = wardrobe::Wardrobe::new((momo.x, momo.y - height * 1.32), o, tasks::in_french(chat.last_said()));
+                    }
+                    outfit::Wish::Card => {}
+                    outfit::Wish::Set(slot, i) => *o.slot(slot) = i,
+                    outfit::Wish::Surprise => o.surprise(|| fx.rand()),
+                    outfit::Wish::Plain => *o = outfit::Outfit::default(),
+                }
+                if w != outfit::Wish::Card {
+                    momo.tricks(&["tada"]);
+                }
+            }
+            if let Some(c) = &mut wardrobe {
+                if gaming {
+                    c.close();
+                }
+                c.tick(&mut momo.soul.outfit, || fx.rand());
+                if c.over() {
+                    wardrobe = None;
+                }
+            }
+            if worn != momo.soul.outfit {
+                worn = momo.soul.outfit;
+                actor.wear(worn);
+                save_soul(&momo.soul);
+            }
             // study mode: he sits on his clock and keeps an eye on what you open
             if let Some(m) = want_study.take_if(|_| errand.is_none() && held.is_none() && !momo.is_held() && !chat.waiting) {
                 if let Some(s) = &mut study {
@@ -1462,6 +1574,8 @@ fn main() {
                         fx.stop();
                         errand = Some((errand::Errand::new(job, (height * 0.42) as u32), island));
                     }
+                    brain::Said::Look(w) => want_look.extend(w),
+                    brain::Said::Tricks(v) => momo.tricks(&v),
                     brain::Said::Scene("hide") => {
                         chat.hide();
                         momo.command("hide", None);
@@ -1536,13 +1650,33 @@ fn main() {
             // ideas of his own about your day: only when it's calm
             if helped.elapsed() > Duration::from_secs(20) {
                 helped = Instant::now();
-                let calm = !chat.open && !chat.waiting && !s.video && s.typing < 0.3 && away::secs() < 60.0 && errand.is_none() && held.is_none() && study.is_none() && letter.is_none() && !momo.is_held() && !tasks::waiting() && !care::waiting() && !eyes::fullscreen(GetForegroundWindow());
+                chatter::feel(away::secs());
+                // his own games: a new goal reached is worth a cup
+                let g = ninja::trained().goals;
+                if std::mem::replace(&mut goals, g) < g && momo.idle() {
+                    momo.tricks(&["trophy"]);
+                }
+                let load = !s.video && !brain::BUSY.load(std::sync::atomic::Ordering::Relaxed);
+                let alone = brain::store().alone == Some(true);
+                if ninja::by_himself(alone, load) && momo.idle() {
+                    momo.tricks(&["gamepad"]);
+                    fx.sign("Mini Ninjas!", 4.0);
+                }
+                let calm = game.is_none() && next_game.is_none() && wardrobe.is_none() && training.is_none() && !chat.open && !chat.waiting && !s.video && s.typing < 0.3 && away::secs() < 60.0 && errand.is_none() && held.is_none() && study.is_none() && letter.is_none() && !momo.is_held() && !tasks::waiting() && !care::waiting() && !eyes::fullscreen(GetForegroundWindow());
                 let fr = tasks::in_french(chat.last_said());
                 if let Some(t) = calm.then(|| helps::news(fr).or_else(|| school::news(fr)).or_else(|| curious::news(fr))).flatten() {
                     chat.show((momo.x, momo.y), height, false);
                     chat.reply(&t);
                     spoke = Some(Instant::now());
                     momo.command(if helps::waiting() || curious::waiting() { "remind" } else { "wave" }, None);
+                    if brain::store().talk {
+                        voice::say(aloud(&t));
+                    }
+                } else if let Some(t) = calm.then(|| chatter::news(fr, fx.rand())).flatten() {
+                    chat.show((momo.x, momo.y), height, false);
+                    chat.reply(&t);
+                    spoke = Some(Instant::now());
+                    momo.tricks(chatter::moves());
                     if brain::store().talk {
                         voice::say(aloud(&t));
                     }
@@ -1580,8 +1714,43 @@ fn main() {
             beats += world.beat as u32;
             momo.update(&anims, &world, dt);
 
+            // hide and seek, peekaboo, a look at you
+            if let Some(w) = seek::wanted() {
+                next_game = None;
+                if let Some(mut g) = game.take() {
+                    g.end(&mut momo);
+                }
+                if w != seek::Want::Stop {
+                    next_game = Some((w, now));
+                }
+            }
+            let free = errand.is_none() && held.is_none() && letter.is_none() && study.is_none() && !gaming;
+            if let Some((w, _)) = next_game.take_if(|n| free && !momo.is_held() && momo.on_ground() && (n.1.elapsed() > Duration::from_secs(3) || !chat.open)) {
+                fx.stop();
+                chat.hide();
+                game = seek::Game::new(w, tasks::in_french(chat.last_said()), &mut momo);
+                if game.as_ref().is_some_and(|g| g.looks()) {
+                    quiet_until = Instant::now() + Duration::from_secs(3);
+                    ws::island("Momo", if tasks::in_french(chat.last_said()) { "Caméra allumée pendant le jeu" } else { "Camera on while we play" }, "momo");
+                }
+            }
+            if let Some(g) = &mut game {
+                let o = g.tick(&mut momo, &mut fx, &world, dt, zoom_k);
+                if let Some(t) = &o.say {
+                    chat.show((momo.x, momo.y), height, false);
+                    chat.reply(t);
+                    speak(&mut momo, &chat, t);
+                    spoke = Some(Instant::now());
+                }
+                if o.over || !free {
+                    g.end(&mut momo);
+                    game = None;
+                    save_soul(&momo.soul);
+                }
+            }
+
             // what goes on in the computer, and ideas of his own
-            if errand.is_none() && held.is_none() && letter.is_none() && study.as_ref().is_none_or(|s| !s.running()) {
+            if game.is_none() && errand.is_none() && held.is_none() && letter.is_none() && study.as_ref().is_none_or(|s| !s.running()) {
                 fx.hold = None;
                 fx.spray = None;
                 if let Some(h) = life.news() {
@@ -1725,6 +1894,7 @@ fn main() {
             let look = momo.look(&anims, &world);
             let a = &anims[look.anim];
             // how fast he really goes, in his own size
+            let tall = tall * worn.scale();
             let px = tall / (figure::TOP - figure::FEET);
             let v = ((look.at.0 - was_at.0) / px / dt.max(0.004), (was_at.1 - look.at.1) / px / dt.max(0.004));
             was_at = look.at;
@@ -1737,7 +1907,8 @@ fn main() {
                 side: a.view == anim::View::Side,
                 facing: momo.facing(),
                 speed: if jumped { (0.0, 0.0) } else { v },
-                pointer: ((cur.0 - eyes.0) / px, (eyes.1 - cur.1) / px),
+                // (or at you, while he looks through the camera)
+                pointer: game.as_ref().and_then(|g| g.face()).map_or(((cur.0 - eyes.0) / px, (eyes.1 - cur.1) / px), |f| (f.0 * 3.0, f.1 * 2.0)),
                 rested: world.user_idle,
                 beat: world.beat && world.music > 0.3,
                 talking: voice::SPEAKING.load(std::sync::atomic::Ordering::Relaxed),

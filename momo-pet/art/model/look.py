@@ -35,7 +35,7 @@ def posed(q, bn, face):
 sc = bpy.context.scene
 def make(face, x):
     for p in pieces:
-        if p['name'][0] == '+': continue
+        if p['part'] not in (None, '+ears.panda'): continue
         P = [posed(q, b[0][1], face) + Vector((x, 0, 0)) for q, b in zip(p['P'], p['bones'])]
         if p['name'] in ('eye', 'lid', 'arc', 'smile', 'mouth', 'line', 'lash') and max((a - P[0]).length for a in P) < 1e-5: continue
         me = bpy.data.meshes.new(p['name']); me.from_pydata([B(q) for q in P], [], p['F']); a = me.color_attributes.new('Col', 'FLOAT_COLOR', 'POINT')

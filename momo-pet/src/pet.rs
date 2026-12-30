@@ -141,6 +141,8 @@ pub struct Soul {
     pub opens_folders: bool,
     /// his Christmas clothes: on, off, or by themselves in the holidays (not chosen)
     pub clothes: Option<bool>,
+    /// what he looks like, as you chose
+    pub outfit: crate::outfit::Outfit,
 }
 
 impl Default for Soul {
@@ -172,6 +174,7 @@ impl Soul {
             climbs: 0,
             opens_folders: true,
             clothes: None,
+            outfit: Default::default(),
         }
     }
 }
@@ -352,8 +355,14 @@ pub struct Pet {
     there: bool,
     /// he is doing / has done what it told him
     doing: bool,
+    /// hide and seek (seek.rs): he hides anywhere, and stays; found?; how long he keeps under
+    game: bool,
+    caught: bool,
+    pace: f32,
     /// in a little scene of his (fx.rs draws the rest of it)
     scene: bool,
+    /// the last little thing he did
+    fidgeted: &'static str,
     /// just touched the ground
     pub landed: bool,
 }
@@ -428,7 +437,11 @@ impl Pet {
             busy: false,
             there: false,
             doing: false,
+            game: false,
+            caught: false,
+            pace: 1.0,
             scene: false,
+            fidgeted: "",
             landed: false,
         };
         p.set_anim("air");
@@ -439,7 +452,7 @@ impl Pet {
         self.names.iter().position(|n| n == name)
     }
 
-    fn rand(&mut self) -> f32 {
+    pub fn rand(&mut self) -> f32 {
         self.rng ^= self.rng << 13;
         self.rng ^= self.rng >> 7;
         self.rng ^= self.rng << 17;
@@ -504,6 +517,16 @@ impl Pet {
         self.plan(s);
         self.scene = true;
         true
+    }
+
+    /// What you asked him to do, one after the other.
+    pub fn tricks(&mut self, v: &[&'static str]) {
+        if self.hiding() {
+            self.come_out();
+        } else {
+            let steps: Vec<(&'static str, f32)> = v.iter().map(|&a| (a, if matches!(a, "float" | "robot" | "twist" | "headbang" | "drum" | "jacks" | "balloon" | "gamepad" | "doze") { 4.0 } else { 0.0 })).collect();
+            self.play(&steps);
+        }
     }
 
     pub fn in_scene(&self) -> bool {
@@ -575,6 +598,7 @@ impl Pet {
             "hide_in" => {
                 if let Some(g) = self.on.filter(|g| g.id >= 0) {
                     let secs = if g.id == 0 { 9.0 + self.rand() * 12.0 } else { 12.0 + self.rand() * 25.0 + self.soul.shy * 15.0 };
+                    let secs = if self.game { 100_000.0 } else { secs };
                     self.mode = Mode::Hide { id: g.id, until: self.clock + secs };
                     self.sink_to = self.body + 8.0 * self.unit;
                     self.next_peek = self.clock + 2.0 + self.rand() * 3.0;
@@ -834,6 +858,7 @@ impl Pet {
             Why::Hide if kind == Spot::Folder => self.plan(vec![once("sniff"), once("pounce_ready"), once("hide_in")]),
             // behind the taskbar
             Why::Hide if kind == Spot::Floor => self.plan(vec![once("look_around"), once("pounce_ready"), once("hide_in")]),
+            Why::Hide if self.game && self.on.is_some_and(|g| g.id > 0) => self.plan(vec![once("shush"), once("hide_in")]),
             Why::Hide => self.plan(vec![once("look_around")]),
             Why::Dance => {
                 self.plan(vec![once("happy"), once("dance"), once("play"), once("dance")]);
@@ -941,7 +966,7 @@ impl Pet {
                 } else if r < 0.68 {
                     for_(if self.chance(0.3) { "bop_cool" } else { "bop" }, secs * 0.7)
                 } else if r < 0.9 {
-                    once("dance")
+                    once(self.dances())
                 } else {
                     once("happy")
                 };
@@ -1035,6 +1060,11 @@ impl Pet {
             }
         }
 
+        // one of his many little things to do, just because
+        if self.chance(0.30) {
+            self.fidget();
+            return;
+        }
         let r = self.rand();
         let margin = 40.0 * k;
         let sit_w = 0.14 + 0.12 * s.lazy;
@@ -1057,6 +1087,8 @@ impl Pet {
             } else {
                 self.plan(vec![for_("idle", secs)]);
             }
+        } else if r < 0.485 {
+            self.fidget();
         } else if r < 0.52 {
             let a = if self.chance(0.3 + 0.3 * s.curious) { "think" } else { "look_around" };
             self.plan(vec![once(a)]);
@@ -1093,13 +1125,48 @@ impl Pet {
                 let secs = 4.0 + self.rand() * 5.0;
                 self.plan(vec![once("sit_down"), for_("guitar", secs), once("stand_up")]); // a little practice
             } else {
-                self.plan(vec![once("dance")]);
+                let a = self.dances();
+                self.plan(vec![once(a)]);
             }
         } else if r < 0.96 {
             self.plan(vec![once("wave")]);
         } else {
             self.plan(vec![once("sit_down"), once("yawn"), once("stand_up")]);
         }
+    }
+
+    fn dances(&mut self) -> &'static str {
+        self.pick(&["dance", "twist", "robot", "headbang", "wiggle", "spin", "dance"]).unwrap_or("dance")
+    }
+
+    /// What suits him just now: tired, full of energy, fond of you, bored. Not what he did last.
+    fn fidget(&mut self) {
+        let s = self.soul.clone();
+        let mut v: Vec<(&'static str, f32)> = vec![("stretch", 0.8), ("sneeze", 0.25), ("tail_chase", 0.3 + 0.5 * s.playful), ("wiggle", 0.5), ("drum", 0.4), ("float", 0.35), ("shrug", 0.15), ("hero", 0.3 * s.playful), ("balloon", 0.35), ("type", 0.35), ("gamepad", 0.4 + 0.3 * s.playful)];
+        if self.energy > 0.45 {
+            v.extend([("flip", 0.6 * s.playful), ("cartwheel", 0.6 * s.playful), ("roll", 0.5 * s.playful), ("spin", 0.5), ("karate", 0.6 * s.playful), ("jacks", 0.4), ("cheer", 0.3)]);
+        } else {
+            v.extend([("doze", 1.5), ("stretch", 0.8)]);
+        }
+        v.extend([("wink", 0.5 * s.affection), ("kiss", 0.5 * s.affection * s.cuddly), ("hug", 0.5 * s.affection * s.cuddly), ("peekaboo", 0.4 * s.shy + 0.2)]);
+        if self.boredom > 0.5 {
+            v.extend([("facepalm", 0.4), ("doze", 0.6)]);
+        }
+        let last = self.fidgeted;
+        v.retain(|x| x.0 != last);
+        let mut r = self.rand() * v.iter().map(|x| x.1).sum::<f32>();
+        let a = v.iter().find(|x| { r -= x.1; r <= 0.0 }).map_or("stretch", |x| x.0);
+        self.fidgeted = a;
+        let long = 6.0 + self.rand() * 8.0;
+        self.plan(match a {
+            "float" => vec![for_(a, 6.0)],
+            "balloon" | "jacks" => vec![for_(a, 4.5), once("happy")],
+            "type" | "gamepad" | "doze" | "drum" => {
+                vec![once("sit_down"), for_(a, long), once("stand_up")]
+            }
+            "tail_chase" => vec![once(a), once("dizzy")],
+            _ => vec![once(a)],
+        });
     }
 
     /// things happening around him that he reacts to right away
@@ -1482,6 +1549,106 @@ impl Pet {
         }
     }
 
+    // ------------------------------------------------------------ hide and seek (seek.rs)
+
+    pub fn game_start(&mut self) {
+        self.game = true;
+        self.caught = false;
+        self.pace = 1.0;
+        self.errand_start();
+    }
+
+    pub fn game_end(&mut self) {
+        self.game = false;
+        self.busy = false;
+        self.doing = false;
+        self.there = false;
+        self.goal = None;
+        self.come_out();
+    }
+
+    /// Off to a hiding place: behind a window he can get to, or the taskbar.
+    pub fn game_hide(&mut self, w: &World, taskbar: bool) {
+        let Some(g) = self.on else { return };
+        let k = self.k;
+        let mut all: Vec<Ground> = w.ledges.iter().filter(|l| l.id > 0 && !matches!(l.kind, Spot::Toast | Spot::Widget) && l.x1 - l.x0 > 120.0 * k && l.bottom - l.y > self.body * 0.8).copied().collect();
+        all.retain(|l| g.same(l) || self.route(&g, l, w).is_some());
+        // (the taskbar is a place like the others)
+        let floor = w.floor;
+        let to = if taskbar || self.chance(1.0 / (all.len() as f32 + 1.0)) { floor } else { self.pick(&all).unwrap_or(floor) };
+        let x = to.x0 + (to.x1 - to.x0) * (0.12 + 0.76 * self.rand());
+        self.set_goal(to.id, x, Why::Hide);
+        self.plan(vec![once("giggle")]);
+    }
+
+    /// Off to look somewhere he hasn't been, or where he heard it.
+    pub fn game_go(&mut self, w: &World, heard: Option<(f32, f32)>, been: &mut Vec<(isize, i32)>) {
+        let k = self.k;
+        let cell = |g: &Ground, x: f32| (g.id, (x / (350.0 * k)) as i32);
+        if let Some((x, y)) = heard {
+            // what lies under that noise
+            let under = w.all().filter(|l| l.id >= 0 && l.has(x) && l.y >= y - 20.0).min_by(|a, b| a.y.total_cmp(&b.y)).copied().unwrap_or(w.floor);
+            self.errand_go(under.id, x.clamp(under.x0, under.x1));
+            return;
+        }
+        let mut spots: Vec<(Ground, f32)> = vec![];
+        for g in w.all().filter(|g| g.id >= 0 && g.x1 - g.x0 > 60.0 * k) {
+            let n = ((g.x1 - g.x0) / (350.0 * k)).ceil().max(1.0);
+            spots.extend((0..n as usize).map(|i| (*g, g.x0 + (g.x1 - g.x0) * (i as f32 + 0.5) / n)));
+        }
+        let new: Vec<(Ground, f32)> = spots.iter().filter(|s| !been.contains(&cell(&s.0, s.1))).copied().collect();
+        // (the near ones first, mostly)
+        let mut pick = self.pick(if new.is_empty() { &spots } else { &new });
+        for _ in 0..2 {
+            let other = self.pick(if new.is_empty() { &spots } else { &new });
+            if let (Some(a), Some(b)) = (pick, other) {
+                let d = |s: &(Ground, f32)| (s.1 - self.x).abs() + (s.0.y - self.y).abs();
+                pick = Some(if d(&b) < d(&a) { b } else { a });
+            }
+        }
+        if let Some((g, x)) = pick {
+            been.push(cell(&g, x));
+            self.errand_go(g.id, x);
+        }
+    }
+
+    pub fn game_do(&mut self, moves: &[&'static str]) {
+        self.there = false;
+        self.errand_do(moves);
+    }
+
+    /// He goes on with it: started again when it has run out.
+    pub fn game_keep(&mut self, name: &'static str) {
+        if self.on_ground() && !self.hiding() && self.queue.is_empty() && matches!(self.anim_name(), "idle" | "settle") && self.mode == Mode::Seq {
+            self.plan(vec![for_(name, 3.0)]);
+            self.t = 1.0; // (his hands stay where they are)
+        }
+    }
+
+    pub fn game_pace(&mut self, p: f32) {
+        self.pace = p;
+    }
+
+    pub fn game_there(&mut self) -> bool {
+        std::mem::take(&mut self.there)
+    }
+
+    pub fn on_his_way(&self) -> bool {
+        self.goal.is_some() || !matches!(self.mode, Mode::Seq)
+    }
+
+    pub fn can_play(&self) -> bool {
+        self.on_ground() && !self.hiding()
+    }
+
+    pub fn hidden(&self) -> bool {
+        self.hiding()
+    }
+
+    pub fn caught(&self) -> bool {
+        self.caught
+    }
+
     fn come_out(&mut self) {
         if let Mode::Hide { id, .. } = self.mode {
             self.mode = Mode::Hide { id, until: self.clock };
@@ -1505,6 +1672,7 @@ impl Pet {
     pub fn poke(&mut self) {
         if self.hiding() {
             self.soul.affection = (self.soul.affection + 0.01).min(1.0);
+            self.caught = self.game;
             self.come_out();
             return;
         }
@@ -1995,7 +2163,7 @@ impl Pet {
                 self.set_anim("watch_l");
             } else {
                 self.sink_to = full; // duck back in, and creep somewhere else inside
-                self.next_peek = self.clock + 2.5 + self.rand() * 6.0;
+                self.next_peek = self.clock + (2.5 + self.rand() * 6.0) * if self.game { self.pace } else { 1.0 };
                 self.set_anim("walk");
                 if let Some(g) = self.on {
                     let m = 30.0 * k;

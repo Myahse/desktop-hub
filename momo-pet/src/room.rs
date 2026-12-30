@@ -33,7 +33,7 @@ pub struct Room {
     looked: Instant,
 }
 
-fn parts(l: &school::Look, reads: bool, practises: bool, end: Option<bool>, view: Option<Arc<practice::View>>, bro: (bool, crate::broforce::Trained), fr: bool) -> Vec<Part> {
+fn parts(l: &school::Look, (reads, practises, alone): (bool, bool, bool), end: Option<bool>, view: Option<Arc<practice::View>>, bro: (bool, crate::broforce::Trained), nin: (bool, crate::ninja::Trained), fr: bool) -> Vec<Part> {
     let t = |en: &str, f: &str| if fr { f.to_string() } else { en.to_string() };
     let now = match l.doing {
         Doing::Words => t("Now: going over your words", "En ce moment : je révise tes mots"),
@@ -68,6 +68,22 @@ fn parts(l: &school::Look, reads: bool, practises: bool, end: Option<bool>, view
         v.push(Part::Buttons(vec![("close", t("Close", "Fermer"), false), ("nobro", t("Stop Broforce", "Arrêter Broforce"), true)]));
         return v;
     }
+    // (in Mini Ninjas: what he sees there)
+    if nin.0 {
+        let n = nin.1;
+        let row = |a: String, b: String| Part::Row(a, String::new(), b, Tone::Plain);
+        return vec![
+            Part::Title(t("Training room", "Salle d'entraînement")),
+            Part::Note(t("Now: Mini Ninjas, through my eyes", "En ce moment : Mini Ninjas, par mes yeux")),
+            Part::Board(view),
+            Part::Note(n.goal.map_or_else(|| t("Looking for something to do…", "Je cherche quoi faire…"), |g| t(&format!("My goal: {g}"), &format!("Mon but : {g}")))),
+            row(t("Goals reached", "Objectifs atteints"), n.goals.to_string()),
+            row(t("Opponents beaten", "Adversaires battus"), n.won.to_string()),
+            row(t("Steps on my map", "Pas sur ma carte"), n.steps.to_string()),
+            row(t("Time played", "Temps de jeu"), format!("{} min", n.minutes)),
+            Part::Buttons(vec![("close", t("Close", "Fermer"), false), ("nonin", t("Stop Mini Ninjas", "Arrêter Mini Ninjas"), true)]),
+        ];
+    }
     let mut v = vec![Part::Title(t("Training room", "Salle d'entraînement")), Part::Note(now), Part::Board(view), Part::Note(game)];
     if let Some((of, won, _)) = l.days.iter().rev().find_map(|d| d.test) {
         v.push(Part::Days(t(&format!("Longest domino (mean) · {won} of {of} tests won"), &format!("Plus long domino (moyen) · {won}/{of} gagnées")), days));
@@ -83,8 +99,14 @@ fn parts(l: &school::Look, reads: bool, practises: bool, end: Option<bool>, view
     if bro.1.tried > 0 {
         v.push(Part::Row(t("Broforce levels won", "Niveaux Broforce gagnés"), String::new(), t(&format!("{} of {} tried", bro.1.won, bro.1.tried), &format!("{} sur {} essayés", bro.1.won, bro.1.tried)), Tone::Plain));
     }
+    if nin.1.minutes > 0 {
+        v.push(Part::Row(t("Mini Ninjas goals reached", "Objectifs Mini Ninjas"), String::new(), nin.1.goals.to_string(), Tone::Plain));
+    }
     v.push(Part::Switch("practises", t("Train while I'm away", "S'entraîner en mon absence"), practises));
     v.push(Part::Switch("reads", t("Read on by myself (Wikipedia)", "Lire tout seul (Wikipédia)"), reads));
+    if crate::ninja::ready() {
+        v.push(Part::Switch("alone", t("Mini Ninjas while you work", "Mini Ninjas pendant ton travail"), alone));
+    }
     let busy = l.told;
     v.push(Part::Buttons(vec![("close", t("Close", "Fermer"), false), ("bro", "Broforce".into(), false), if busy { ("stop", t("Stop", "Arrêter"), true) } else { ("train", t("Train now", "S'entraîner"), true) }]));
     v
@@ -100,11 +122,11 @@ fn date(day: i64, fr: bool) -> String {
 }
 
 fn now(fr: bool, l: &Live) -> Vec<Part> {
-    let (reads, practises) = {
+    let (reads, practises, alone) = {
         let s = crate::brain::store();
-        (s.reads, s.practises)
+        (s.reads, s.practises, s.alone == Some(true))
     };
-    parts(&school::look(), reads, practises, l.end, l.view.clone(), (crate::broforce::trains(), crate::broforce::trained()), fr)
+    parts(&school::look(), (reads, practises, alone), l.end, l.view.clone(), (crate::broforce::trains(), crate::broforce::trained()), (crate::ninja::plays(), crate::ninja::trained()), fr)
 }
 
 impl Room {
@@ -140,6 +162,13 @@ impl Room {
             Some("nobro") => {
                 crate::broforce::stop();
                 fresh = true;
+            }
+            Some("nonin") => {
+                crate::ninja::stop();
+                fresh = true;
+            }
+            Some("alone") => {
+                let _ = crate::chatter::alone(self.card.value("alone") == 1, self.fr);
             }
             Some("reads") => school::reads(self.card.value("reads") == 1),
             Some("practises") => {
@@ -193,6 +222,11 @@ fn plays(on: Arc<AtomicBool>, live: Arc<Mutex<Live>>) {
             std::thread::sleep(Duration::from_millis(100));
             continue;
         }
+        if crate::ninja::plays() {
+            live.lock().unwrap_or_else(|e| e.into_inner()).view = Some(Arc::new(practice::View { photo: crate::ninja::seen(), ..Default::default() }));
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
         let t0 = Instant::now();
         let mut n = 0u32;
         let (go, shows) = (on.clone(), live.clone());
@@ -204,12 +238,12 @@ fn plays(on: Arc<AtomicBool>, live: Arc<Mutex<Live>>) {
                 let due = Duration::from_secs_f32(n as f32 / 60.0 / FAST);
                 std::thread::sleep(due.saturating_sub(t0.elapsed()).max(Duration::from_millis(1)));
             }
-            go.load(Ordering::SeqCst) && !crate::broforce::trains()
+            go.load(Ordering::SeqCst) && !crate::broforce::trains() && !crate::ninja::plays()
         });
         if !on.load(Ordering::SeqCst) {
             return;
         }
-        if crate::broforce::trains() {
+        if crate::broforce::trains() || crate::ninja::plays() {
             continue;
         }
         live.lock().unwrap_or_else(|e| e.into_inner()).end = Some(won);
@@ -268,10 +302,13 @@ pub fn pictures() -> Vec<Glass> {
     let new = school::Look { doing: Doing::Nothing, told: false, days: vec![], tried: 0, kept: 0, words: (0, 0) };
     let none = || (false, crate::broforce::Trained::default());
     let some = |on| (on, crate::broforce::Trained { tried: 5, won: 3, runs: 41, freed: 17, at: Some((1, 16, 3, 62)) });
-    let mut all = vec![parts(&new, true, true, None, view.clone(), none(), false), parts(&full, true, true, None, view.clone(), some(false), false), parts(&full, false, true, Some(true), view, none(), true)];
+    let nin = |on| (on, crate::ninja::Trained { minutes: 48, goals: 2, won: 3, steps: 372, goal: Some("Find your friend Futo.".into()) });
+    let photo = crate::anim::Frame { w: 640, h: 400, px: (0..256_000).map(|i| 0xff00_0000 | (i % 640 / 3) << 16 | (i / 640 / 2) << 8 | 0x60).collect() };
+    let sees = Some(Arc::new(practice::View { photo: Some(Arc::new(photo)), ..Default::default() }));
+    let mut all = vec![parts(&new, (true, true, false), None, view.clone(), none(), (false, Default::default()), false), parts(&full, (true, true, false), None, view.clone(), some(false), nin(false), false), parts(&full, (false, true, false), Some(true), view, none(), (false, Default::default()), true), parts(&full, (true, true, false), None, sees.clone(), none(), nin(true), false), parts(&full, (true, true, false), None, sees, none(), nin(true), true)];
     // (a level he was in, written down by his player)
     if let Some(level) = std::env::var_os("MOMO_LOOK").and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| crate::broforce::read_seen(&s)) {
-        all.push(parts(&full, true, true, None, Some(Arc::new(practice::View { level: Some(level), ..Default::default() })), some(true), false));
+        all.push(parts(&full, (true, true, false), None, Some(Arc::new(practice::View { level: Some(level), ..Default::default() })), some(true), (false, Default::default()), false));
     }
     all.into_iter().filter_map(|p| Glass::card(p, (900.0, 1000.0))).collect()
 }

@@ -164,6 +164,20 @@ no internet. "I'm going, go learn" sends him off a minute after you leave, for u
   the floor) and keeps what went wrong in `learned.txt`. "Train in Broforce" (`Practice.cs`) repeats the campaign's
   levels one by one with saving switched off, so your progress does not move; the training room shows him live.
   A minimised game is kept off-screen instead (`Window1.cs`): minimised, it stands still.
+- **Mini Ninjas** (`src/ninja*.rs`, `ninja/`): "play Mini Ninjas" with your own copy, out of sight and without sound. One small
+  file of his next to the game (`xinput1_3.dll`, a game pad) shares its picture and takes his buttons; "remove your Mini
+  Ninjas helper" takes it away. He plays only in the second profile and copies your progress to
+  `%LOCALAPPDATA%\MomoPet\ninja\your-saves` first. When you allow it he goes there by himself while you work: 25 minutes at
+  a time, at least three hours apart, never on battery or during a game of yours. `ninja/build.cmd` builds the file.
+- **His looks** (`src/outfit.rs`, `src/wardrobe.rs`): "change your look" opens his wardrobe (colours, ears, hats, glasses,
+  scarf, cape, wings, size), or just say it: "wear a crown", "be blue". **His moves** (`src/tricks.rs`): "do a flip", "show me
+  your moves".
+- **Hide and seek** (`src/seek.rs`): he hides behind a window or the taskbar, you click him; then you hide. With the
+  **camera** (`src/sight.rs`) he looks for your face, but only after your yes: it is on only during the game, in a process of
+  its own that ends with it, Windows' own face finder runs on this PC, and no picture is kept or sent. Without it you hide
+  your pointer. Also "can you see me?", "peekaboo", and "no camera" to take the yes back.
+- **He starts talking himself** (`src/chatter.rs`) when there is a reason: you come back, you sat for long, it is late, he
+  wants to play. "Talk less", "talk more", "talk normally".
 - **Zuma** (`src/zuma*.rs`): "play Zuma" with your own Zuma Deluxe. `zuma_eyes.rs` reads the levels from the
   game's folder (nothing of the game is copied here) and finds the balls in a picture of its window;
   `zuma.rs` chooses the shot; `zuma_hands.rs` looks and clicks, in that window only. Practice on the real

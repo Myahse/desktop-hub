@@ -4,6 +4,7 @@
 
 use crate::draw::Canvas;
 use crate::figure::{Figure, Joint, Shot, FEET, TOP};
+use crate::outfit::{self, Outfit};
 use std::f32::consts::{PI, TAU};
 
 /// What goes on around the body this frame.
@@ -112,6 +113,7 @@ pub struct Actor {
     talk: f32,
     rng: u32,
     with: Vec<&'static str>,
+    outfit: Outfit,
     /// the pose of the last picture
     drawn: Option<(Pose, Vec<&'static str>)>,
     /// the middle of the head on the canvas, as last drawn
@@ -226,10 +228,8 @@ impl Draft<'_> {
 fn act(b: &Bones, bones: usize, n: &Now, stride: f32) -> (Pose, Vec<&'static str>) {
     let (t, d) = (n.t, n.secs.max(0.1));
     let mut p = Draft::new(b, bones);
+    // (what he holds or puts on for this move only)
     let mut with: Vec<&'static str> = vec![];
-    if n.dressed {
-        with.push("+hat");
-    }
     let beat = t * TAU * 0.5 * 2.0;
     match n.name {
         "walk" | "run" | "teeter" if n.name != "teeter" => {
@@ -478,7 +478,7 @@ fn act(b: &Bones, bones: usize, n: &Now, stride: f32) -> (Pose, Vec<&'static str
             p.lids(0.22, 0.22);
             p.hands(0.42, -1.40, 1.15);
             p.face(0.0, 0.0, 1.0, 0.0);
-            with.push("+glasses");
+            with.extend(["+glasses", "+book"]);
             p.p.look = 0.0;
         }
         "eat" => {
@@ -579,6 +579,488 @@ fn act(b: &Bones, bones: usize, n: &Now, stride: f32) -> (Pose, Vec<&'static str
             }
             p.p.look = 0.0;
         }
+        "stretch" => {
+            let e = env(t, d, 0.8, 0.5);
+            let s = (t * 2.2).sin() * e;
+            p.squat(-0.11 * e);
+            p.rot(b.body, -0.08 * e, 0.0, 0.10 * s);
+            p.rot(b.head, -0.20 * e, 0.0, 0.10 * s);
+            p.hands(HAND[0] + 0.20 * e, HAND[1] + 1.95 * e, HAND[2] - 0.75 * e);
+            p.lids(e, e);
+            p.face(0.0, 1.0 - e, 0.0, 0.35 * e);
+            p.ears(-0.6 * e);
+        }
+        "clap" => {
+            let on = env(t, d, 0.15, 0.2);
+            let c = (t * 21.0).sin() * 0.5 + 0.5;
+            p.hands(HAND[0] - (0.42 - 0.40 * c) * on, HAND[1] + 0.42 * on, HAND[2] + 0.22 * on);
+            p.mov(b.root, 0.0, 0.05 * hop(t * 3.3) * on, 0.0);
+            p.rot(b.head, -0.05, 0.0, 0.07 * (t * 10.0).sin() * on);
+            p.face(1.0, 0.0, 0.0, 0.6);
+            p.blush(0.9);
+            p.wag(t * 14.0, 0.14);
+        }
+        "giggle" => {
+            let on = env(t, d, 0.12, 0.3);
+            let s = (t * 30.0).sin();
+            p.hand(1, HAND[0] - 0.42 * on, HAND[1] + 0.70 * on, HAND[2] + 0.28 * on);
+            p.hand(0, HAND[0] - 0.22 * on, HAND[1] + 0.05, HAND[2] + 0.10 * on);
+            p.mov(b.chest, 0.0, 0.035 * s * on, 0.0);
+            p.rot(b.body, 0.12 * on, 0.0, 0.05 * (t * 5.0).sin() * on);
+            p.rot(b.head, 0.10 * on + 0.03 * s * on, 0.0, -0.10 * on);
+            p.face(1.0, 0.0, 0.0, 0.35 + 0.12 * s.abs());
+            p.blush(1.2);
+            p.p.look = 0.0;
+        }
+        "laugh" => {
+            // down he sits, holding his belly, his feet going
+            let on = env(t, d, 0.35, 0.4);
+            let s = (t * 24.0).sin();
+            p.sit(on);
+            p.rot(b.body, -0.10 * on, 0.0, 0.11 * (t * 6.0).sin() * on);
+            p.mov(b.chest, 0.0, 0.03 * s * on, 0.0);
+            for (k, q) in [(0, 0.0), (1, PI)] {
+                p.mov(b.foot[k], 0.0, 0.10 * (t * 15.0 + q).sin().max(0.0) * on, 0.0);
+            }
+            p.hands(HAND[0] - 0.25 * on, HAND[1] + 0.02 + 0.03 * s * on, HAND[2] + 0.08);
+            p.rot(b.head, -0.20 * on, 0.0, 0.05 * s * on);
+            p.face(1.0, 0.0, 0.0, 0.85);
+            p.blush(1.2);
+            p.p.look = 0.0;
+        }
+        "cry" => {
+            let s = (t * 9.0).sin();
+            p.sit(1.0);
+            p.hand(0, 0.42 + 0.03 * s, 0.02, 1.16);
+            p.hand(1, 0.42 - 0.03 * s, 0.02, 1.16);
+            p.mov(b.chest, 0.0, 0.03 * s, 0.0);
+            p.rot(b.head, 0.16, 0.0, 0.05 * (t * 3.0).sin());
+            p.face(1.0, 0.0, 0.0, 0.55 + 0.1 * s);
+            for k in 0..2 {
+                p.p.j[b.arc[k]].size[1] = -0.8;
+            }
+            p.brows(0.04, -0.5);
+            p.ears(-1.5);
+            p.p.look = 0.0;
+        }
+        "angry" => {
+            let on = env(t, d, 0.12, 0.25);
+            let step = (t * 2.6).fract();
+            let k = (t * 2.6) as usize % 2;
+            p.mov(b.foot[k], 0.0, 0.26 * (PI * step).sin() * on, 0.0);
+            p.squat(0.05 * (1.0 - step) * on);
+            p.rot(b.body, 0.08 * on, 0.0, if k == 0 { 0.06 } else { -0.06 } * on);
+            p.hands(HAND[0] + 0.24 * on, HAND[1] - 0.22 * on, HAND[2] - 0.30 * on);
+            p.face(0.0, 0.0, 1.25, 0.0);
+            p.lids(0.22 * on, 0.22 * on);
+            p.brows(-0.12 * on, 0.55 * on);
+            p.blush(0.55 + 0.7 * on);
+            p.ears(-1.2 * on);
+            p.wag(t * 11.0, 0.10);
+        }
+        "shrug" => {
+            let on = env(t, d, 0.22, 0.3);
+            p.hands(HAND[0] + 0.62 * on, HAND[1] + 0.42 * on, HAND[2] - 0.15 * on);
+            p.rot(b.hand[0], -0.7 * on, 0.0, 0.5 * on);
+            p.rot(b.hand[1], -0.7 * on, 0.0, -0.5 * on);
+            p.mov(b.chest, 0.0, 0.07 * on, 0.0);
+            p.rot(b.head, 0.0, 0.0, 0.20 * on);
+            p.face(0.0, 0.0, 1.2, 0.0);
+            p.brows(0.11 * on, -0.18 * on);
+        }
+        "nod" => {
+            let on = env(t, d, 0.1, 0.2);
+            p.rot(b.head, 0.22 * (t * 12.0).sin() * on, 0.0, 0.0);
+            p.face(1.0, 1.0, 0.0, 0.0);
+            p.ears(0.4 * on);
+            p.p.look = 0.2;
+        }
+        "no" => {
+            let on = env(t, d, 0.1, 0.2);
+            p.rot(b.head, 0.05 * on, 0.36 * (t * 13.0).sin() * on, 0.0);
+            p.lids(0.9 * on, 0.9 * on);
+            p.face(0.0, 0.0, 1.1, 0.0);
+            p.brows(0.0, 0.15);
+            p.p.look = 0.0;
+        }
+        "bow" => {
+            let on = env(t, d, 0.35, 0.45);
+            p.rot(b.body, 0.52 * on, 0.0, 0.0);
+            p.rot(b.head, 0.16 * on, 0.0, 0.0);
+            p.hand(1, HAND[0] - 0.40 * on, HAND[1] + 0.12 * on, HAND[2] + 0.12 * on);
+            p.hand(0, HAND[0] + 0.62 * on, HAND[1] + 0.25 * on, HAND[2] - 0.55 * on);
+            p.lids(on, on);
+            p.face(0.0, 1.0, 0.0, 0.0);
+            p.p.look = 1.0 - on;
+        }
+        "point" => {
+            let on = env(t, d, 0.15, 0.25);
+            let j = 0.05 * (t * 9.0).sin() * on;
+            p.hand(1, HAND[0] + 0.85 * on + j, HAND[1] + 0.62 * on, HAND[2] - 0.05 * on);
+            p.hand(0, HAND[0] + 0.12 * on, HAND[1] - 0.10 * on, HAND[2] - 0.25 * on);
+            p.rot(b.body, 0.0, 0.16 * on, -0.07 * on);
+            p.rot(b.head, 0.0, 0.36 * on, 0.0);
+            p.face(0.0, 0.0, 0.0, 0.55);
+            p.brows(0.08 * on, 0.0);
+            p.ears(0.8 * on);
+            p.p.look = 0.1;
+        }
+        "facepalm" => {
+            let on = env(t, d, 0.28, 0.35);
+            p.hand(1, HAND[0] - 0.46 * on, HAND[1] + 1.36 * on, HAND[2] + 0.30 * on);
+            p.rot(b.head, 0.24 * on, 0.0, -0.05 * on + 0.03 * (t * 7.0).sin() * on);
+            p.rot(b.body, 0.08 * on, 0.0, 0.0);
+            p.lids(on, on);
+            p.face(0.0, 0.0, 1.2, 0.0);
+            p.ears(-1.0 * on);
+            p.p.look = 0.0;
+        }
+        "shiver" => {
+            let s = (t * 48.0).sin();
+            p.mov(b.root, 0.018 * s, 0.0, 0.0);
+            p.hand(0, 0.36, -1.12 + 0.02 * s, 1.10);
+            p.hand(1, 0.36, -1.20 - 0.02 * s, 1.12);
+            p.squat(0.05);
+            p.face(1.0, 0.0, 0.0, 0.0);
+            p.size(b.line, 1.5, 1.0 + 0.5 * s, 1.0);
+            p.brows(0.03, -0.35);
+            p.ears(-1.0);
+            p.blush(1.0);
+        }
+        "sneeze" => {
+            // ah... ah... tchoo!
+            let up = if t < 1.15 { ease(t / 1.1) } else { 0.0 };
+            let out = if t < 1.15 { 0.0 } else { (1.0 - (t - 1.15) / 0.6).clamp(0.0, 1.0) };
+            p.rot(b.head, -0.32 * up + 0.42 * out, 0.0, 0.0);
+            p.rot(b.body, -0.10 * up + 0.28 * out, 0.0, 0.0);
+            p.squat(-0.05 * up + 0.10 * out);
+            p.hands(HAND[0] - 0.30 * out, HAND[1] + 0.20 * up + 0.52 * out, HAND[2] + 0.22 * out);
+            p.lids((0.55 * up + out).min(1.0), (0.55 * up + out).min(1.0));
+            p.face(0.0, 0.0, 1.0 - (up + out).min(1.0), 0.50 * up + 0.30 * out);
+            p.brows(0.10 * up, -0.30);
+            p.ears(0.8 * up - 1.8 * out);
+            p.p.look = 0.0;
+        }
+        "spin" => {
+            let e = ease(t / d);
+            let up = (PI * t / d).sin();
+            p.rot(b.root, 0.0, TAU * e * if d > 1.6 { 3.0 } else { 1.0 }, 0.0);
+            p.mov(b.root, 0.0, 0.14 * up, 0.0);
+            p.hands(HAND[0] + 0.55 * up, HAND[1] + 0.30 * up, HAND[2] - 0.55 * up);
+            p.size(b.hem, 1.0 + 0.10 * up, 1.0, 1.0 + 0.10 * up);
+            p.face(1.0, 0.0, 0.0, 0.5);
+            p.p.look = 0.0;
+        }
+        "tail_chase" => {
+            let on = env(t, d, 0.25, 0.35);
+            p.rot(b.root, 0.0, -t * 8.5 * ease(t / 0.4), 0.0);
+            p.rot(b.body, 0.18 * on, 0.0, 0.14 * on);
+            p.rot(b.head, 0.10, 0.45 * on, 0.0);
+            p.hand(1, HAND[0] + 0.45 * on, HAND[1] - 0.05, HAND[2] - 0.45 * on);
+            for k in 0..2 {
+                p.mov(b.foot[k], 0.0, 0.12 * (t * 22.0 + k as f32 * PI).sin().max(0.0) * on, 0.0);
+            }
+            p.face(0.0, 0.0, 0.0, 0.6);
+            p.p.look = 0.0;
+        }
+        "flip" | "cartwheel" | "roll" => {
+            // over he goes, about his own middle
+            let e = ease((t - 0.14) / (d - 0.30));
+            let up = (PI * ((t - 0.10) / (d - 0.24)).clamp(0.0, 1.0)).sin();
+            let (way, mid, high) = match n.name {
+                "flip" => (-1.0, 1.75, 0.95),
+                "roll" => (1.0, 1.45, 0.98),
+                _ => (1.0, 1.75, 0.42),
+            };
+            let a = TAU * e * way;
+            p.rot(b.root, 0.0, 0.0, -a);
+            p.mov(b.root, -mid * a.sin() + 0.5 * way * (t / d - 0.5) * up, mid * (1.0 - a.cos()) + high * up, 0.0);
+            if n.name != "cartwheel" {
+                p.sit(0.8 * up);
+                p.squat(if n.name == "roll" { 0.12 * up } else { 0.0 });
+            }
+            p.squat(0.14 * (1.0 - (t / 0.14).min(1.0)) * (t / 0.05).min(1.0));
+            if n.name == "cartwheel" {
+                p.hands(HAND[0] + 0.55 * up, HAND[1] + 1.35 * up, HAND[2] - 0.75 * up);
+                for (k, s) in [(0, -1.0), (1, 1.0)] {
+                    p.mov(b.foot[k], s * 0.25 * up, 0.0, 0.0);
+                }
+            } else {
+                p.hands(HAND[0] - 0.10 * up, HAND[1] - 0.15 * up, HAND[2] + 0.10 * up);
+            }
+            p.face(1.0, 0.0, 0.0, 0.55);
+            p.p.look = 0.0;
+        }
+        "peekaboo" | "count" => {
+            // hands before his eyes (counting: they stay there)
+            let shut = if n.name == "count" { ease(t / 0.3) } else { env(t, d * 0.62, 0.25, 0.14) };
+            let boo = if n.name == "count" { 0.0 } else { ease((t - d * 0.60) / 0.10) * ease((d - t) / 0.2) };
+            p.hands(HAND[0] - 0.24 * shut + 0.55 * boo, HAND[1] + 1.34 * shut + 1.25 * boo, HAND[2] + 0.24 * shut - 0.2 * boo);
+            p.rot(b.head, 0.10 * shut - 0.10 * boo, 0.0, 0.05 * (t * 3.2).sin() * shut);
+            p.lids(shut, shut);
+            p.face(boo, (1.0 - shut - boo).max(0.0), 0.0, if n.name == "count" { 0.12 + 0.30 * (t * TAU * 0.5).sin().abs() } else { 0.75 * boo });
+            p.squat(0.06 * shut - 0.06 * boo);
+            p.wag(t * 5.0, 0.10);
+            p.p.look = 0.0;
+        }
+        "salute" => {
+            let on = env(t, d, 0.16, 0.2);
+            p.hand(1, HAND[0] + 0.44 * on, HAND[1] + 2.02 * on, HAND[2] - 0.30 * on);
+            p.rot(b.hand[1], 0.0, 0.0, 0.9 * on);
+            p.hand(0, HAND[0] + 0.08, HAND[1] - 0.28 * on, HAND[2] - 0.40 * on);
+            p.squat(-0.05 * on);
+            p.face(0.0, 0.0, 1.0, 0.0);
+            p.brows(0.0, 0.25 * on);
+            p.p.look = 0.4;
+        }
+        "cheer" => {
+            let on = env(t, d, 0.12, 0.2);
+            let h = hop(t * 2.0);
+            p.mov(b.root, 0.0, 0.22 * h * on, 0.0);
+            p.hand(1, HAND[0] + 0.50 * on, HAND[1] + (1.45 + 0.55 * h) * on, HAND[2] - 0.45 * on);
+            p.hand(0, HAND[0] + 0.05, HAND[1] + 0.35 * on, HAND[2]);
+            p.rot(b.body, 0.0, -0.12 * on, 0.06 * on);
+            p.face(1.0, 0.0, 0.0, 0.85);
+            p.blush(0.9);
+            p.wag(t * 13.0, 0.16);
+        }
+        "kiss" => {
+            let near = env(t, 1.0, 0.25, 0.22);
+            let away = ease((t - 0.85) / 0.2) * ease((d - t) / 0.3);
+            p.hand(1, HAND[0] - 0.44 * near + 0.55 * away, HAND[1] + 0.82 * near + 0.75 * away, HAND[2] + 0.30 * near + 0.05 * away);
+            p.rot(b.head, 0.06 * near - 0.06 * away, 0.0, 0.14 * away);
+            p.lids(near, near);
+            p.p.lids[1] = near.max(away);
+            p.face(0.0, away, 0.0, 0.22 * near);
+            p.blush(1.2);
+            p.wag(t * 8.0, 0.14);
+        }
+        "wink" => {
+            let on = env(t, d, 0.12, 0.2);
+            p.lids(0.0, on);
+            p.rot(b.head, 0.0, -0.08 * on, 0.17 * on);
+            p.hand(1, HAND[0] + 0.18 * on, HAND[1] + 0.85 * on, HAND[2]);
+            p.face(0.0, 1.0, 0.0, 0.0);
+            p.brows(0.05 * on, 0.0);
+            p.blush(0.9);
+        }
+        "jacks" => {
+            let h = (t * TAU * 1.15).sin() * 0.5 + 0.5;
+            p.mov(b.root, 0.0, 0.16 * hop(t * 2.3), 0.0);
+            p.hands(HAND[0] + 0.55 * (PI * h).sin() + 0.05, HAND[1] + 1.95 * h - 0.15, HAND[2] - 0.70 * h);
+            for (k, s) in [(0, -1.0), (1, 1.0)] {
+                p.mov(b.foot[k], s * 0.26 * h, 0.0, 0.0);
+            }
+            p.face(1.0, 0.0, 0.0, 0.35 + 0.2 * h);
+            p.blush(1.0);
+        }
+        "float" => {
+            // legs crossed, a hand's breadth above the floor
+            let on = env(t, d.max(2.0) + 1.0, 0.8, 0.5);
+            p.mov(b.root, 0.0, (0.42 + 0.07 * (t * 1.7).sin()) * on, 0.0);
+            for (k, s) in [(0, -1.0), (1, 1.0)] {
+                p.mov(b.foot[k], -s * 0.10 * on, 0.16 * on, 0.36 * on);
+                p.rot(b.foot[k], -0.5 * on, -s * 0.9 * on, 0.0);
+            }
+            p.hands(HAND[0] + 0.20 * on, HAND[1] - 0.18 * on, HAND[2]);
+            p.lids(on, on);
+            p.face(0.0, 1.0, 0.0, 0.0);
+            p.rot(b.head, 0.04, 0.0, 0.03 * (t * 1.1).sin());
+            p.wag(t * 1.8, 0.09);
+            p.p.look = 1.0 - on;
+        }
+        "karate" => {
+            let q = t * 2.2;
+            let (k, hit) = (q as usize % 2, ease((q.fract() - 0.35) / 0.12) * ease((1.0 - q.fract()) / 0.25));
+            let on = env(t, d, 0.15, 0.2);
+            p.hands(HAND[0] - 0.05, HAND[1] + 0.22 * on, HAND[2] + 0.05);
+            p.hand(k, HAND[0] - 0.22 * hit * on, HAND[1] + (0.22 + 0.42 * hit) * on, HAND[2] + 0.62 * hit * on);
+            p.rot(b.body, 0.06 * hit, if k == 0 { 0.40 } else { -0.40 } * hit * on, 0.0);
+            p.rot(b.head, 0.0, if k == 0 { -0.30 } else { 0.30 } * hit * on, 0.0);
+            for (k, s) in [(0, -1.0), (1, 1.0)] {
+                p.mov(b.foot[k], s * 0.12 * on, 0.0, -s * 0.12 * on);
+            }
+            p.squat(0.06 * on);
+            p.face(0.0, 0.0, 1.0 - hit, 0.65 * hit);
+            p.brows(-0.06 * on, 0.42 * on);
+            p.p.look = 0.0;
+        }
+        "robot" => {
+            // from pose to pose, with a small jolt
+            let q = t * 2.4;
+            let (i, f) = (q as usize, ease(q.fract() / 0.22));
+            let pose = |i: usize| [(0.9, 0.2, 0.0f32), (0.2, 0.9, 0.35), (0.9, 0.9, -0.35), (0.1, 0.1, 0.0)][i % 4];
+            let (a, z) = (pose(i), pose(i + 1));
+            let l = |x: f32, y: f32| x + (y - x) * f;
+            let on = env(t, d, 0.2, 0.2);
+            p.hand(0, HAND[0] + 0.42 * on, HAND[1] + 1.1 * l(a.0, z.0) * on, HAND[2] - 0.25 * on);
+            p.hand(1, HAND[0] + 0.42 * on, HAND[1] + 1.1 * l(a.1, z.1) * on, HAND[2] - 0.25 * on);
+            p.rot(b.head, 0.0, l(a.2, z.2) * on, 0.0);
+            p.rot(b.body, 0.0, -0.5 * l(a.2, z.2) * on, 0.0);
+            p.squat(0.03 * (1.0 - f) * on);
+            p.face(0.0, 0.0, 1.0, 0.0);
+            (p.p.look, p.p.calm) = (0.0, 0.0);
+        }
+        "twist" => {
+            let on = env(t, d, 0.2, 0.25);
+            let s = (t * 9.4).sin() * on;
+            p.squat(0.06 * (1.0 + (t * 2.4).sin()) * on);
+            p.rot(b.body, 0.0, 0.42 * s, 0.0);
+            p.rot(b.chest, 0.0, -0.72 * s, 0.0);
+            p.rot(b.head, 0.0, 0.30 * s, 0.08 * (t * 4.7).sin() * on);
+            p.hand(0, 0.72, -1.05 + 0.25 * s, 0.85 + 0.25 * s);
+            p.hand(1, 0.72, -1.05 - 0.25 * s, 0.85 - 0.25 * s);
+            for k in 0..2 {
+                p.rot(b.foot[k], 0.0, 0.5 * s, 0.0);
+            }
+            p.face(1.0, 0.0, 0.0, 0.5);
+            p.wag(t * 9.4, 0.14);
+        }
+        "headbang" => {
+            let on = env(t, d, 0.2, 0.3);
+            let h = (t * 12.5).sin();
+            p.rot(b.head, (0.20 + 0.36 * h) * on, 0.0, 0.08 * (t * 3.0).sin() * on);
+            p.rot(b.body, 0.10 * (1.0 + h) * on, 0.0, 0.0);
+            p.hand(1, HAND[0] + 0.30 * on, HAND[1] + (1.30 + 0.15 * h) * on, HAND[2] - 0.2 * on);
+            p.hand(0, HAND[0] - 0.2, HAND[1] + 0.12 * h * on, HAND[2] + 0.1);
+            p.lids(on, on);
+            p.face(0.0, 0.0, 0.0, 0.5);
+            with.push("+shades");
+            p.p.look = 0.0;
+        }
+        "hero" => {
+            let on = env(t, d, 0.25, 0.3);
+            p.squat(-0.05 * on);
+            p.hands(HAND[0] + 0.22 * on, HAND[1] - 0.12 * on, HAND[2] - 0.42 * on);
+            p.rot(b.head, -0.12 * on, 0.30 * on, 0.0);
+            p.rot(b.hem, 0.06 * (t * 7.0).sin() * on, 0.0, 0.05 * (t * 5.0).sin() * on);
+            for (k, s) in [(0, -1.0), (1, 1.0)] {
+                p.mov(b.foot[k], s * 0.12 * on, 0.0, 0.0);
+            }
+            p.face(0.0, 1.0, 0.0, 0.0);
+            p.brows(-0.03, 0.30 * on);
+            with.push("+cape");
+            p.p.look = 0.0;
+        }
+        "seek" => {
+            // a glass before his eye, this way, that way, and low
+            let a = (t * 1.5).sin();
+            p.hand(1, 0.66 + 0.10 * a, -0.72, 1.12);
+            p.hand(0, 0.80, -1.45, 0.62);
+            p.rot(b.body, 0.12 + 0.08 * (t * 0.9).sin(), 0.30 * a, -0.06 * a);
+            p.rot(b.head, 0.04, 0.40 * a, 0.05);
+            p.lids(0.0, 0.35);
+            p.face(0.0, 0.0, 1.0, 0.0);
+            p.brows(0.05, 0.0);
+            p.ears(0.8);
+            with.push("+lens");
+            p.p.look = 0.0;
+        }
+        "hug" => {
+            let on = env(t, d, 0.3, 0.35);
+            let s = (t * 3.2).sin();
+            p.hands(HAND[0] - 0.36 * on, HAND[1] + 0.18 * on, HAND[2] + 0.16 * on);
+            p.rot(b.body, 0.05, 0.0, 0.10 * s * on);
+            p.rot(b.head, 0.12 * on, 0.0, 0.12 * s * on);
+            p.face(1.0, 1.0, 0.0, 0.0);
+            p.blush(1.3);
+            p.wag(t * 7.0, 0.16);
+            with.push("+heart");
+        }
+        "type" => {
+            p.sit(1.0);
+            p.hand(0, 0.36, -1.48 + 0.05 * (t * 23.0).sin(), 1.16);
+            p.hand(1, 0.36, -1.48 + 0.05 * (t * 19.0 + 1.0).sin(), 1.16);
+            p.rot(b.head, 0.18, 0.10 * (t * 0.8).sin(), 0.0);
+            p.lids(0.18, 0.18);
+            p.face(0.0, 0.0, 1.0, 0.0);
+            p.brows(-0.02, 0.12);
+            with.extend(["+laptop", "+glasses"]);
+            p.p.look = 0.0;
+        }
+        "gamepad" => {
+            let tense = (t * 0.9).sin().max(0.0);
+            p.sit(1.0);
+            p.hand(0, 0.33, -1.20 + 0.02 * (t * 17.0).sin(), 1.16);
+            p.hand(1, 0.33, -1.20 + 0.02 * (t * 21.0).sin(), 1.16);
+            p.rot(b.body, 0.10, 0.0, 0.14 * (t * 1.9).sin() * tense);
+            p.rot(b.head, 0.10, 0.0, 0.14 * (t * 1.9).sin() * tense);
+            p.face(0.0, 1.0 - tense, tense, 0.0);
+            p.brows(-0.05 * tense, 0.3 * tense);
+            p.wag(t * 6.0, 0.10);
+            with.push("+pad");
+            p.p.look = 0.0;
+        }
+        "balloon" => {
+            let on = env(t, d.max(2.0) + 1.0, 0.3, 0.5);
+            let up = (t * 1.6).sin() * 0.5 + 0.5;
+            p.hand(1, HAND[0] - 0.05, HAND[1] + (0.42 + 0.16 * up) * on, HAND[2]);
+            p.mov(b.root, 0.0, 0.10 * up * on, 0.0);
+            p.rot(b.head, -0.20 * on, 0.16 * on, 0.06 * (t * 1.2).sin());
+            p.face(1.0, 0.0, 0.0, 0.35);
+            p.wag(t * 5.0, 0.10);
+            with.push("+balloon");
+            p.p.look = 0.0;
+        }
+        "doze" => {
+            // his head sinks, and up it jerks
+            let c = (t / 3.2).fract();
+            let down = if c < 0.82 { ease(c / 0.82) } else { (1.0 - (c - 0.82) / 0.06).max(0.0) };
+            p.sit(1.0);
+            p.hands(0.46, -1.50, 1.04);
+            p.rot(b.head, 0.38 * down, 0.0, 0.14 * down);
+            p.lids(0.35 + 0.65 * down, 0.35 + 0.65 * down);
+            p.face(0.0, 0.0, 1.0 - down, 0.15 * down);
+            p.brows(0.04 * (1.0 - down), -0.2);
+            p.ears(-0.8 * down);
+            p.p.look = 0.0;
+        }
+        "drum" => {
+            let (l, r) = ((t * 13.0).sin().max(0.0), (t * 13.0 + PI).sin().max(0.0));
+            p.sit(0.8);
+            p.hand(0, 0.30, -1.22 - 0.10 * l, 1.22 - 0.16 * l);
+            p.hand(1, 0.30, -1.22 - 0.10 * r, 1.22 - 0.16 * r);
+            p.rot(b.head, -0.06, 0.0, 0.10 * (t * 6.5).sin());
+            p.face(1.0, 1.0, 0.0, 0.0);
+            p.wag(t * 6.5, 0.12);
+        }
+        "tada" | "trophy" => {
+            let on = env(t, d, 0.18, 0.3);
+            if n.name == "tada" {
+                p.hands(HAND[0] + 0.60 * on, HAND[1] + 0.95 * on, HAND[2] - 0.10 * on);
+                p.rot(b.hand[0], 0.0, 0.0, 0.5 * on);
+                p.rot(b.hand[1], 0.0, 0.0, -0.5 * on);
+            } else {
+                p.hands(HAND[0] - 0.24 * on, HAND[1] + (0.10 + 0.10 * hop(t * 1.6)) * on, HAND[2] + 0.16 * on);
+                p.mov(b.root, 0.0, 0.12 * hop(t * 1.6) * on, 0.0);
+                with.push("+trophy");
+            }
+            p.rot(b.body, -0.06 * on, 0.0, 0.0);
+            p.face(1.0, 0.0, 0.0, 0.75);
+            p.blush(1.0);
+            p.ears(0.6 * on);
+            p.wag(t * 10.0, 0.16);
+        }
+        "shush" => {
+            let on = env(t, d, 0.25, 0.3);
+            p.hand(1, HAND[0] - 0.52 * on, HAND[1] + 0.84 * on, HAND[2] + 0.30 * on);
+            p.rot(b.body, 0.10 * on, 0.0, 0.0);
+            p.rot(b.head, 0.04, 0.22 * (t * 2.4).sin() * on, 0.06 * on);
+            p.lids(0.30 * on, 0.30 * on);
+            p.face(0.0, 0.0, 0.6, 0.0);
+            p.brows(0.06, 0.0);
+            p.ears(0.9 * on);
+            p.p.look = 0.1;
+        }
+        "wiggle" => {
+            let on = env(t, d, 0.15, 0.2);
+            let s = (t * 13.0).sin() * on;
+            p.rot(b.body, 0.10 * on, 0.18 * s, 0.13 * s);
+            p.rot(b.head, 0.0, -0.10 * s, -0.12 * s);
+            p.hands(HAND[0] + 0.30 * on, HAND[1] - 0.05, HAND[2] - 0.30 * on);
+            p.face(1.0, 1.0, 0.0, 0.0);
+            p.wag(t * 13.0, 0.28);
+        }
         _ => {}
     }
     if let Some(e) = n.edge {
@@ -655,9 +1137,19 @@ impl Actor {
             talk: 0.0,
             rng: 0x2545_F491,
             with: vec![],
+            outfit: Outfit::default(),
             drawn: None,
             head: (0.0, 0.0),
         }
+    }
+
+    /// New clothes, new colours.
+    pub fn wear(&mut self, o: Outfit) {
+        if o.paint() != self.outfit.paint() {
+            self.fig.paint(&o.paint());
+            self.drawn = None;
+        }
+        self.outfit = o;
     }
 
     fn rand(&mut self) -> f32 {
@@ -693,7 +1185,10 @@ impl Actor {
             _ => 0.0,
         };
         let (goal, with) = act(&b, self.fig.bones.len(), n, self.stride);
-        self.with = with;
+        // (one thing on his head, one on his nose)
+        let worn = |list: &[outfit::Item], p: &str| list.iter().any(|i| i.part == p);
+        let (nose, top) = (with.iter().any(|p| worn(outfit::FACE, p)), with.iter().any(|p| worn(outfit::HEAD, p)));
+        self.with = self.outfit.parts(n.dressed).into_iter().filter(|p| !(nose && worn(outfit::FACE, p) || top && worn(outfit::HEAD, p))).chain(with).collect();
         self.base = mix(&self.from, &goal, ease(self.blend));
         self.now = self.base.clone();
 

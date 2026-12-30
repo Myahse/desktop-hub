@@ -1,0 +1,4 @@
+LIBRARY xinput1_3
+EXPORTS
+ PadGet @2 NONAME
+ PadSet @3 NONAME
