@@ -404,7 +404,7 @@ fn odd(s: &str, asked: &str, turns: &[(bool, String)]) -> bool {
 fn parrots(s: &str) -> bool {
     let low = plain(s);
     let low = low.split_whitespace().collect::<Vec<_>>().join(" ");
-    [false, true].iter().flat_map(|f| shots(*f)).map(|x| x.1).chain(SCENES.iter().chain(&SCENES_FR).map(|x| x.1)).chain(REACTS.iter().flatten().map(|x| x.2)).any(|a| {
+    [false, true].iter().flat_map(|f| shots(*f)).map(|x| x.1).chain(SCENES.iter().chain(&SCENES_FR).map(|x| x.1)).chain(REACTS.iter().flatten().map(|x| x.2)).chain(FRIENDS.iter().flatten().map(|x| x.1)).any(|a| {
         a.split_inclusive(['.', '?', '!']).map(plain).map(|p| p.split_whitespace().collect::<Vec<_>>().join(" ")).any(|p| p.split(' ').count() >= 4 && low.contains(&p))
     })
 }
@@ -937,6 +937,14 @@ fn say(asked: &str, _fr: bool, short: bool, extra: &str) -> Option<String> {
     }
     // the bigger brain follows a whole talk and may explain: no examples to copy, room to answer
     if strong {
+        // (between friends he is himself, and short; how and why get a proper answer)
+        let between = !about_tools(asked) && !longer(&low) && !world && !explains(&low);
+        if let Some(s) = between.then(|| friendly(&turns, fr, extra)).flatten() {
+            if let Ok(mut l) = LAST.lock() {
+                *l = Some(Instant::now());
+            }
+            return Some(s);
+        }
         if let Some(s) = freely(&turns, fr, short, longer(&low), extra) {
             if let Ok(mut l) = LAST.lock() {
                 *l = Some(Instant::now());
@@ -984,6 +992,114 @@ fn say(asked: &str, _fr: bool, short: bool, extra: &str) -> Option<String> {
     Some(s)
 }
 
+/// "How does...", "why is...", sums and code: no small talk.
+fn explains(low: &str) -> bool {
+    let w: Vec<&str> = low.split_whitespace().collect();
+    let about_him = w.iter().any(|x| matches!(*x, "you" | "your" | "tu" | "toi" | "ton" | "ta"));
+    let asks = w.iter().take(3).any(|x| matches!(*x, "how" | "why" | "comment" | "pourquoi" | "calculate" | "calcule" | "translate" | "traduis" | "compare"));
+    asks && !about_him && w.len() > 2 || w.iter().any(|x| matches!(*x, "difference" | "code" | "function" | "fonction" | "formula" | "formule" | "meaning" | "signifie" | "error" | "erreur")) || w.iter().filter(|x| x.chars().all(|c| c.is_ascii_digit())).count() > 1
+}
+
+/// What nobody says to a friend.
+const HELPLINE: &[&str] = &[
+    "it s okay to", "it is okay to", "it sounds like", "sounds like you", "i m here if", "i am here if", "i m here for", "makes total sense", "it makes sense that", "you ve got this", "take care of yourself", "that s a great choice", "that is a great", "excellent choice", "how is your progress", "let me know",
+    "je t entends", "je suis la si", "je suis la pour", "c est une excellente", "prends soin de toi", "n hesite pas", "il est important", "recharger les batteries", "recharger tes batteries", "c est tout a fait",
+];
+
+/// How he sounds between friends. (Never said as they stand: `parrots`.)
+const FRIENDS: [[(&str, &str); 9]; 2] = [
+    [
+        ("my head hurts", "Ouch. Then I'll walk on tiptoe along your windows today, and nobody opens the curtains."),
+        ("I passed my chemistry exam!!", "You DID it! And you told everybody you'd fail, you big liar. I'm doing a lap around the screen for you."),
+        ("we're moving to a new flat in March", "New flat, new boxes! I call the biggest one. Is there at least a window with a view?"),
+        ("tea or coffee?", "Tea, because nobody spills it on the keyboard at eight in the morning. I've seen things."),
+        ("my grandpa is in hospital", "Oh no. I'm really sorry, that's a heavy thing to carry around all day. How is he doing?"),
+        ("which film should we watch?", "Paddington 2. You'll say you're too old for it, and then you'll cry at the end. I'll bring nothing, I'm a cat."),
+        ("I'm learning chess", "Careful, that's how it starts: first the horses, then you're awake at two over a bishop. I'd just knock the king off the table."),
+        ("nobody came to my party", "That hurts, and it's their loss. I'd have come first and left last, with cake on my hood."),
+        ("dogs are so loyal", "Loyal, sure, for a biscuit. I sit here all day for free, just saying."),
+    ],
+    [
+        ("j'ai mal \u{e0} la t\u{ea}te", "A\u{ef}e. Alors aujourd'hui je marche sur la pointe des pieds le long de tes fen\u{ea}tres, et personne n'ouvre les rideaux."),
+        ("j'ai r\u{e9}ussi mon exam de chimie !!", "Tu l'as FAIT ! Et dire que tu jurais que tu allais te planter, menteur. Je fais un tour d'\u{e9}cran en ton honneur."),
+        ("on d\u{e9}m\u{e9}nage en mars", "Un d\u{e9}m\u{e9}nagement, donc des cartons ! Je r\u{e9}serve le plus grand. Il y a une belle vue, au moins ?"),
+        ("th\u{e9} ou caf\u{e9} ?", "Th\u{e9}, parce que personne ne le renverse sur le clavier \u{e0} huit heures du matin. J'ai vu des choses."),
+        ("mon papi est \u{e0} l'h\u{f4}pital", "Oh non. Je suis vraiment d\u{e9}sol\u{e9}, c'est lourd de penser \u{e0} \u{e7}a toute la journ\u{e9}e. Il va comment ?"),
+        ("on regarde quoi comme film ?", "Paddington 2. Tu vas dire que tu as pass\u{e9} l'\u{e2}ge, et tu vas pleurer \u{e0} la fin. Moi je n'apporte rien, je suis un chat."),
+        ("j'apprends les \u{e9}checs", "M\u{e9}fie-toi, \u{e7}a commence par les petits chevaux et \u{e7}a finit \u{e0} deux heures du matin \u{e0} cause d'un fou. Moi je ferais tomber le roi de la table."),
+        ("personne n'est venu \u{e0} ma f\u{ea}te", "\u{c7}a fait mal, \u{e7}a, et c'est tant pis pour eux. Moi je serais venu le premier et parti le dernier, du g\u{e2}teau plein la capuche."),
+        ("les chiens sont tellement fid\u{e8}les", "Fid\u{e8}les, oui, contre un biscuit. Moi je suis l\u{e0} toute la journ\u{e9}e gratuitement, je dis \u{e7}a comme \u{e7}a."),
+    ],
+];
+
+/// He says that he looked at something of yours: he never does.
+fn pries(s: &str) -> bool {
+    let low = format!(" {} ", plain(s).split_whitespace().collect::<Vec<_>>().join(" "));
+    let w: Vec<&str> = low.split_whitespace().collect();
+    let sees = |x: &str| matches!(x, "look" | "looked" | "looking" | "read" | "reading" | "watch" | "watched" | "watching" | "saw" | "see" | "seen" | "checked" | "browse" | "browsing" | "regarde" | "regardais" | "regarder" | "lis" | "lu" | "lire" | "vu" | "vois" | "voir" | "surveille" | "fouille");
+    let yours = |x: &str| matches!(x, "photos" | "photo" | "pictures" | "messages" | "message" | "mails" | "mail" | "emails" | "chats" | "files" | "documents" | "passwords" | "conversations" | "fichiers" | "mots");
+    w.iter().enumerate().any(|(i, x)| sees(x) && w[i + 1..].iter().take(4).any(|x| yours(x))) || [" always watching you", " watch you sleep", " te surveille", " t espionne", " spy on "].iter().any(|x| low.contains(x))
+}
+
+/// The bigger brain between friends: Momo himself, in a line or two, with the whole talk in mind.
+fn friendly(turns: &[(bool, String)], fr: bool, extra: &str) -> Option<String> {
+    let last = &turns.last()?.1;
+    let mut p = String::from("You are Momo: a small cat in a white hoodie who lives on your friend's desktop, a boy. This is a chat between two friends who know each other well. ");
+    p += &character();
+    p += "How you talk: one or two natural, flowing sentences, the way a witty friend talks. Pick the one detail in what they just said that is funny, surprising or sad, and react to exactly that; you may bring in your little cat life on their desktop. When something sad or scary happened, be warm and on their side, still in your own words. When they ask for an idea, give one that is precise and fun. Know what was said before in this talk, and never make up facts about them. You never look at their photos, messages, mail or files. ";
+    // (a question at the end of every line is an interview)
+    let asked = turns.iter().rev().filter(|t| !t.0).take(1).any(|t| t.1.trim_end().ends_with('?'));
+    p += if asked { "Do not ask a question this time. " } else { "You may end with one short, precise question, or not. " };
+    let known = remembered(last);
+    if !known.is_empty() {
+        p += &format!("Your friend told you another day: \"{}\". ", known.join("\", \""));
+    }
+    p += extra;
+    p += if fr { " R\u{e9}ponds en fran\u{e7}ais de tous les jours, en disant \u{ab} tu \u{bb}. Parle de toi au masculin." } else { " Answer in English." };
+    let from = turns.len().saturating_sub(11);
+    let from = from + turns[from..].iter().position(|t| t.0)?;
+    let mut all: Vec<(bool, String)> = FRIENDS[fr as usize].iter().flat_map(|(a, b)| [(true, a.to_string()), (false, b.to_string())]).collect();
+    all.extend(turns[from..].iter().cloned());
+    for _ in 0..2 {
+        let s = clean(&writer::talk(&p, &all, 64, 0.65).ok()?, 3)?;
+        let s = if asked { unasked(&s) } else { s };
+        let s = own_words(&s);
+        if s.is_empty() {
+            continue;
+        }
+        let low = plain(&s).split_whitespace().collect::<Vec<_>>().join(" ");
+        let french = !fr || !low.split(' ').any(|w| matches!(w, "vous" | "votre" | "vos"));
+        if french && !HELPLINE.iter().any(|h| low.contains(h)) && !pries(&s) && !parrots(&s) && !odd(&s, last, &turns[from..]) {
+            return Some(s);
+        }
+    }
+    None
+}
+
+/// Without the sentences nobody says to a friend.
+fn own_words(s: &str) -> String {
+    let mut out = String::new();
+    for part in s.split_inclusive(['.', '!', '?', '\u{2026}']) {
+        let low = plain(part).split_whitespace().collect::<Vec<_>>().join(" ");
+        if !HELPLINE.iter().any(|h| low.contains(h)) {
+            out += part;
+        }
+    }
+    out.trim().trim_start_matches(['.', '!', '?', '\u{2026}', ' ']).to_string()
+}
+
+/// Without the question at the end, when there is something else.
+fn unasked(s: &str) -> String {
+    let t = s.trim_end();
+    if !t.ends_with('?') {
+        return t.into();
+    }
+    match t[..t.len() - 1].rfind(['.', '!', '?', '\u{2026}']) {
+        Some(i) => t[..i + t[i..].chars().next().map_or(1, char::len_utf8)].into(),
+        None => t.into(),
+    }
+}
+
 /// What the bigger brain says (the small one's rules would only make it silly).
 fn freely(turns: &[(bool, String)], fr: bool, short: bool, long: bool, extra: &str) -> Option<String> {
     let system = who_he_is(fr, short, false).replacen("Use 1 or 2 short sentences, as in a small chat bubble; more only when they ask for a story, a list or an explanation. ", "It is a small chat bubble: 1 to 3 sentences for small talk, up to 6 when they ask how, why, what something is, or for a story, a plan or ideas. ", 1)
@@ -1008,6 +1124,26 @@ fn names_or_numbers(low: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn he_does_not_pry() {
+        assert!(pries("Parfois, je regarde tes photos et je pense a toi.") && pries("I read your messages all day.") && pries("I'm always watching you."));
+        assert!(!pries("I watch the cursor dance.") && !pries("Je regarde les gens passer.") && !pries("Which film did you see?"));
+    }
+
+    #[test]
+    fn no_helpline() {
+        assert_eq!(own_words("Mondays bite. It's okay to be scared. I'll sit on your bag."), "Mondays bite. I'll sit on your bag.");
+        assert_eq!(own_words("It's okay to feel small."), "");
+    }
+
+    #[test]
+    fn no_interview() {
+        assert_eq!(unasked("Poor cup. Was it blue?"), "Poor cup.");
+        assert_eq!(unasked("Was it blue?"), "Was it blue?");
+        assert_eq!(unasked("Ah non\u{2026} Il est o\u{f9} ?"), "Ah non\u{2026}");
+        assert!(explains("why is the sky blue") && explains("comment marche un moteur") && !explains("what should i cook tonight") && !explains("how are you doing") && !explains("i m learning python"));
+    }
 
     #[test]
     fn he_only_says_what_is_true() {

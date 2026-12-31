@@ -8,7 +8,7 @@
 //!
 //! One background thread owns the speech objects; nothing is loaded until first used.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -19,10 +19,41 @@ use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFre
 
 /// he is speaking right now (for his head-bob)
 pub static SPEAKING: AtomicBool = AtomicBool::new(false);
+/// the sound he is at (one of Windows' 22)
+/// 0: Windows' voice speaks; else his own, and what his mouth does (one more than its number)
+static OWN: AtomicU32 = AtomicU32::new(0);
+static SOUND: AtomicU32 = AtomicU32::new(0);
+
+/// What his mouth looks like for it.
+pub fn mouth() -> crate::mouth::Say {
+    match OWN.load(Ordering::Relaxed) {
+        0 => crate::mouth::of_viseme(SOUND.load(Ordering::Relaxed) as i32),
+        n => crate::mouth::ALL[(n as usize - 1) % crate::mouth::ALL.len()],
+    }
+}
+
 /// the microphone is open (the button is held)
 pub static LISTENING: AtomicBool = AtomicBool::new(false);
 
+/// (his natural voice knows by itself: natural.rs)
+pub fn set_mouth(s: crate::mouth::Say) {
+    OWN.store(s as u8 as u32 + 1, Ordering::Relaxed);
+}
+
+/// You asked him something: his voice wakes up while he thinks.
+pub fn soon() {
+    if crate::natural::on() && crate::brain::store().talk {
+        crate::natural::soon();
+    }
+}
+
+/// His natural voice gave up in the middle: Windows' says the rest.
+pub fn plain(text: String) {
+    send(Cmd::Plain(text));
+}
+
 enum Cmd {
+    Plain(String),
     Say(String),
     Hush,
     Listen(bool),
@@ -255,10 +286,19 @@ fn worker(rx: Receiver<Cmd>, out: Sender<Heard>) {
     // after you let go: a moment for the last words to be understood
     let mut closing: Option<Instant> = None;
     loop {
-        let cmd = rx.recv_timeout(Duration::from_millis(if LISTENING.load(Ordering::Relaxed) || SPEAKING.load(Ordering::Relaxed) { 80 } else { 1000 }));
+        let cmd = rx.recv_timeout(Duration::from_millis(if SPEAKING.load(Ordering::Relaxed) { 25 } else if LISTENING.load(Ordering::Relaxed) { 80 } else { 1000 }));
         unsafe {
             match cmd {
-                Ok(Cmd::Say(text)) => {
+                Ok(Cmd::Say(text)) if crate::natural::on() => {
+                    if let Some(v) = voice.as_ref().filter(|_| SPEAKING.load(Ordering::Relaxed)) {
+                        let _ = v.Speak(windows::core::w!(""), (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32, None);
+                    }
+                    OWN.store(1, Ordering::Relaxed);
+                    let lang = language_of(&text);
+                    crate::natural::say(text, lang);
+                }
+                Ok(Cmd::Say(text) | Cmd::Plain(text)) => {
+                    OWN.store(0, Ordering::Relaxed);
                     if voice.is_none() {
                         voice = CoCreateInstance(&SpVoice, None, CLSCTX_ALL).ok();
                         voices = tokens(SPCAT_VOICES);
@@ -274,17 +314,20 @@ fn worker(rx: Receiver<Cmd>, out: Sender<Heard>) {
                         let mut n = 0u32;
                         if v.Speak(PCWSTR(w.as_ptr()), flags, Some(&mut n)).is_ok() {
                             stream = n;
+                            SOUND.store(0, Ordering::Relaxed);
                             SPEAKING.store(true, Ordering::Relaxed);
                         }
                     }
                 }
                 Ok(Cmd::Hush) => {
+                    crate::natural::hush();
                     if let Some(v) = &voice {
                         let _ = v.Speak(windows::core::w!(""), (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32, None);
                     }
                     SPEAKING.store(false, Ordering::Relaxed);
                 }
                 Ok(Cmd::Listen(true)) => {
+                    crate::natural::hush();
                     // he stops talking so he can hear you
                     if let Some(v) = &voice {
                         let _ = v.Speak(windows::core::w!(""), (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32, None);
@@ -319,7 +362,8 @@ fn worker(rx: Receiver<Cmd>, out: Sender<Heard>) {
             }
             if let Some(v) = &voice {
                 let mut st = SPVOICESTATUS::default();
-                if v.GetStatus(&mut st, std::ptr::null_mut()).is_ok() && SPEAKING.load(Ordering::Relaxed) {
+                if v.GetStatus(&mut st, std::ptr::null_mut()).is_ok() && OWN.load(Ordering::Relaxed) == 0 && SPEAKING.load(Ordering::Relaxed) {
+                    SOUND.store(st.VisemeId.0 as u32, Ordering::Relaxed);
                     // queued but not started yet counts as speaking; done (1) ends it
                     let finished = st.ulCurrentStream > stream || (st.ulCurrentStream == stream && st.dwRunningState == 1 /* SPRS_DONE */);
                     if finished || st.hrLastResult.is_err() {
@@ -382,5 +426,87 @@ pub fn listen_file(path: &str) -> Result<String, String> {
             drain(&e.ctx, &mut heard);
         }
         Ok(heard.join(" "))
+    }
+}
+
+/// (--ignored) Which sounds Windows says he is at, for a sentence nobody hears.
+#[cfg(test)]
+#[test]
+#[ignore]
+fn sounds() {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let v: ISpVoice = CoCreateInstance(&SpVoice, None, CLSCTX_ALL).unwrap();
+        let _ = v.SetVolume(0);
+        for (lang, text) in [("en", "Hello! My name is Momo, and we are at home."), ("fr", "Bonjour ! Je suis Momo, on fait quoi ce soir ?")] {
+            let Some(t) = voice_for(&tokens(SPCAT_VOICES), lang) else { continue };
+            let _ = v.SetVoice(&t);
+            let w: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+            let t0 = Instant::now();
+            v.Speak(PCWSTR(w.as_ptr()), SPF_ASYNC.0 as u32, None).unwrap();
+            let (mut last, mut out) = (-1, vec![]);
+            while t0.elapsed() < Duration::from_secs(8) {
+                let mut st = SPVOICESTATUS::default();
+                v.GetStatus(&mut st, std::ptr::null_mut()).unwrap();
+                if st.VisemeId.0 != last {
+                    last = st.VisemeId.0;
+                    out.push(format!("{:.2} {:?}", t0.elapsed().as_secs_f32(), crate::mouth::of_viseme(last)));
+                }
+                if st.dwRunningState == 1 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            println!("{lang} {:.1} s: {}", t0.elapsed().as_secs_f32(), out.join(", "));
+        }
+    }
+}
+
+/// (SPOKEN=dir, --ignored) His voice into a file, and when each sound comes: for a film of him talking.
+#[cfg(test)]
+#[test]
+#[ignore]
+fn spoken() {
+    let Ok(dir) = std::env::var("SPOKEN") else { return };
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        for (n, text) in crate::live_film::LINES.iter().enumerate() {
+            let v: ISpVoice = CoCreateInstance(&SpVoice, None, CLSCTX_ALL).unwrap();
+            v.SetVoice(&voice_for(&tokens(SPCAT_VOICES), language_of(text)).unwrap()).unwrap();
+            let st: ISpStream = CoCreateInstance(&SpStream, None, CLSCTX_ALL).unwrap();
+            let id = windows::core::GUID::from_u128(0xc31adbae_527f_4ff5_a230_f62bb61ff70c);
+            let form = windows::Win32::Media::Audio::WAVEFORMATEX { wFormatTag: 1, nChannels: 1, nSamplesPerSec: 22050, nAvgBytesPerSec: 44100, nBlockAlign: 2, wBitsPerSample: 16, cbSize: 0 };
+            let w: Vec<u16> = format!("{dir}/line{n}.wav").replace('/', "\\").encode_utf16().chain(Some(0)).collect();
+            st.BindToFile(PCWSTR(w.as_ptr()), SPFM_CREATE_ALWAYS, Some(&id), Some(&form), 0).unwrap();
+            v.SetOutput(&st, true).unwrap();
+            let x: Vec<u16> = format!("<pitch absmiddle=\"6\"><rate absspeed=\"1\">{}</rate></pitch>", xml_escape(text)).encode_utf16().chain(Some(0)).collect();
+            v.Speak(PCWSTR(x.as_ptr()), SPF_IS_XML.0 as u32, None).unwrap();
+            v.SetOutput(None, true).unwrap();
+            let _ = st.Close();
+            // the first moment one hears something in it
+            let wav = std::fs::read(format!("{dir}/line{n}.wav")).unwrap();
+            let loud = wav[46..].chunks_exact(2).position(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs() > 500).unwrap_or(0) as f32 / 22050.0;
+            // once more to the loudspeaker, without a sound: only there it says where it is
+            v.SetOutput(None, true).unwrap();
+            v.SetVolume(0).unwrap();
+            v.Speak(PCWSTR(x.as_ptr()), (SPF_IS_XML.0 | SPF_ASYNC.0) as u32, None).unwrap();
+            let (t0, mut first, mut last, mut out) = (Instant::now(), None, 0, String::from("0.0 0\n"));
+            while t0.elapsed() < Duration::from_secs(12) {
+                let mut s = SPVOICESTATUS::default();
+                v.GetStatus(&mut s, std::ptr::null_mut()).unwrap();
+                let at = t0.elapsed().as_secs_f32();
+                if s.VisemeId.0 != last {
+                    last = s.VisemeId.0;
+                    let from = *first.get_or_insert(at);
+                    out += &format!("{:.3} {last}\n", at - from + loud);
+                }
+                if s.dwRunningState == 1 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            println!("{n}: {} sounds", out.lines().count());
+            std::fs::write(format!("{dir}/line{n}.txt"), out).unwrap();
+        }
     }
 }

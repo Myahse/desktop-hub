@@ -33,6 +33,10 @@ pub enum Act {
     Haul,
     /// something slides along before him
     Push,
+    /// tells you something
+    Talk,
+    /// listens to you
+    Attend,
 }
 
 /// where a hand should be: about him, up from the ground (x, up, towards you), and how firmly
@@ -70,6 +74,23 @@ pub(super) struct Hands {
     much: f32,
     mid: f32,
     round: f32,
+    pub talk: Telling,
+}
+
+/// How he talks with his hands: one pose for a phrase, held, with a beat of the hand on the big sounds.
+/// (Measured on a video: a pose stays for about a second, and the next is there in a quarter of one.)
+#[derive(Clone, Copy, Default)]
+pub(super) struct Telling {
+    /// what he says now
+    pub say: Option<crate::mouth::Say>,
+    pose: u8,
+    /// with which hand
+    side: f32,
+    since: f32,
+    hold: f32,
+    hush: f32,
+    beat: Spring,
+    beaten: f32,
 }
 
 /// The wall he is on.
@@ -108,6 +129,9 @@ pub fn heave(up: f32) -> f32 {
 impl Live {
     /// Every picture: what he does now (`t` seconds into it), to what, and is there a beat.
     pub fn does(&mut self, act: Act, t: f32, aim: Option<V2>, beat: bool, dt: f32) {
+        if act == Act::Talk {
+            self.tells(act != self.hands.act, dt);
+        }
         let h = &mut self.hands;
         if act != h.act || t < h.t {
             h.did = 0;
@@ -129,6 +153,35 @@ impl Live {
                 self.jump = Some(0.16);
             }
         }
+    }
+
+    /// What he says now, for the way he talks.
+    pub fn says(&mut self, say: Option<crate::mouth::Say>) {
+        self.hands.talk.say = say;
+    }
+
+    /// The next pose with the next phrase.
+    fn tells(&mut self, new: bool, dt: f32) {
+        use crate::mouth::Say;
+        let (a, b, c) = (self.rand(), self.rand(), self.rand());
+        let k = &mut self.hands.talk;
+        let say = k.say.unwrap_or(Say::Smile);
+        let quiet = say == Say::Smile;
+        k.since += dt;
+        k.beaten += dt;
+        let phrase = !quiet && k.hush > 0.09 && k.since > 0.55;
+        k.hush = if quiet { k.hush + dt } else { 0.0 };
+        if new || phrase || !quiet && k.since > k.hold {
+            // (never the same twice running)
+            k.pose = (k.pose + 1 + (a * 4.99) as u8) % 6;
+            k.side = if b < 0.62 { 1.0 } else { -1.0 };
+            (k.since, k.hold) = (0.0, 1.0 + 0.7 * c);
+        }
+        if matches!(say, Say::Wide | Say::Round) && k.beaten > 0.42 && k.since > 0.28 {
+            k.beaten = 0.0;
+            k.beat.v += 11.0;
+        }
+        k.beat.to(0.0, 2.6, 0.55, dt);
     }
 
     /// Between his hands, from where he stands (x, up): what he carries is there.
@@ -295,6 +348,44 @@ impl Live {
                     lean.chest = [0.14, 0.05, 0.0];
                     lean.head = [0.10, -0.10, 0.0];
                 }
+            }
+            Act::Talk => {
+                let k = h.talk;
+                let (s, r) = (k.side, usize::from(k.side > 0.0));
+                let l = 1 - r;
+                let b = k.beat.x.clamp(-0.6, 1.0);
+                // (a hand that waits: not hanging, not up)
+                let waits = |s: f32| [s * 0.86, 1.10 - 0.04 * b, 0.55];
+                let (one, two, tilt) = match k.pose {
+                    // a palm held out
+                    0 => ([s * 1.20, 1.62 - 0.17 * b, 0.70], None, 0.07),
+                    // both open
+                    1 => ([s * 1.24, 1.46 - 0.14 * b, 0.62], Some([-s * 1.24, 1.40 - 0.14 * b, 0.62]), -0.05),
+                    // now listen: a hand up
+                    2 => ([s * 1.05, 2.06 - 0.20 * b, 0.62], Some(waits(-s)), 0.10),
+                    // me
+                    3 => ([s * 0.42, 1.52 - 0.06 * b, 0.86], None, 0.12),
+                    // both together before him
+                    4 => ([s * 0.46, 1.36 - 0.16 * b, 0.95], Some([-s * 0.46, 1.36 - 0.16 * b, 0.95]), 0.04),
+                    // you
+                    _ => ([s * 0.72, 1.62 - 0.10 * b, 1.10], Some(waits(-s)), 0.08),
+                };
+                // (in a pause they sink a little)
+                let down = 0.16 * on(k.hush, 0.2, 0.7);
+                to[r] = Some(([one[0], one[1] - down, one[2]], 3.3));
+                to[l] = two.map(|p| ([p[0], p[1] - down, p[2]], 2.9));
+                let q = on(k.since, 0.0, 0.3);
+                let front = if matches!(k.pose, 4 | 5) { 0.07 } else { 0.0 };
+                lean.chest = [0.02 + front * q + 0.03 * b, s * tilt * 0.7 * q, s * 0.09 * q];
+                lean.hips = [0.0, -s * 0.05 * q, 0.0];
+                lean.head = [0.03 + 0.10 * b, -s * tilt * q, 0.0];
+            }
+            // (head to one side, and after a while to the other)
+            Act::Attend => {
+                let way = if (t / 5.0).fract() < 0.5 { 1.0 } else { -1.0 };
+                let q = on((t / 5.0).fract() * 5.0 % 2.5, 0.0, 0.5);
+                lean.head[1] = 0.11 * way * (2.0 * q - 1.0);
+                lean.chest = [0.05, 0.02 * way, 0.0];
             }
             Act::Dance => return [None; 2], // (jig)
         }

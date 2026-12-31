@@ -53,6 +53,44 @@ fn sha(p: &std::path::Path) -> Option<String> {
     s.lines().map(|l| l.replace(' ', "")).find(|l| l.trim().len() == 64 && l.trim().bytes().all(|b| b.is_ascii_hexdigit())).map(|l| l.trim().to_string())
 }
 
+/// One file from the net to its place, on from where it stopped; it must be exactly what it should be.
+pub fn pull(part: &std::path::Path, url: &str, size: u64, want: &str, stop: Option<&AtomicBool>, far: &mut dyn FnMut(f32)) -> Result<(), String> {
+    let mut c = Command::new("curl.exe")
+        .args(["-L", "--fail", "--silent", "--retry", "5", "--proto", "=https", "--proto-redir", "=https", "-A", "Momo", "-C", "-", "-o"])
+        .arg(part)
+        .arg(url)
+        .creation_flags(NO_WINDOW)
+        .stdin(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let ok = loop {
+        if let Ok(Some(s)) = c.try_wait() {
+            break s.success();
+        }
+        if stop.is_some_and(|s| s.load(Ordering::SeqCst)) {
+            let _ = c.kill();
+            let _ = c.wait();
+            return Err("stopped".into());
+        }
+        if size > 0 {
+            far((std::fs::metadata(part).map(|m| m.len()).unwrap_or(0) as f32 / size as f32).min(0.99));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    // (a finished one asked for again answers with an error: the check below decides)
+    if !ok && size > 0 && std::fs::metadata(part).map(|m| m.len()).unwrap_or(0) != size || !part.is_file() {
+        return Err("offline".into());
+    }
+    if sha(part).as_deref() != Some(want) {
+        let _ = std::fs::remove_file(part);
+        return Err(if ok { "broken" } else { "offline" }.into());
+    }
+    if stop.is_some_and(|s| s.load(Ordering::SeqCst)) {
+        return Err("stopped".into());
+    }
+    Ok(())
+}
+
 /// Fetches both parts (goes on where it stopped last time). `far`: 0..1.
 pub fn fetch(far: &mut dyn FnMut(f32)) -> Result<(), String> {
     // (one that was stopped ends first: two would write the same file)
@@ -69,39 +107,7 @@ pub fn fetch(far: &mut dyn FnMut(f32)) -> Result<(), String> {
             continue;
         }
         let part = d.join(format!("{name}.part"));
-        let mut c = Command::new("curl.exe")
-            .args(["-L", "--fail", "--silent", "--retry", "5", "--proto", "=https", "--proto-redir", "=https", "-A", "Momo", "-C", "-", "-o"])
-            .arg(&part)
-            .arg(url)
-            .creation_flags(NO_WINDOW)
-            .stdin(Stdio::null())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        let ok = loop {
-            if let Ok(Some(s)) = c.try_wait() {
-                break s.success();
-            }
-            if STOP_FETCH.load(Ordering::SeqCst) {
-                let _ = c.kill();
-                let _ = c.wait();
-                return Err("stopped".into());
-            }
-            if size > 0 {
-                far((std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0) as f32 / size as f32).min(0.99));
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        };
-        // (a finished one asked for again answers with an error: the check below decides)
-        if !ok && size > 0 && std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0) != size || !part.is_file() {
-            return Err("offline".into());
-        }
-        if sha(&part).as_deref() != Some(want) {
-            let _ = std::fs::remove_file(&part);
-            return Err(if ok { "broken" } else { "offline" }.into());
-        }
-        if STOP_FETCH.load(Ordering::SeqCst) {
-            return Err("stopped".into());
-        }
+        pull(&part, url, size, want, Some(&STOP_FETCH), far)?;
         if size > 0 {
             std::fs::rename(&part, &done).map_err(|e| e.to_string())?;
         } else {

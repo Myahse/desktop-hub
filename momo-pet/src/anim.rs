@@ -84,6 +84,9 @@ const ALL: &[(&str, f32, bool, View, f32)] = &[
     ("watch_l", 2.0, true, Front, 0.0),
     ("watch_r", 2.0, true, Front, 0.0),
     ("wave", 3.2, false, Front, 0.0),
+    // talks to you; listens to you
+    ("speak", 2.0, true, Front, 0.0),
+    ("attend", 2.0, true, Front, 0.0),
     ("yawn", 2.2, true, Front, 0.0),
     // (with his hands: live_act.rs)
     ("pat", 2.6, false, Front, 0.0),

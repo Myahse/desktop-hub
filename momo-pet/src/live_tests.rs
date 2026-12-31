@@ -447,6 +447,14 @@ fn hands_film() {
     crate::live_film::hands(std::path::Path::new(&out));
 }
 
+/// (TALK=dir) He tells you something: `PART` of `MANY`.
+#[test]
+#[ignore]
+fn talk_film() {
+    let Ok(out) = std::env::var("TALK") else { return };
+    crate::live_film::talk(std::path::Path::new(&out));
+}
+
 /// Hanging from the pointer, up a window and pushing at one: each ends with him on his feet, and a quick
 /// pointer shakes him off at once.
 #[test]

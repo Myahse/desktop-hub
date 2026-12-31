@@ -40,6 +40,8 @@ mod live;
 mod live_film;
 mod memory;
 mod mind;
+mod mouth;
+mod natural;
 mod ninja;
 mod ninja_hands;
 mod ninja_mind;
@@ -195,6 +197,15 @@ fn menu(hwnd: HWND, opens_folders: bool, watching: bool, talking: bool, dressed:
         let _ = AppendMenuW(m, MF_STRING, 34, w!("Show me your moves"));
         let _ = AppendMenuW(m, MF_STRING | if watching { MF_CHECKED } else { MF_UNCHECKED }, 22, w!("Momo reads my screen && messages"));
         let _ = AppendMenuW(m, MF_STRING | if talking { MF_CHECKED } else { MF_UNCHECKED }, 24, w!("Momo talks out loud"));
+        // (his own voice: fetched when you choose this, then on and off)
+        let (own, name) = if natural::ready() {
+            (if natural::on() { MF_CHECKED } else { MF_UNCHECKED }, w!("Momo's natural voice"))
+        } else if natural::getting() {
+            (MF_GRAYED, w!("Momo's natural voice (on its way)"))
+        } else {
+            (MF_UNCHECKED, w!("Get Momo's natural voice (147 MB)"))
+        };
+        let _ = AppendMenuW(m, MF_STRING | own, 37, name);
         let _ = AppendMenuW(m, MF_STRING | if helps { MF_CHECKED } else { MF_UNCHECKED }, 26, w!("Momo helps by himself"));
         let _ = AppendMenuW(m, MF_STRING | if curious { MF_CHECKED } else { MF_UNCHECKED }, 30, w!("Momo asks what I'm doing"));
         let _ = AppendMenuW(m, MF_STRING | if practises { MF_CHECKED } else { MF_UNCHECKED }, 31, w!("Momo practises while I'm away"));
@@ -838,6 +849,11 @@ fn main() {
         sight::child(&std::env::args().skip(2).collect::<Vec<_>>());
         return;
     }
+    // --natural-voice: his voice, in a process of its own (natural.rs)
+    if std::env::args().nth(1).as_deref() == Some("--natural-voice") {
+        natural::serve();
+        return;
+    }
     if std::env::args().any(|a| a == "--selftest") {
         return selftest();
     }
@@ -957,7 +973,7 @@ fn main() {
         let mut want_look: Vec<outfit::Wish> = vec![];
         let mut worn = momo.soul.outfit;
         actor.wear(worn);
-        let mut momo_talks = false;
+        let mut saying: Option<mouth::Say>;
         // hide and seek, and what comes next (his words stay up for a moment first)
         let mut game: Option<seek::Game> = None;
         let mut next_game: Option<(seek::Want, Instant)> = None;
@@ -1138,6 +1154,24 @@ fn main() {
                                 voice::hush();
                                 chat.tell("Okay, I'll stay quiet and just write.");
                             }
+                        }
+                        37 if natural::ready() => {
+                            let on = {
+                                let mut st = brain::store();
+                                st.natural = !st.natural;
+                                st.save();
+                                st.natural
+                            };
+                            voice::hush();
+                            chat.show((momo.x, momo.y), height, false);
+                            let t = if on { "This is my own voice. Better, no?" } else { "Back to the Windows voice." };
+                            chat.tell(t);
+                            speak(&mut momo, &chat, t);
+                        }
+                        37 => {
+                            natural::get();
+                            chat.show((momo.x, momo.y), height, false);
+                            chat.tell("I'm getting my own voice: 147 MB, only this once. It stays on your PC. I'll tell you when I have it.");
                         }
                         26 => {
                             let on = {
@@ -1658,7 +1692,7 @@ fn main() {
                         }
                         chat.reply(&t);
                         if !speak(&mut momo, &chat, &t) {
-                            momo.command(if chat.open { "answer" } else { "happy" }, None);
+                            momo.command(if chat.open { "answer" } else { "happy" }, Some(mouth::secs(&t)));
                         }
                         memory.refresh();
                     }
@@ -1667,7 +1701,7 @@ fn main() {
                         quiet_until = Instant::now() + Duration::from_secs(3);
                         ws::island("Momo", &short(&t), "momo");
                         if !speak(&mut momo, &chat, &short(&t)) {
-                            momo.command(if chat.open { "answer" } else { "chat_end" }, None);
+                            momo.command(if chat.open { "answer" } else { "chat_end" }, Some(mouth::secs(&t)));
                         }
                         memory.refresh();
                     }
@@ -1829,7 +1863,30 @@ fn main() {
             }
 
             beats += world.beat as u32;
-            (momo.scale, momo.talks) = (worn.scale(), momo_talks);
+            // his own voice has come, or not
+            if let Some(r) = natural::came() {
+                chat.show((momo.x, momo.y), height, false);
+                match r {
+                    Ok(()) => {
+                        {
+                            let mut st = brain::store();
+                            (st.talk, st.natural) = (true, true);
+                            st.save();
+                        }
+                        let t = "Hello! This is my own voice now. Do you like it?";
+                        chat.tell(t);
+                        speak(&mut momo, &chat, t);
+                    }
+                    Err(e) => chat.tell(match &*e {
+                        "disk" => "There's no room on your disk for my voice.",
+                        "offline" => "I couldn't get my voice: the internet didn't answer. Choose it again and I'll go on where I stopped.",
+                        _ => "My new voice doesn't work on this PC, so I'm keeping the Windows one.",
+                    }),
+                }
+            }
+            // what his mouth says now: the voice knows, or else the words in his pill
+            saying = if voice::SPEAKING.load(std::sync::atomic::Ordering::Relaxed) { Some(voice::mouth()) } else if brain::store().talk { None } else { chat.says() };
+            (momo.scale, momo.say) = (worn.scale(), saying);
             momo.update(&anims, &world, dt);
 
             // hide and seek, peekaboo, a look at you
@@ -2041,7 +2098,7 @@ fn main() {
                 pointer: game.as_ref().and_then(|g| g.face()).map_or(((cur.0 - eyes.0) / px, (eyes.1 - cur.1) / px), |f| (f.0 * 3.0, f.1 * 2.0)),
                 rested: world.user_idle,
                 beat: world.beat && world.music > 0.3,
-                talking: voice::SPEAKING.load(std::sync::atomic::Ordering::Relaxed) || chat.talking(),
+                talking: saying,
                 landed: momo.landed,
                 wall: look.wall,
                 edge: look.edge.map(|e| figure::FEET + e / px),
@@ -2050,7 +2107,6 @@ fn main() {
                 mood,
                 live: momo.live(),
             };
-            momo_talks = doing.talking;
             actor.update(dt, &doing);
             fx.mood(&a.name, look.t, dt, &spot);
             // a new picture only when he visibly moved: 60 a second in your hand and in the air, 30 when

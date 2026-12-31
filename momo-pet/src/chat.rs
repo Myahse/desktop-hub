@@ -513,6 +513,7 @@ impl Chat {
         self.history.push(("user".into(), text.to_string()));
         save_history(&self.history);
         self.waiting = true;
+        crate::voice::soon();
         self.now = Now::Thinks;
         crate::brain::ask(self.history.clone(), false);
     }
@@ -573,11 +574,14 @@ impl Chat {
         self.history.iter().rev().filter(|h| h.0 == "user" && h.1.split_whitespace().count() > 1).map(|h| h.1.as_str()).next().unwrap_or("")
     }
 
-    /// he has just said something in the pill: as long as it takes to say it
-    pub fn talking(&self) -> bool {
+    /// he has just said something in the pill: his mouth goes along, as long as it takes to say it
+    pub fn says(&self) -> Option<crate::mouth::Say> {
         match &self.now {
-            Now::His(t) if self.open => self.said_at.elapsed().as_secs_f32() < (t.chars().count() as f32 * 0.045).clamp(0.9, 4.5),
-            _ => false,
+            Now::His(t) if self.open => {
+                let at = self.said_at.elapsed().as_secs_f32();
+                (at < crate::mouth::secs(t)).then(|| crate::mouth::of_text(t, at))
+            }
+            _ => None,
         }
     }
 

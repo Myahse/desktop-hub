@@ -50,6 +50,9 @@ pub struct Store {
     /// Momo says his answers and reminders out loud (off until you turn it on)
     #[serde(default)]
     pub talk: bool,
+    /// with his own voice, when he has it (natural.rs)
+    #[serde(default = "yes")]
+    pub natural: bool,
     /// background apps he leaves alone, until when (you said no)
     #[serde(default)]
     pub leave: std::collections::HashMap<String, i64>,
@@ -96,7 +99,7 @@ fn one() -> u8 {
 
 impl Default for Store {
     fn default() -> Self {
-        Store { notes: Vec::new(), next_id: 1, watch: false, talk: false, leave: Default::default(), helps: true, greeted: 0, curious: true, practises: true, reads: true, curious_told: false, name: String::new(), camera: None, seek_you: 0, seek_me: 0, chatty: 1, alone: None }
+        Store { notes: Vec::new(), next_id: 1, watch: false, talk: false, natural: true, leave: Default::default(), helps: true, greeted: 0, curious: true, practises: true, reads: true, curious_told: false, name: String::new(), camera: None, seek_you: 0, seek_me: 0, chatty: 1, alone: None }
     }
 }
 

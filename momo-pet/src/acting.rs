@@ -24,7 +24,8 @@ pub struct Now<'a> {
     pub pointer: (f32, f32),
     pub rested: f32,
     pub beat: bool,
-    pub talking: bool,
+    /// he talks: what his mouth looks like
+    pub talking: Option<crate::mouth::Say>,
     pub landed: bool,
     /// climbing a wall
     pub wall: bool,
@@ -203,6 +204,7 @@ enum Fidget {
 pub struct Actor {
     fig: Figure,
     rig: Rig,
+    mouth: crate::mouth::Mouth,
     /// every bone now, before the last change of film, and how far that has gone
     body: Vec<Turn>,
     left: Vec<Turn>,
@@ -266,7 +268,6 @@ pub struct Actor {
     tail: [[Spring; 2]; 4],
     squash: Spring,
     bob: Spring,
-    talk: f32,
     rng: u32,
     with: Vec<&'static str>,
     outfit: Outfit,
@@ -1307,7 +1308,7 @@ impl Actor {
             tail: Default::default(),
             squash: Spring::default(),
             bob: Spring::default(),
-            talk: 0.0,
+            mouth: crate::mouth::Mouth::new(),
             rng: 0x2545_F491,
             with: vec![],
             outfit: Outfit::default(),
@@ -1449,18 +1450,9 @@ impl Actor {
             j[b.brow[k]].loc[1] += ly.max(0.0) * 0.03 * look;
         }
 
-        // talking
-        self.talk += ((n.talking as u8 as f32) - self.talk) * (1.0 - (-dt * 14.0f32).exp());
-        if self.talk > 0.02 {
-            let o = (0.22 + 0.62 * ((t * 14.0).sin() * (t * 5.3).sin()).abs()) * self.talk;
-            let m = &mut j[b.mouth].size;
-            *m = [m[0].max(0.55 + 0.35 * o), m[1].max(o), 1.0];
-            for i in [b.smile, b.line] {
-                j[i].size[0] *= 1.0 - self.talk;
-                j[i].size[1] *= 1.0 - self.talk;
-            }
-            j[b.head].rot[0] -= 0.06 * o;
-        }
+        // talking (the mouth itself: mouth.rs)
+        self.mouth.step(dt, n.talking.is_some(), n.talking.unwrap_or(crate::mouth::Say::Smile));
+        j[b.head].rot[0] -= 0.04 * self.mouth.open();
 
         // ears, hair, hem and tail: each a spring, pushed by how the body speeds up and turns
         if t > self.twitch_at {
@@ -1576,7 +1568,7 @@ impl Actor {
         let mut out = std::mem::take(&mut self.body);
         if let Some(l) = n.live {
             l.pose(&self.rig, &mut out);
-            self.shape = [[OPEN, DOT, SQUINT, SPIRAL][l.face() as usize]; 2];
+            self.shape = [if l.face() as usize == 0 && self.mouth.done() { ARC } else { [OPEN, DOT, SQUINT, SPIRAL][l.face() as usize] }; 2];
             self.wink = 1.0;
         } else if let Some((c, turned)) = film {
             let round = n.name == "walk";
@@ -1626,8 +1618,8 @@ impl Actor {
             }
             let w = self.wink.min(1.0);
             let wink = if w < 0.3 { 1.0 - w / 0.3 } else { let u = (w - 0.3) / 0.7; ease(u * 1.6) * (1.0 + 0.22 * (PI * u).sin()) };
-            // (he has no mouth: his eyes say it)
-            let say = j[b.mouth].size[1].clamp(0.0, 1.25);
+            // (he has a mouth only while he talks: else his eyes say it)
+            let say = j[b.mouth].size[1].clamp(0.0, 1.25).max(0.3 * self.mouth.open());
             let (mut loc, mut size) = ([(0.0, 0.0); 2], [(1.0, 1.0); 2]);
             for k in 0..2 {
                 let e = &j[b.eye[k]];
@@ -1660,6 +1652,13 @@ impl Actor {
         }
         self.body = out;
         self.with.extend([SHAPE[self.shape[0] as usize][0], SHAPE[self.shape[1] as usize][1]]);
+        if self.mouth.there() {
+            self.fig.say(self.mouth.lit(), self.rig.head());
+            self.with.push("+e.mouth");
+            if self.mouth.tongue() {
+                self.with.push("+e.tongue");
+            }
+        }
     }
 
     /// Going fast enough that every picture counts?
@@ -1750,7 +1749,7 @@ impl Actor {
         // the small things
         if t > self.fidget_at {
             self.fidget_at = t + 5.0 + self.rand() * 9.0 * (1.4 - n.mood.clamp(-1.0, 1.0) * 0.6);
-            if standing && !n.talking {
+            if standing && n.talking.is_none() {
                 let all: &[Fidget] = if n.mood < -0.3 { &[Fidget::Sigh, Fidget::Clasp, Fidget::Rock] } else { &[Fidget::Toes, Fidget::Rock, Fidget::Clasp, Fidget::Tidy, Fidget::Tap, Fidget::Sigh] };
                 let f = all[((self.rand() * all.len() as f32) as usize).min(all.len() - 1)];
                 self.fidget = (f, t, match f {
@@ -1804,9 +1803,9 @@ impl Actor {
         let long = self.stretch.step((self.own[1].abs() * 0.028).min(0.10), 180.0, 14.0, dt).clamp(-0.08, 0.12);
 
         // speaking with the hands
-        let word = if n.talking { (t * 3.1).sin() * (t * 1.27 + 1.0).sin() + 0.35 * (t * 5.3).sin() } else { 0.0 };
+        let word = if n.talking.is_some() { (t * 3.1).sin() * (t * 1.27 + 1.0).sin() + 0.35 * (t * 5.3).sin() } else { 0.0 };
         let s = self.speech.step(word, 60.0, 11.0, dt);
-        let to = if !n.talking { 0.0 } else if standing { 1.0 } else { 0.35 };
+        let to = if n.talking.is_none() { 0.0 } else if standing { 1.0 } else { 0.35 };
         self.says += (to - self.says) * (1.0 - (-dt * 7.0f32).exp());
         let says = self.says;
 
@@ -1858,7 +1857,7 @@ impl Actor {
 
         let (f, from, secs) = self.fidget;
         let p = t - from;
-        self.fidget_on = (self.fidget_on + if standing && !n.talking { dt / 0.2 } else { -dt / 0.2 }).clamp(0.0, 1.0);
+        self.fidget_on = (self.fidget_on + if standing && n.talking.is_none() { dt / 0.2 } else { -dt / 0.2 }).clamp(0.0, 1.0);
         if p > secs || self.fidget_on <= 0.0 {
             self.fidget.0 = Fidget::None;
         } else if f != Fidget::None {
@@ -1945,7 +1944,7 @@ impl Actor {
             let place = (0..3).map(|k| (p[k] - q[k]).abs()).fold(0.0, f32::max);
             let turn = (0..3).flat_map(|r| (0..3).map(move |c| (r, c))).map(|(r, c)| (a.m[r][c] - b.m[r][c]).abs()).fold(0.0, f32::max);
             place.max(turn * arm) * px
-        }).fold(0.0, f32::max)
+        }).fold(if self.mouth.there() { self.mouth.moved() * px * 1.6 } else { 0.0 }, f32::max)
     }
 
     #[cfg(test)]
@@ -1976,6 +1975,7 @@ impl Actor {
         };
         self.fig.draw(&s, canvas);
         self.drawn = Some((self.body.clone(), self.with.clone()));
+        self.mouth.drawn();
         self.head = self.fig.spot(self.rig.head(), [0.0, TOP, 0.0], &s);
     }
 }

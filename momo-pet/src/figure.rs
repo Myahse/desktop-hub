@@ -398,6 +398,7 @@ impl Figure {
                 b.0 = &b.0[many.0 * PLACE + many.1 * FACE..];
                 Part { name, flat, from, many, v: vec![], f: vec![] }
             })
+            .chain(["+e.mouth", "+e.tongue"].map(|n| Part { name: n.into(), flat: true, from: 0, many: (0, 0), v: vec![], f: vec![] }))
             .collect();
         let clips = (0..b.u8())
             .map(|_| {
@@ -459,6 +460,17 @@ impl Figure {
         self.paint = *to;
         for p in &mut self.parts {
             p.colour(to);
+        }
+    }
+
+    /// His mouth as it is now (mouth.rs), on this bone.
+    pub fn say(&mut self, lit: [crate::mouth::Lit; 2], bone: usize) {
+        for (l, name) in lit.into_iter().zip(["+e.mouth", "+e.tongue"]) {
+            let Some(p) = self.parts.iter_mut().find(|p| p.name == name) else { continue };
+            let c = l.rgb.map(|c| c as f32 / 255.0);
+            p.v = l.at.iter().map(|at| Place { p: *at, n: [0.0, 0.0, 1.0], c: [c[0], c[1], c[2], 1.0], own: l.rgb, kind: 4, shine: 0.0, b: [bone as u8, 0, 0, 0], w: [1.0, 0.0, 0.0, 0.0] }).collect();
+            p.f = l.faces;
+            p.colour(&self.paint);
         }
     }
 

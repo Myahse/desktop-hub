@@ -225,6 +225,80 @@ pub fn desk(out: &Path) {
     }
 }
 
+/// What he says in the film.
+#[cfg(test)]
+pub const LINES: [&str; 4] = [
+    "Hello! I'm Momo, and this is my new voice.",
+    "It lives on your computer, and nobody else can hear me. Look, my mouth follows every word!",
+    "Et je parle fran\u{e7}ais aussi, avec les mains.",
+    "So, what are we doing today?",
+];
+
+/// (live_tests.rs, talk_film) He tells you something, close by: mouth, hands and face.
+#[cfg(test)]
+pub fn talk(out: &Path) {
+    use crate::pet::{Ground, Pet, Soul, World};
+    let _ = std::fs::create_dir_all(out);
+    let var = |n: &str, d: usize| std::env::var(n).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let (part, many) = (var("PART", 0), var("MANY", 1));
+    let (w, h, height, dt) = (var("WIDE", 640), var("HIGH", 520), var("TALL", 420) as f32, 1.0 / 60.0);
+    let tall = height * 0.86;
+    let anims = crate::anim::all(tall);
+    let mut p = Pet::new(&anims, height, 1.0, w as f32 * 0.5, h as f32 - 41.0, Soul { playful: 0.0, curious: 0.0, shy: 0.0, cuddly: 0.0, ..Default::default() });
+    p.seed(5);
+    let mut actor = Actor::new();
+    let floor = Ground::floor(h as f32 - 40.0, 0.0, w as f32);
+    p.errand_start();
+    // (with his real voice when it has been recorded: voice.rs, spoken)
+    let sounds: Vec<Vec<(f32, i32)>> = (0..LINES.len()).map(|n| std::fs::read_to_string(out.join(format!("../spoken/line{n}.txt"))).unwrap_or_default().lines().filter_map(|l| l.split_once(' ').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).collect()).collect();
+    // (or his own voice, that knows his mouth: natural.rs, natural_talk)
+    let own: Vec<Vec<(f32, crate::mouth::Say)>> = (0..LINES.len()).map(|n| std::fs::read_to_string(out.join(format!("../spoken/line{n}.own"))).unwrap_or_default().lines().filter_map(|l| l.split_once(' ').and_then(|(a, b)| Some((a.parse().ok()?, crate::mouth::ALL[b.parse::<usize>().ok()?])))).collect()).collect();
+    let mut at = 1.0;
+    let lines: Vec<(f32, &str, f32)> = LINES.iter().zip(&sounds).zip(&own).map(|((l, s), o)| {
+        let secs = o.last().map(|x| x.0).or(s.last().map(|x| x.0 + 0.1)).unwrap_or(crate::mouth::secs(l));
+        let one = (at, *l, secs);
+        at += secs + 1.5;
+        one
+    }).collect();
+    if part == 0 {
+        println!("LINES {}", lines.iter().map(|l| format!("{:.2}", l.0)).collect::<Vec<_>>().join(" "));
+    }
+    for f in 0..(at * 60.0) as usize {
+        let t = f as f32 * dt;
+        let now = lines.iter().rev().find(|l| t >= l.0).filter(|l| t - l.0 < l.2);
+        p.say = now.map(|l| {
+            let n = LINES.iter().position(|x| *x == l.1).unwrap();
+            if let Some(x) = own[n].iter().rev().find(|x| x.0 <= t - l.0) {
+                return x.1;
+            }
+            let s = &sounds[n];
+            if s.is_empty() { crate::mouth::of_text(l.1, t - l.0) } else { crate::mouth::of_viseme(s.iter().rev().find(|x| x.0 <= t - l.0).map_or(0, |x| x.1)) }
+        });
+        if let Some(l) = lines.iter().find(|l| f == (l.0 * 60.0) as usize) {
+            p.command("answer", Some(l.2 + 1.0));
+        }
+        let world = World {
+            floor, ledges: vec![], caret: None, cursor: (9000.0, 60.0), user_idle: 9.0, night: false, music: 0.0, beat: false, music_at: None, video: false,
+            typing: 0.0, typing_in: None, sent: false, message: None, fg: None, fg_changed: false, page_changed: false, music_app: None, perch_new: false, perching: false,
+        };
+        p.update(&anims, &world, dt);
+        let look = p.look(&anims, &world);
+        let a = &anims[look.anim];
+        actor.update(dt, &crate::acting::Now { name: &a.name, t: look.t, secs: a.duration(), facing: p.facing(), pointer: (30.0, 9.0), rested: 9.0, talking: p.say, live: p.live(), ..Default::default() });
+        if f % 2 != 0 || f / 2 % many != part {
+            continue;
+        }
+        let mut c = Canvas::new(w, h);
+        actor.draw(&mut c, look.at, tall, p.is_held(), look.rot);
+        let px: Vec<u8> = c.px.iter().enumerate().flat_map(|(i, q)| {
+            let bg = if (i / w) as f32 > floor.y { [44, 48, 62] } else { [130, 142, 172] };
+            let rest = 255 - (q >> 24);
+            [16, 8, 0].iter().zip(bg).map(|(sh, bg)| ((q >> sh & 255) + bg * rest / 255).min(255) as u8).collect::<Vec<_>>()
+        }).collect();
+        let _ = image::save_buffer(out.join(format!("{:05}.png", f / 2)), &px, w as u32, h as u32, image::ColorType::Rgb8);
+    }
+}
+
 /// (live_tests.rs, hands_film) What he does with his hands, one after the other, on the same made-up desktop.
 #[cfg(test)]
 pub fn hands(out: &Path) {

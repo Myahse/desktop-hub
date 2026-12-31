@@ -387,7 +387,10 @@ pub struct Pet {
     told: usize,
     /// how big his clothes make him, and is he talking (main.rs)
     pub scale: f32,
-    pub talks: bool,
+    pub say: Option<crate::mouth::Say>,
+    /// how long he has said nothing, and has he begun
+    hushed: f32,
+    began: bool,
     /// something new over there: he looks, until then
     sees: ((f32, f32), f32),
     shoved: f32,
@@ -496,7 +499,9 @@ impl Pet {
             lives: false,
             told: usize::MAX,
             scale: 1.0,
-            talks: false,
+            say: None,
+            hushed: 9.0,
+            began: false,
             sees: ((0.0, 0.0), 0.0),
             shoved: -9.0,
             pointer_was: x,
@@ -1527,23 +1532,29 @@ impl Pet {
                 s.extend([once("sit_down"), for_("read", 600.0)]);
                 self.plan(s);
             }
-            "chat_end" if grounded => self.plan(vec![once("happy"), once("stand_up")]),
+            "chat_end" if grounded => self.plan(if self.lives { vec![once("happy")] } else { vec![once("happy"), once("stand_up")] }),
             "think" if grounded => {
                 let mut s = wake;
                 s.extend([once("think"), for_("read", 600.0)]);
                 self.plan(s);
             }
-            "answer" if grounded => self.plan(vec![once("happy"), for_("read", 600.0)]),
-            // talking out loud (voice.rs): he nods along while he speaks
-            "speak" if grounded => {
-                let secs = x.unwrap_or(3.0).clamp(1.0, 12.0);
+            // (he gets up to tell you, and stays up and listens)
+            "answer" | "speak_chat" if grounded => {
                 let mut s = wake;
-                s.extend([once("sit_down"), for_("bop", secs), once("stand_up")]);
+                if matches!(self.anim_name(), "read" | "sit" | "sit_down") {
+                    s.push(once("stand_up"));
+                }
+                s.extend([for_("speak", x.unwrap_or(3.0).clamp(1.0, 14.0)), for_("attend", 600.0)]);
                 self.plan(s);
             }
-            "speak_chat" if grounded => {
-                let secs = x.unwrap_or(3.0).clamp(1.0, 12.0);
-                self.plan(vec![for_("bop", secs), for_("read", 600.0)]);
+            // talking out loud (voice.rs), with his hands
+            "speak" if grounded => {
+                let mut s = wake;
+                if matches!(self.anim_name(), "read" | "sit" | "sit_down") {
+                    s.push(once("stand_up"));
+                }
+                s.push(for_("speak", x.unwrap_or(3.0).clamp(1.0, 14.0)));
+                self.plan(s);
             }
             "noted" if grounded && !self.asleep => self.plan(vec![once("think"), once("happy")]),
             "remind" if grounded => {
@@ -1800,6 +1811,9 @@ impl Pet {
             "knock" => Act::Knock,
             "haul" => Act::Haul,
             "embrace" => Act::Hug,
+            "speak" => Act::Talk,
+            "attend" | "idle" | "blink" | "watch_l" | "watch_r" | "look_around" if self.say.is_some() => Act::Talk,
+            "attend" => Act::Attend,
             _ => Act::No,
         }
     }
@@ -2353,6 +2367,15 @@ impl Pet {
                     self.t = t;
                 }
                 let dur = anims[self.anim].duration();
+                // (he has said it: no hands without words. A voice may need a moment before the first one)
+                if self.anim_name() == "speak" {
+                    (self.began, self.hushed) = if self.say.is_some() { (true, 0.0) } else { (self.began, self.hushed + dt) };
+                    if self.hushed > if self.began { 0.35 } else { 4.0 } {
+                        self.step_left = Some(0.0);
+                    }
+                } else {
+                    (self.began, self.hushed) = (false, 0.0);
+                }
                 let done = match self.step_left.as_mut() {
                     Some(left) => {
                         *left -= dt;
@@ -2385,10 +2408,10 @@ impl Pet {
             Mode::Seq => match self.anim_name() {
                 _ if self.lives && self.live.is_down() => true,
                 "walk" => self.scene,
-                "wave" | "cheer" | "dance" | "pat" | "give" | "carry" | "catch" | "throw" | "shove" | "knock" | "embrace" | "haul" => true,
+                "wave" | "cheer" | "dance" | "pat" | "give" | "carry" | "catch" | "throw" | "shove" | "knock" | "embrace" | "haul" | "speak" | "attend" => true,
                 "rise" | "settle" | "land" | "land_hard" | "bump" | "trip" | "teeter" => true,
                 // (to music and when he talks he moves with it)
-                "idle" | "blink" | "watch_l" | "watch_r" | "look_around" => self.carries || !self.talks && (music < 0.3 || self.asleep),
+                "idle" | "blink" | "watch_l" | "watch_r" | "look_around" => self.carries || self.say.is_some() || music < 0.3 || self.asleep,
                 _ => false,
             },
         }
@@ -2466,7 +2489,11 @@ impl Pet {
         // what he looks at: something new, your pointer when it moves near him, or whatever he likes
         let at = |x: f32, y: f32| [x / px, (self.y - y) / px];
         let near = (cx - self.x).hypot(cy - self.y + self.body * 0.7) < 14.0 * px;
-        ask.look = if self.clock < self.sees.1 {
+        ask.look = if matches!(self.act(), Act::Talk | Act::Attend) {
+            // (at you, and off to the side for a moment now and then)
+            let q = self.clock * 0.31;
+            Some(if (q.fract()) < 0.86 { [x, 3.05] } else { [x + if q as i32 % 2 == 0 { 1.6 } else { -1.6 }, 3.7] })
+        } else if self.clock < self.sees.1 {
             Some(at(self.sees.0 .0, self.sees.0 .1))
         } else if self.anim_name() == "look_around" {
             // one way, the other way, and up
@@ -2491,6 +2518,7 @@ impl Pet {
             self.sees = (self.wall_at, self.clock + 0.3);
         }
         let aim = if self.clock < self.aim.1 { Some(self.aim.0) } else { (act == Act::Wave && self.clock < self.sees.1).then_some(self.sees.0) };
+        self.live.says(self.say);
         self.live.does(act, self.t, aim.map(|a| at(a.0, a.1)), w.beat && w.music > 0.3, dt);
         self.live.update(dt, &ask);
         if self.on.is_some() {
