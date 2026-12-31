@@ -28,6 +28,12 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[path = "friend_play.rs"]
 pub mod play;
+#[path = "friend_desk.rs"]
+pub mod desk;
+#[path = "friend_app.rs"]
+pub mod app;
+#[path = "friend_more.rs"]
+pub mod more;
 
 // ---------------------------------------------------------------- who he is
 
@@ -43,6 +49,8 @@ pub struct Home {
     /// games they played, and how many of them he won
     pub played: u32,
     pub won: u32,
+    /// they may play inside the app in front
+    pub apps: bool,
 }
 
 impl Default for Home {
@@ -50,7 +58,7 @@ impl Default for Home {
         // (bolder than Momo, small, mint green with an orange trim)
         let outfit = Outfit { fur: 6, cloth: 1, eyes: 6, head: 5, size: 2, ..Default::default() };
         let soul = Soul { curious: 0.8, playful: 0.85, shy: 0.25, lazy: 0.25, cuddly: 0.5, opens_folders: false, outfit, ..Default::default() };
-        Home { here: true, name: "Kiko".into(), soul, knows: vec![], played: 0, won: 0 }
+        Home { here: true, name: "Kiko".into(), soul, knows: vec![], played: 0, won: 0, apps: true }
     }
 }
 
@@ -90,6 +98,7 @@ pub enum Want {
     Name(String),
     Look,
     Play(Option<What>),
+    Apps(bool),
 }
 
 pub fn want(w: Want) {
@@ -172,6 +181,70 @@ pub fn asked(text: &str, fr: bool) -> Option<String> {
         play(Some(What::Icon));
         return t("We only borrow one, it goes right back!".into(), "On en emprunte une, on la remet tout de suite !".into());
     }
+    if is(&["play on the taskbar", "play the taskbar", "play the piano", "play piano on the taskbar", "jouez sur la barre", "joue du piano", "joue sur la barre des taches"]) {
+        play(Some(What::Keys));
+        return t(format!("Every icon is a key! {name}, you play it back."), format!("Chaque icône est une touche ! {name}, à toi après."));
+    }
+    if is(&["play with a taskbar icon", "take an icon from the taskbar", "pull an icon out", "steal an icon", "vole une icone", "prends une icone de la barre"]) {
+        play(Some(What::Tile));
+        return t("I'll pull one out! It still works, and it goes right back.".into(), "J'en sors une ! Elle marche toujours, et on la remet après.".into());
+    }
+    if is(&["play basketball", "play basket", "shoot some hoops", "throw paper in the bin", "play with the bin", "play with the recycle bin", "jouez au basket", "joue au basket", "joue avec la corbeille"]) {
+        play(Some(What::Basket));
+        return t("Paper balls into the bin! (Your files stay where they are.)".into(), "Des boulettes dans la corbeille ! (Tes fichiers ne bougent pas.)".into());
+    }
+    if is(&["play with the island", "play with the dynamic island", "throw the ball at the island", "joue avec l ile", "jouez avec l ile"]) {
+        play(Some(What::Header));
+        return t(format!("Off the island and down to {name}!"), format!("Contre l'île, et {name} rattrape !"));
+    }
+    if is(&["play with the widgets", "play with a widget", "bounce on a widget", "jump on a widget", "joue avec les widgets", "jouez avec les widgets", "saute sur un widget", "sautez sur un widget"]) {
+        play(Some(What::Bounce));
+        return t(format!("Boing! {name}, come up!"), format!("Boing ! {name}, monte !"));
+    }
+    if is(&["make a wave", "make waves", "do the wave", "make a wave in the taskbar", "fais une vague", "faites une vague"]) {
+        play(Some(What::Wave));
+        return t(format!("Hold on tight, {name}!"), format!("Accroche-toi, {name} !"));
+    }
+    if is(&["whack a mole", "play whack a mole", "jump on the icons", "tape taupe", "jouez a la taupe", "saute sur les icones", "sautez sur les icones"]) {
+        play(Some(What::Mole));
+        return t("They pop up, we jump them down again!".into(), "Elles sortent, on les renfonce !".into());
+    }
+    if is(&["tug of war", "play tug of war", "pull with your friend", "tir a la corde", "jouez au tir a la corde", "joue au tir a la corde"]) {
+        play(Some(What::War));
+        return t(format!("I'm stronger than {name}. I think."), format!("Je suis plus fort que {name}. Je crois."));
+    }
+    if is(&["play sled", "ride an icon", "push your friend", "go sledding", "sled with your friend", "fais de la luge", "faites de la luge", "pousse your friend"]) {
+        play(Some(What::Sled));
+        return t(format!("{name}, get on! I push."), format!("{name}, monte ! Je pousse."));
+    }
+    if is(&["build a tower", "make a tower", "stack the icons", "build a tower of icons", "construis une tour", "fais une tour", "faites une tour", "empile les icones"]) {
+        play(Some(What::Tower));
+        return t("Three icons high! They all go back after.".into(), "Trois icônes de haut ! On les remet toutes après.".into());
+    }
+    if is(&["stay out of my apps", "don t play in my apps", "do not play in my apps", "restez hors de mes applis", "ne jouez pas dans mes applis"]) {
+        want(Want::Apps(false));
+        return t("Okay, we stay out of your apps. Say \"you can play in my apps\" when you change your mind.".into(), "D'accord, on reste hors de tes applis. Dis « vous pouvez jouer dans mes applis » si tu changes d'avis.".into());
+    }
+    if is(&["you can play in my apps", "play in my apps", "vous pouvez jouer dans mes applis", "jouez dans mes applis"]) {
+        want(Want::Apps(true));
+        return t("Yay! We never click anything in there, promise.".into(), "Youpi ! On ne clique sur rien là-dedans, promis.".into());
+    }
+    if is(&["climb the app", "climb this app", "climb my app", "climb the buttons", "climb up the app", "grimpe dans l appli", "grimpez dans l appli", "escalade l appli"]) {
+        play(Some(What::Route));
+        return t("Up the buttons, all the way to the top!".into(), "On grimpe aux boutons, tout en haut !".into());
+    }
+    if is(&["play squash", "play squash in the window", "ball against the window", "jouez au squash", "joue au squash"]) {
+        play(Some(What::Squash));
+        return t("Off the walls!".into(), "Contre les murs !".into());
+    }
+    if is(&["slide down the window", "slide down the app", "make a slide", "play on the slide", "faites du toboggan", "fais du toboggan"]) {
+        play(Some(What::Slide));
+        return t(format!("{name} first!"), format!("{name} d'abord !"));
+    }
+    if is(&["touch the red button", "don t touch the red button", "what does the x do", "the red button", "ne touchez pas au bouton rouge", "le bouton rouge"]) {
+        play(Some(What::Cross));
+        return t(format!("Watch {name}. Not that one!"), format!("Surveille {name}. Pas celui-là !"));
+    }
     if is(&["learn with your friend", "learn together", "study together", "practise together", "practice together", "practise with your friend", "practice with your friend", "apprends avec your friend", "apprenez ensemble", "entrainez vous", "entrainez vous ensemble"]) {
         if !home() {
             want(Want::Here(true));
@@ -208,11 +281,52 @@ pub enum What {
     Ball,
     /// an icon off the desktop, tossed about and put back
     Icon,
+    // (friend_desk.rs)
+    /// the taskbar's icons are a piano
+    Keys,
+    /// one of them pulled out, tossed about and put back
+    Tile,
+    /// paper into the bin
+    Basket,
+    /// the ball against the island
+    Header,
+    /// up and down on a widget
+    Bounce,
+    // (friend_more.rs)
+    /// it runs through the icons and throws the other one up
+    Wave,
+    /// they pop up, and are jumped down again
+    Mole,
+    /// both pull at one
+    War,
+    /// one sits on it, the other one pushes
+    Sled,
+    /// three on top of each other, and Kiko on them
+    Tower,
+    // (friend_app.rs: inside the app in front)
+    /// up its buttons and panels
+    Route,
+    /// the button that closes it: hands off
+    Cross,
+    /// the ball against its sides
+    Squash,
+    /// down its edge
+    Slide,
 }
 
 impl What {
     fn is_play(self) -> bool {
-        matches!(self, What::Help | What::Pat | What::Hug | What::Ride | What::Up | What::Ball | What::Icon)
+        matches!(self, What::Help | What::Pat | What::Hug | What::Ride | What::Up | What::Ball | What::Icon) || self.is_desk() || self.is_app()
+    }
+
+    /// Inside the app in front.
+    fn is_app(self) -> bool {
+        matches!(self, What::Route | What::Cross | What::Squash | What::Slide)
+    }
+
+    /// With something of Desktop Hub's own.
+    fn is_desk(self) -> bool {
+        matches!(self, What::Keys | What::Tile | What::Basket | What::Header | What::Bounce | What::Wave | What::Mole | What::War | What::Sled | What::Tower)
     }
 }
 
@@ -240,6 +354,8 @@ pub enum Shows {
     Hearts(usize),
     /// something came loose or clicked into place there
     Pop((f32, f32)),
+    /// a note sounds there
+    Note((f32, f32)),
     /// Momo told him about this
     Told(String),
     /// a game is over, and he won it
@@ -275,6 +391,40 @@ pub struct Mood {
     pub fr: bool,
 }
 
+/// The taskbar hides by itself, and has come out for a game on it.
+struct Out {
+    what: What,
+    told: bool,
+    since: Instant,
+    /// Desktop Hub was asked for it
+    called: bool,
+    began: bool,
+    /// they play
+    on: bool,
+}
+
+/// What is played on the taskbar itself.
+const ON_BAR: [What; 8] = [What::Keys, What::Tile, What::Basket, What::Wave, What::Mole, What::War, What::Sled, What::Tower];
+
+/// Where he goes so that you see what you write; None: he isn't in the way.
+/// `line`: the place in the text, or the box: left, right, how high.
+fn aside(at: (f32, f32), line: (f32, f32, f32), floor: (f32, f32), body: f32) -> Option<f32> {
+    let (l, r) = (line.0 - body * 0.6, line.1 + body * 0.6);
+    let low = at.1 > line.2 - body * 0.1 && at.1 - body < line.2 + body * 0.4;
+    if !low || at.0 < l || at.0 > r {
+        return None;
+    }
+    let (left, right) = (l - body * 0.3, r + body * 0.3);
+    let (can_l, can_r) = (left > floor.0 + body * 0.4, right < floor.1 - body * 0.4);
+    match (can_l, can_r) {
+        (true, true) => Some(if at.0 - left < right - at.0 { left } else { right }),
+        (true, false) => Some(left),
+        (false, true) => Some(right),
+        // (it is as wide as the screen: to the end of the line)
+        _ => (at.0 < floor.1 - body * 0.8).then_some(floor.1 - body * 0.5),
+    }
+}
+
 impl Duo {
     pub fn new(seed: u32) -> Duo {
         Duo { stage: Stage::Apart, since: 0.0, next: 9.0, last: What::Guitar, ask: None, n: 0, tag: String::new(), been: vec![], breath: 5.0, left: 0, rng: seed | 1, play: play::Play::new() }
@@ -282,6 +432,19 @@ impl Duo {
 
     pub fn on(&self) -> bool {
         self.stage != Stage::Apart
+    }
+
+    /// About to begin something.
+    fn soon(&self) -> bool {
+        self.soon_by(12.0)
+    }
+
+    fn soon_by(&self, secs: f32) -> bool {
+        !self.on() && self.since > self.next - secs
+    }
+
+    pub fn in_app(&self) -> bool {
+        matches!(self.stage, Stage::Meet(a) | Stage::Act(a) if a.is_app())
     }
 
     fn luck(&mut self) -> f32 {
@@ -326,6 +489,15 @@ impl Duo {
             self.play.needs_help(friend, dt);
             return out;
         }
+        // you write, or reach for something where they are: out of your app at once
+        if matches!(self.stage, Stage::Act(a) if a.is_app()) {
+            let near = |p: &Pet| (p.x - w.cursor.0).abs() < body * 0.9 && (p.y - body * 0.45 - w.cursor.1).abs() < body * 0.9;
+            if !m.calm || w.user_idle < 0.25 && (near(momo) || near(friend)) {
+                self.play.room = None;
+                self.stop(momo, friend, true);
+                return out;
+            }
+        }
         // he fell on his nose: whatever else, Momo comes
         if self.play.needs_help(friend, dt) && !self.on() && momo.can_play() && !m.learning {
             momo.game_start();
@@ -366,14 +538,16 @@ impl Duo {
                 } else if w.music > 0.3 && !w.video {
                     What::Dance
                 } else {
-                    let all = if told { &[What::Tag, What::Hide, What::Ball, What::Ride, What::Up, What::Icon][..] } else { &[What::Hello, What::Read, What::Guitar, What::Tell, What::Tag, What::Tag, What::Hide, What::Pat, What::Hug, What::Ride, What::Ride, What::Up, What::Up, What::Ball, What::Ball, What::Icon, What::Icon][..] };
+                    let all = if told { &[What::Tag, What::Hide, What::Ball, What::Ride, What::Up, What::Icon, What::Keys, What::Tile, What::Basket, What::Header, What::Bounce, What::Wave, What::Mole, What::War, What::Sled, What::Tower, What::Route, What::Cross, What::Squash, What::Slide][..] } else { &[What::Hello, What::Read, What::Guitar, What::Tell, What::Tag, What::Tag, What::Hide, What::Pat, What::Hug, What::Ride, What::Ride, What::Up, What::Up, What::Ball, What::Icon, What::Icon, What::Keys, What::Tile, What::Basket, What::Header, What::Bounce, What::Wave, What::Mole, What::War, What::Sled, What::Tower, What::Keys, What::Tile, What::Basket, What::Header, What::Bounce, What::Wave, What::Mole, What::War, What::Sled, What::Tower, What::Route, What::Cross, What::Squash, What::Slide, What::Route, What::Cross, What::Squash, What::Slide, What::Route, What::Cross, What::Squash, What::Slide][..] };
                     let mut a = all[(self.luck() * all.len() as f32) as usize % all.len()];
                     if a == self.last || !self.possible(a, w, body, momo.x) {
                         a = all[(self.luck() * all.len() as f32) as usize % all.len()];
                     }
                     a
                 };
-                let what = if self.possible(what, w, body, momo.x) { what } else { What::Ball };
+                // (into an app by themselves only while you leave the mouse alone)
+                let busy = !told && what.is_app() && w.user_idle < 3.0;
+                let what = if self.possible(what, w, body, momo.x) && !busy { what } else { What::Ball };
                 self.ask = None;
                 self.last = what;
                 momo.game_start();
@@ -384,6 +558,11 @@ impl Duo {
             Stage::Meet(what) => {
                 let floor = w.floor;
                 let both = momo.can_play() && friend.can_play();
+                if (what.is_desk() || what.is_app()) && self.since > 1.2 && both {
+                    // (straight to what they play with)
+                    self.play_begin(what, momo, friend, w, body, m, &mut out);
+                    return out;
+                }
                 if self.n == 0 && self.since > 1.2 && both {
                     self.n = 1;
                     // on what they both stand on, or down on the taskbar
@@ -606,7 +785,7 @@ impl Duo {
                 self.stage = Stage::Count { seeker: first };
             }
             // (friend_play.rs)
-            What::Help | What::Pat | What::Hug | What::Ride | What::Up | What::Ball | What::Icon => {}
+            What::Help | What::Pat | What::Hug | What::Ride | What::Up | What::Ball | What::Icon | What::Keys | What::Tile | What::Basket | What::Header | What::Bounce | What::Wave | What::Mole | What::War | What::Sled | What::Tower | What::Route | What::Cross | What::Squash | What::Slide => {}
         }
     }
 }
@@ -843,8 +1022,23 @@ pub struct Friend {
     size: Size,
     saved: Instant,
     /// what they play with, in a window of its own
-    prop: Option<(bool, fx::Flyer)>,
+    prop: Option<((bool, bool, bool), fx::Flyer)>,
+    more: Vec<(String, fx::Flyer)>,
     looked: Instant,
+    barred: Instant,
+    /// which of the taskbar's icons is next
+    pick: (f32, u32),
+    /// a game in an app, as soon as he has looked round in there
+    later: Option<(What, Instant)>,
+    checked: Instant,
+    out: Option<Out>,
+    /// once before each thing they do: shall it be on the taskbar?
+    thought: bool,
+    /// how far the taskbar has lifted their floor
+    lift: f32,
+    /// the taskbar's upper edge, while it is out
+    glass: Option<f32>,
+    stepped: Instant,
     momo: HWND,
 }
 
@@ -854,7 +1048,96 @@ impl Friend {
         *NAME.lock().unwrap_or_else(|e| e.into_inner()) = home.name.clone();
         HERE.store(home.here, Ordering::Relaxed);
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u32);
-        Friend { home, body: None, duo: Duo::new(seed), size, saved: Instant::now(), prop: None, looked: Instant::now(), momo }
+        Friend { home, body: None, duo: Duo::new(seed), size, saved: Instant::now(), prop: None, more: vec![], looked: Instant::now(), barred: Instant::now(), pick: (0.5, 0), later: None, checked: Instant::now(), out: None, thought: false, lift: 0.0, glass: None, stepped: Instant::now(), momo }
+    }
+
+    /// Their floor: the bottom of the screen, or the taskbar that came out for them.
+    pub fn floor(&mut self, bottom: f32, dt: f32) -> f32 {
+        let to = match (&self.out, self.glass) {
+            (Some(o), Some(g)) if o.called && g < bottom => bottom - g,
+            _ => 0.0,
+        };
+        let step = 260.0 * (self.size.height / 150.0) * dt;
+        self.lift += (to - self.lift).clamp(-step, step);
+        bottom - self.lift
+    }
+
+    /// The taskbar may hide again.
+    fn bar_back(&mut self) {
+        if self.out.take().is_some() {
+            crate::ws::to_hub(serde_json::json!({ "do": "bar_stay", "on": false }));
+        }
+    }
+
+    /// The taskbar hides by itself: it is asked out, then they play, then it goes back.
+    fn bar_out(&mut self, momo: &mut Pet, w: &World, m: &Mood) {
+        let hidden = self.duo.play.bar.is_empty();
+        if self.duo.on() {
+            self.thought = false;
+        } else if self.out.is_none() && self.later.is_none() && !self.thought && self.duo.soon_by(4.0) {
+            // by themselves: only while you neither write nor use the mouse
+            if hidden && m.may && m.calm && !m.learning && momo.idle() && (4.0..80.0).contains(&w.user_idle) {
+                self.thought = true;
+                if self.duo.luck() < 0.45 {
+                    let what = ON_BAR[(self.duo.luck() * 8.0) as usize % 8];
+                    self.ask_out(what, false);
+                }
+            }
+        }
+        let free = m.may && momo.can_play() && self.body.as_ref().is_some_and(|b| b.pet.can_play());
+        let playing = self.duo.on();
+        let stay = || crate::ws::to_hub(serde_json::json!({ "do": "bar_stay", "on": true }));
+        let Some(o) = &mut self.out else { return };
+        // (not before both have their hands free: Momo may still be answering)
+        if !o.called {
+            if free && !playing {
+                (o.called, o.since) = (true, Instant::now());
+                stay();
+            } else if o.since.elapsed().as_secs() > if o.told { 60 } else { 6 } {
+                self.out = None;
+            }
+            return;
+        }
+        // (from now on it stays for as long as a game can take)
+        if playing && o.began && !o.on {
+            o.on = true;
+            stay();
+        }
+        let (what, told, began, secs) = (o.what, o.told, o.began, o.since.elapsed().as_secs_f32());
+        if !began {
+            let up = !hidden && self.glass.is_some_and(|g| (w.floor.y - g).abs() < 1.5);
+            if up && self.duo.possible(what, w, self.size.height, momo.x) {
+                self.duo.ask(Some(what));
+            } else if secs > 7.0 {
+                // (it doesn't come, or there is too little on it)
+                if told {
+                    self.duo.ask(Some(what));
+                }
+            } else {
+                return;
+            }
+            if let Some(o) = &mut self.out {
+                (o.began, o.since) = (true, Instant::now());
+            }
+        } else if !self.duo.on() && (self.duo.ask.is_none() && secs > 0.5 || secs > 30.0) {
+            // (never without the taskbar)
+            self.duo.ask = None;
+            self.bar_back();
+        } else if self.duo.on() && !told && !m.calm {
+            // you write: it isn't in your way
+            self.stop(momo);
+        }
+    }
+
+    fn ask_out(&mut self, what: What, told: bool) {
+        self.out = Some(Out { what, told, since: Instant::now(), called: false, began: false, on: false });
+    }
+
+    /// While they are at it in an app, its parts are something to stand on.
+    pub fn shelves(&self, ledges: &mut Vec<crate::pet::Ground>) {
+        if self.duo.in_app() {
+            ledges.extend(self.duo.play.room.iter().flat_map(|r| r.grounds()));
+        }
     }
 
     /// They are at something together.
@@ -869,12 +1152,17 @@ impl Friend {
         }
         self.icons();
         self.prop = None;
+        self.more.clear();
     }
 
     /// Desktop Hub stops drawing the icon they have, and draws it again.
     fn icons(&mut self) {
         for (id, on) in self.duo.play.lifts.drain(..) {
-            crate::ws::to_hub(serde_json::json!({ "do": "icon", "name": id, "on": on }));
+            let (what, id) = id.strip_prefix("bar:").map_or(("icon", id.as_str()), |i| ("bar_icon", i));
+            crate::ws::to_hub(serde_json::json!({ "do": what, "name": id, "on": on }));
+        }
+        for (what, id, x, y) in self.duo.play.pushes.drain(..) {
+            crate::ws::to_hub(serde_json::json!({ "do": "nudge", "what": what, "name": id, "x": x, "y": y }));
         }
     }
 
@@ -888,7 +1176,7 @@ impl Friend {
     unsafe fn menu(&self, hwnd: HWND) -> u32 {
         let Ok(m) = CreatePopupMenu() else { return 0 };
         let wide = |s: String| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-        let items = [(1, format!("{} and Momo: play tag", self.home.name)), (2, "Play hide and seek together".into()), (3, "Dance together".into()), (4, "Practise together".into()), (7, "Play ball".into()), (8, "Ride on Momo's head".into()), (9, "Climb a window together".into()), (10, "Play with a desktop icon".into()), (5, "Another look".into()), (6, "Go home for now".to_string())];
+        let items = [(1, format!("{} and Momo: play tag", self.home.name)), (2, "Play hide and seek together".into()), (3, "Dance together".into()), (4, "Practise together".into()), (7, "Play ball".into()), (8, "Ride on Momo's head".into()), (9, "Climb a window together".into()), (10, "Play with a desktop icon".into()), (11, "Piano on the taskbar".into()), (12, "Pull out a taskbar icon".into()), (13, "Paper balls into the bin".into()), (14, "Ball against the island".into()), (15, "Bounce on a widget".into()), (16, "A wave through the taskbar".into()), (17, "Jump the icons down".into()), (18, "Tug-of-war with an icon".into()), (19, "Sled on an icon".into()), (20, "Tower of icons".into()), (21, "Climb up the app in front".into()), (22, "Squash in the app in front".into()), (23, "Slide down the app in front".into()), (24, "The button nobody may touch".into()), (5, "Another look".into()), (6, "Go home for now".to_string())];
         for (i, t) in items {
             let t = wide(t);
             let _ = AppendMenuW(m, MF_STRING, i, PCWSTR(t.as_ptr()));
@@ -924,9 +1212,37 @@ impl Friend {
                         b.fx.burst(&["star", "spark"], (b.pet.x, b.pet.y - self.size.height * 0.5), 12);
                     }
                 }
+                // (told so, whatever was said before: first look at what is there)
+                Want::Play(Some(p)) if p.is_app() => {
+                    app::look(w.floor, self.size.height);
+                    self.later = Some((p, Instant::now()));
+                }
+                Want::Play(Some(p)) if ON_BAR.contains(&p) && self.duo.play.bar.is_empty() && !away => self.ask_out(p, true),
                 Want::Play(p) => self.duo.ask(p),
+                Want::Apps(on) => {
+                    self.home.apps = on;
+                    if !on {
+                        self.duo.play.room = None;
+                    }
+                }
             }
             self.save();
+        }
+        // (what there is on the taskbar: it may have moved)
+        let quick = self.out.as_ref().is_some_and(|o| o.called && !o.began);
+        if self.barred.elapsed() > Duration::from_millis(if quick { 200 } else { 2000 }) && !away {
+            self.barred = Instant::now();
+            let mut bar = desk::bar();
+            self.glass = bar.iter().find(|t| t.kind == "glass").map(|t| t.at.1 - t.half.1);
+            bar.retain(|t| t.kind != "glass");
+            // (it is out, but they stand before it and not on it: nothing to play with)
+            if self.glass.is_some_and(|g| g < w.floor.y - 12.0) {
+                bar.clear();
+            }
+            self.duo.play.bar = bar;
+        }
+        if !away {
+            self.duo.tread(0, momo, w);
         }
         if away || !self.home.here {
             if self.body.is_some() {
@@ -934,6 +1250,8 @@ impl Friend {
                 self.stop(momo);
                 self.body = None;
             }
+            self.bar_back();
+            self.icons();
             return;
         }
         let s = self.size;
@@ -949,6 +1267,7 @@ impl Friend {
             }
             return;
         }
+        self.bar_out(momo, w, m);
         let Some(b) = &mut self.body else { return };
 
         // what comes from outside is Momo's: messages, what you write, the line you write on
@@ -986,17 +1305,53 @@ impl Friend {
 
         b.pet.scale = b.worn.scale();
         b.pet.update(anims, &his, dt);
+        self.duo.tread(1, &b.pet, w);
         // (Momo went to another screen: he comes along)
         if !b.pet.is_held() && (b.pet.x < w.floor.x0 - 60.0 || b.pet.x > w.floor.x1 + 60.0 || b.pet.y > w.floor.y + 60.0) {
             self.duo.stop(momo, &mut b.pet, m.may);
             let x = (momo.x + 2.0 * s.height).clamp(w.floor.x0 + s.height, w.floor.x1 - s.height);
             b.pet.come(x, w.floor.y - s.height * 5.0);
         }
+        // you write where he stands: he steps aside
+        if !self.duo.on() && w.typing > 0.3 && b.pet.idle() && self.stepped.elapsed() > Duration::from_secs(2) {
+            if let Some(x) = w.caret.and_then(|c| aside((b.pet.x, b.pet.y), (c.x0, c.x1, c.y), (w.floor.x0, w.floor.x1), s.height)) {
+                self.stepped = Instant::now();
+                b.pet.command("walk_to", Some(x));
+            }
+        }
+        if let Some((p, since)) = self.later {
+            if !app::looking() || since.elapsed() > Duration::from_millis(1800) {
+                self.later = None;
+                self.duo.play.room = app::seen();
+                self.duo.ask(Some(p));
+            }
+        }
+        // (the app was moved or closed, or another one came: they leave)
+        if self.duo.play.room.is_some() && self.duo.on() && self.checked.elapsed() > Duration::from_millis(400) {
+            self.checked = Instant::now();
+            if self.duo.play.room.as_ref().is_some_and(|r| !app::same(r, &w.floor)) {
+                self.duo.play.room = None;
+            }
+        }
         // (is an icon free to play with?)
-        if !self.duo.on() && self.looked.elapsed() > Duration::from_secs(4) {
+        if !self.duo.on() && self.looked.elapsed() > Duration::from_millis(if quick { 300 } else { 4000 }) {
             self.looked = Instant::now();
             let luck = self.duo.luck();
             self.duo.play.spare = play::free_icon(luck);
+            // (the same one a few times running: its picture has to come first)
+            if self.pick.1 == 0 {
+                self.pick = (luck, if quick { 40 } else { 12 });
+            }
+            self.pick.1 -= 1;
+            self.duo.play.tiles = desk::free_tiles(&self.duo.play.bar, self.pick.0);
+            self.duo.play.tile = self.duo.play.tiles.first().cloned();
+            // (the app in front: only when they are about to begin something)
+            if self.later.is_none() {
+                self.duo.play.room = app::seen().filter(|r| self.home.apps && app::same(r, &w.floor));
+                if self.home.apps && self.duo.soon() && m.calm && w.user_idle > 2.0 && w.user_idle < 80.0 {
+                    app::look(w.floor, self.size.height);
+                }
+            }
         }
         for shows in self.duo.tick(momo, &mut b.pet, &his, s.height, m, dt) {
             match shows {
@@ -1012,6 +1367,7 @@ impl Friend {
                     f.burst(&["heart"], (at.0, at.1 + 6.0), 6);
                 }
                 Shows::Pop(at) => momo_fx.pop(at),
+                Shows::Note(at) => momo_fx.throw("note", at, (at.0, at.1 - s.height * 0.9), 0.8, 0.0, false, &[]),
                 Shows::Told(t) => {
                     if !self.home.knows.contains(&t) {
                         self.home.knows.push(t);
@@ -1037,15 +1393,27 @@ impl Friend {
         // the ball, or the icon
         match self.duo.play.prop {
             Some(p) => {
-                if self.prop.as_ref().is_none_or(|q| q.0 != p.icon) {
-                    let pic = if p.icon { self.duo.play.taken().and_then(play::picture) } else { Some(play::ball((s.height * 0.23) as usize)) };
-                    self.prop = pic.and_then(fx::Flyer::still).map(|f| (p.icon, f));
+                if self.prop.as_ref().is_none_or(|q| q.0 != (p.icon, p.paper, p.flat)) {
+                    let pic = if p.icon { self.duo.play.taken().and_then(play::picture).map(|f| if p.flat { more::board(&f) } else { f }) } else if p.paper { Some(desk::paper((s.height * 0.17) as usize)) } else { Some(play::ball((s.height * 0.23) as usize)) };
+                    self.prop = pic.and_then(fx::Flyer::still).map(|f| ((p.icon, p.paper, p.flat), f));
                 }
                 if let Some((_, f)) = &mut self.prop {
                     f.put(p.at, p.rot);
                 }
             }
             None => self.prop = None,
+        }
+        // (and icons that stand about by themselves)
+        let all = &self.duo.play.more;
+        self.more.retain(|(id, _)| all.iter().any(|l| l.icon.id == *id));
+        for l in all {
+            if !self.more.iter().any(|(id, _)| *id == l.icon.id) {
+                let Some(f) = play::picture(&l.icon.id).and_then(fx::Flyer::still) else { continue };
+                self.more.push((l.icon.id.clone(), f));
+            }
+            if let Some((_, f)) = self.more.iter_mut().find(|(id, _)| *id == l.icon.id) {
+                f.put(l.at, l.rot);
+            }
         }
         self.icons();
         if menu {
@@ -1057,6 +1425,20 @@ impl Friend {
                 8 => want(Want::Play(Some(What::Ride))),
                 9 => want(Want::Play(Some(What::Up))),
                 10 => want(Want::Play(Some(What::Icon))),
+                11 => want(Want::Play(Some(What::Keys))),
+                12 => want(Want::Play(Some(What::Tile))),
+                13 => want(Want::Play(Some(What::Basket))),
+                14 => want(Want::Play(Some(What::Header))),
+                15 => want(Want::Play(Some(What::Bounce))),
+                16 => want(Want::Play(Some(What::Wave))),
+                17 => want(Want::Play(Some(What::Mole))),
+                18 => want(Want::Play(Some(What::War))),
+                19 => want(Want::Play(Some(What::Sled))),
+                20 => want(Want::Play(Some(What::Tower))),
+                21 => want(Want::Play(Some(What::Route))),
+                22 => want(Want::Play(Some(What::Squash))),
+                23 => want(Want::Play(Some(What::Slide))),
+                24 => want(Want::Play(Some(What::Cross))),
                 4 => crate::school::train(true),
                 5 => want(Want::Look),
                 6 => want(Want::Here(false)),

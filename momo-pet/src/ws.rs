@@ -84,7 +84,7 @@ pub struct Event {
     pub how: Option<String>,
 }
 
-pub const KNOWN: &[&str] = &["ping", "wave", "hello", "notify", "happy", "jump", "dance", "sleep", "hide", "open_folder", "guitar", "glasses", "music", "eat", "coffee", "walk_to", "game_start", "game_over", "usb", "download_done", "new_song", "drop", "quit", "subscribe", "say", "ask", "note", "memory", "room", "widgets", "perch", "perch_end", "icons", "clothes", "scene", "pc", "closed", "call", "code"];
+pub const KNOWN: &[&str] = &["ping", "wave", "hello", "notify", "happy", "jump", "dance", "sleep", "hide", "open_folder", "guitar", "glasses", "music", "eat", "coffee", "walk_to", "game_start", "game_over", "usb", "download_done", "new_song", "drop", "quit", "subscribe", "say", "ask", "note", "memory", "room", "widgets", "perch", "perch_end", "icons", "bar", "clothes", "scene", "pc", "closed", "call", "code"];
 
 /// Apps on this PC may talk to him, web pages may not: a browser always says which page is
 /// asking ("Origin"), an app doesn't. (He can move files: no website gets to ask for that.)
@@ -148,6 +148,10 @@ pub fn start(tx: Sender<Event>) {
                                 r#"{"ok":true}"#.to_string()
                             }
                             // and its icons
+                            Ok(ev) if ev.event == "bar" => {
+                                crate::friend::desk::set_bar(&ev.rects.unwrap_or_default(), ev.text.as_deref().unwrap_or(""), ev.id.unwrap_or(0) as u32);
+                                r#"{"ok":true}"#.to_string()
+                            }
                             Ok(ev) if ev.event == "icons" => {
                                 crate::friend::play::set_icons(&ev.rects.unwrap_or_default(), ev.text.as_deref().unwrap_or(""), ev.id.unwrap_or(0) as u32);
                                 r#"{"ok":true}"#.to_string()

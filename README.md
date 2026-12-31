@@ -108,8 +108,16 @@ hides in folder windows, and lets you pick him up and throw him. He's his own li
 (`momo-pet/`, installed next to Desktop Hub), and Desktop Hub tells him what's going on.
 He has a smaller friend in mint green, Kiko: they play tag and hide and seek, dance, read and practise together
 ("send your friend home" when you want just Momo). Momo looks after him: he runs over when Kiko falls, takes him on
-his head and gives him a hand up onto a window. They also play with a desktop icon: it goes back to its place, and
-nothing is moved, opened or deleted.
+his head and gives him a hand up onto a window. The desktop is their
+playground: the taskbar's icons are piano keys that give way under their feet, one can be pulled out and tossed
+about, paper balls go into the bin, the ball bounces off the island, and a widget is a trampoline. Everything goes
+back to its place. They also send a wave through the icons that throws the other one up, jump down the ones that pop
+up, play tug-of-war over one, use one as a sled, and stack three into a tower that falls over. Nothing is moved, opened or deleted (the bin keeps your files). Say "play the piano", "play
+basketball", "build a tower", "tug of war" or "play with the widgets", or right-click Kiko. A taskbar that hides by itself comes out for the game and hides again.
+They also play inside the app in front: up its buttons and panels ("climb the app"), squash against the window's
+sides ("play squash"), down its edge, and around the one button nobody may touch. For that Momo asks Windows only
+where the parts of the window are, never what they say, and nothing inside a page or a document. They click
+nothing, and leave as soon as you type, reach for them or move the window. "Stay out of my apps" turns it off.
 
 **Let him out**
 

@@ -102,6 +102,19 @@ pub fn lend(id: &str, on: bool) {
     wake();
 }
 
+/// What Momo has just pushed on the desktop: (a widget or an icon, which one, how hard: right, down).
+static NUDGES: Mutex<Vec<(String, String, (f32, f32))>> = Mutex::new(Vec::new());
+
+/// Momo pushes a widget (`id`: its number in the list he was sent) or an icon: it gives way and swings back.
+pub fn nudge(kind: &str, id: &str, push: (f32, f32)) {
+    if let Ok(mut n) = NUDGES.lock() {
+        if n.len() < 16 {
+            n.push((kind.to_string(), id.to_string(), push));
+        }
+    }
+    wake();
+}
+
 fn lent() -> Option<String> {
     let mut l = LENT.lock().ok()?;
     if l.as_ref().is_some_and(|(_, at)| at.elapsed() > LENT_FOR) {
@@ -316,6 +329,9 @@ mod imp {
         ("dev", "Game dev", "🎮"),
     ];
 
+    /// how far from its place something can be pushed
+    const SWAY: f32 = 12.0;
+
     struct Desk {
         app: AppHandle,
         /// how much snow the app icons were last drawn with
@@ -360,6 +376,9 @@ mod imp {
         launching: Option<(String, Instant)>,
         /// the icon Momo has
         away: Option<String>,
+        /// what he pushed (a widget's or an icon's id): how far it is from its place, and how fast it goes
+        sway: HashMap<String, [f32; 4]>,
+        swayed: Instant,
         /// Apps just dropped from the taskbar, gliding from the drop point into their
         /// cell: id → (start cell origin x, y, when).
         arriving: HashMap<String, (f32, f32, Instant)>,
@@ -449,6 +468,8 @@ mod imp {
                 last_click: None,
                 launching: None,
                 away: None,
+                sway: HashMap::new(),
+                swayed: Instant::now(),
                 words: None,
                 arriving: HashMap::new(),
             };
@@ -793,6 +814,7 @@ mod imp {
             self.render_frame();
             // keep frames coming while an icon glides or bounces
             let animating = !self.arriving.is_empty()
+                || !self.sway.is_empty()
                 || self.launching.as_ref().is_some_and(|(_, t)| t.elapsed().as_millis() < 700);
             unsafe {
                 if animating {
@@ -872,6 +894,9 @@ mod imp {
                 a.launch.clone().map(|w| (r, (a.id.clone(), w)))
             }).unzip();
             crate::momo_link::icons(&tiles, &what);
+            // what he pushed is drawn a little beside its place
+            self.sway_step();
+            let view_boxes: Vec<D2D_RECT_F> = view_boxes.iter().zip(&self.views).map(|(r, v)| if self.sway.contains_key(&v.id) { rect(r.left - SWAY, r.top - SWAY, r.right - r.left + 2.0 * SWAY, r.bottom - r.top + 2.0 * SWAY) } else { *r }).collect();
             let mut parts: Vec<D2D_RECT_F> = if full {
                 vec![screen]
             } else {
@@ -952,6 +977,37 @@ mod imp {
             self.dirty = false;
         }
 
+        fn sway_step(&mut self) {
+            let dt = self.swayed.elapsed().as_secs_f32().min(0.04);
+            self.swayed = Instant::now();
+            for (kind, id, (x, y)) in super::NUDGES.lock().map(|mut n| std::mem::take(&mut *n)).unwrap_or_default() {
+                let id = if kind == "widget" {
+                    let Some(v) = id.parse::<usize>().ok().and_then(|i| self.views.get(i)) else { continue };
+                    v.id.clone()
+                } else {
+                    id
+                };
+                let s = self.sway.entry(id).or_insert([0.0; 4]);
+                s[2] += 210.0 * x;
+                s[3] += 210.0 * y;
+            }
+            let held = self.drag.is_some() || self.edit;
+            self.sway.retain(|_, s| {
+                for i in 0..2 {
+                    for _ in 0..4 {
+                        s[i + 2] += (-330.0 * s[i] - 9.5 * s[i + 2]) * dt / 4.0;
+                        s[i] += s[i + 2] * dt / 4.0;
+                    }
+                    s[i] = s[i].clamp(1.0 - SWAY, SWAY - 1.0);
+                }
+                !held && (s[0].hypot(s[1]) > 0.1 || s[2].hypot(s[3]) > 3.0)
+            });
+        }
+
+        fn away_by(&self, id: &str) -> (f32, f32) {
+            self.sway.get(id).map_or((0.0, 0.0), |s| (s[0], s[1]))
+        }
+
         fn paint_view(&mut self, dc: &ID2D1DeviceContext, base: Matrix3x2, i: usize, now: chrono::DateTime<chrono::Local>, caret_on: bool) {
             // `padded`: the widget is laid out for a card (keeps its inner margins);
             // `glass`: the card actually shows (off unless chosen for this widget).
@@ -960,6 +1016,8 @@ mod imp {
                 let padded = v.def.map(|d| d.glass).unwrap_or(true);
                 (v.id.clone(), v.x, v.y, v.w, v.h, padded, has_bg(&v.opts))
             };
+            let by = self.away_by(&id);
+            let (x, y) = (x + by.0, y + by.1);
             let card = rect(x, y, w, h);
             let dragging = self.drag.as_ref().is_some_and(|d| d.id == id && d.moved);
             unsafe {
@@ -1283,6 +1341,8 @@ mod imp {
                         self.dirty = true;
                     }
                 }
+                let by = self.away_by(&a.id);
+                let (cx, cy) = (cx + by.0, cy + by.1);
                 let lift = match &self.launching {
                     Some((id, t)) if *id == a.id && t.elapsed().as_millis() < 700 => {
                         self.dirty = true;
@@ -1601,7 +1661,8 @@ mod imp {
                 "full".to_string()
             } else {
                 format!(
-                    "{}#{}#{:?}",
+                    "{:?}{}#{}#{:?}",
+                    self.views.iter().filter(|v| self.sway.contains_key(&v.id)).map(|v| &v.id).collect::<Vec<_>>(),
                     self.views.iter().map(|v| format!("{:.0},{:.0},{:.0},{:.0}", v.x, v.y, v.w, v.h)).collect::<Vec<_>>().join("|"),
                     self.dapps.iter().map(|a| format!("{},{}", a.col, a.row)).collect::<Vec<_>>().join("|"),
                     self.app_menu.as_ref().map(|m| (m.1 as i32, m.2 as i32))
@@ -1631,11 +1692,12 @@ mod imp {
                     for v in &self.views {
                         // widgets without glass (the tall clock) may draw past their box
                         let extra = if v.def.map(|d| d.glass).unwrap_or(true) { 0.0 } else { v.h * 0.6 };
+                        let more = if self.sway.contains_key(&v.id) { SWAY } else { 0.0 };
                         let part = CreateRoundRectRgn(
-                            (v.x * s) as i32,
-                            (v.y * s) as i32,
-                            ((v.x + v.w) * s) as i32 + 1,
-                            ((v.y + v.h + extra) * s) as i32 + 1,
+                            ((v.x - more) * s) as i32,
+                            ((v.y - more) * s) as i32,
+                            ((v.x + v.w + more) * s) as i32 + 1,
+                            ((v.y + v.h + extra + more) * s) as i32 + 1,
                             (RADIUS * 2.0 * s) as i32,
                             (RADIUS * 2.0 * s) as i32,
                         );
@@ -1859,6 +1921,9 @@ mod imp {
             if d.words != words {
                 d.words = words;
                 d.bent.clear();
+                d.dirty = true;
+            }
+            if super::NUDGES.lock().is_ok_and(|n| !n.is_empty()) {
                 d.dirty = true;
             }
             let away = super::lent();

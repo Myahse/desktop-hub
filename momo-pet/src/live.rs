@@ -898,7 +898,7 @@ impl Live {
             let high = 0.58 + self.y - 0.05 - 0.25 * f.pitch.clamp(0.0, 0.9);
             (high - (leg * leg - far * far).max(0.0).sqrt()).clamp(0.0, 0.22) * when
         }).fold(0.0, f32::max);
-        self.drop.to(need, 3.2, 1.0, dt);
+        self.drop.to(need.max(self.hands.lean.low), 3.2, 1.0, dt);
     }
 
     /// Hips lead, the rest follows late, and swings on.

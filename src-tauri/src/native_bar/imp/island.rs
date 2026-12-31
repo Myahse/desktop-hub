@@ -655,6 +655,19 @@ pub(super) struct Island {
 }
 
 impl Island {
+    /// How big it is, while it shows.
+    pub(in crate::native_bar) fn spot(&self) -> Option<(f32, f32)> {
+        self.shown.then_some((self.w.x, self.h.x))
+    }
+
+    /// Something hit it from below: up it goes, flatter and wider for a moment, and back.
+    pub(in crate::native_bar) fn pushed(&mut self, push: f32) {
+        self.drop.v += 260.0 * push;
+        self.h.v += 420.0 * push;
+        self.w.v -= 700.0 * push;
+        self.busy = true;
+    }
+
     pub(super) fn create(gfx: &Gfx) -> Option<Island> {
         unsafe {
             let hinstance = GetModuleHandleW(None).ok()?;

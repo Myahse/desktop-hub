@@ -29,6 +29,10 @@ pub enum Act {
     Knock,
     /// both arms around somebody
     Hug,
+    /// both hands on something that doesn't want to come
+    Haul,
+    /// something slides along before him
+    Push,
 }
 
 /// where a hand should be: about him, up from the ground (x, up, towards you), and how firmly
@@ -47,6 +51,8 @@ pub(super) struct Lean {
     pub hips: [f32; 3],
     pub chest: [f32; 3],
     pub head: [f32; 3],
+    /// how far down his hips come
+    pub low: f32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -250,6 +256,36 @@ impl Live {
                     lean.head[0] = 0.10 + 0.15 * w;
                 }
             }
+            // (measured on videos: arms straight, hips back and low; he gathers himself, then throws his
+            // weight back, about once a second)
+            Act::Haul => {
+                if let Some(a) = near {
+                    let s = a[0].signum();
+                    let q = (t / 0.95).fract();
+                    let w = on(q, 0.15, 0.42) * (1.0 - on(q, 0.72, 1.0));
+                    let much = on(t, 0.0, 0.3);
+                    for (k, z) in [(0, 0.34), (1, -0.18)] {
+                        to[k] = Some(([a[0] - s * 0.05, a[1] + 0.10 * z + 0.02 * (t * 27.0).sin() * w, z], 6.0));
+                    }
+                    // (low things: he bends to them; what is before his chest he leans away from)
+                    let low = ((1.0 - a[1]) * 0.6).clamp(0.0, 0.7);
+                    lean.chest = [(0.5 * low - 0.10 - 0.30 * w) * much, s * (0.10 + 0.22 * w) * much - s * 0.35 * low, 0.0];
+                    lean.hips = [(-0.06 - 0.12 * w) * much, s * (0.05 + 0.10 * w) * much, 0.0];
+                    lean.head = [0.10 * w, -s * 0.10 * w, 0.0];
+                    lean.low = (0.10 + 0.12 * w) * much;
+                }
+            }
+            // (chest far forward, arms nearly straight, head up to see where it goes)
+            Act::Push => {
+                let q = on(t, 0.0, 0.25);
+                for (k, s) in [(0, -1.0), (1, 1.0)] {
+                    to[k] = Some((from(1.12, s * 0.30, 1.52), 6.5));
+                }
+                lean.chest[0] = 0.30 * q;
+                lean.hips[0] = 0.14 * q;
+                lean.head[0] = -0.24 * q;
+                lean.low = 0.04 * q;
+            }
             Act::Knock => {
                 // knock knock knock ... knock knock knock
                 let q = t % 1.3;
@@ -379,7 +415,7 @@ impl Live {
         (self.on, self.t, self.runs, self.save) = (On::Both, 1.0, false, 0.0);
         self.want = [0.0; 2];
         // ---- hips lead, everything else is late, and goes against them
-        self.hands.lean = Lean {
+        self.hands.lean = Lean { low: 0.0,
             hips: [0.05 + 0.05 * low, 0.17 * side, 0.20 * swing],
             chest: [0.06 + 0.06 * low, -0.10 * side, -0.24 * swing],
             head: [0.10 * low, 0.14 * (PI * (p - 0.22)).cos(), 0.0],
@@ -478,7 +514,7 @@ impl Live {
         let pull = if over == 0.0 && !w.hangs { (PI * u).sin() } else { 0.0 };
         let way = if half.rem_euclid(2) == 0 { 1.0 } else { -1.0 };
         let fold = on(over, 0.32, 0.55) - on(over, 0.82, 1.0);
-        self.hands.lean = Lean {
+        self.hands.lean = Lean { low: 0.0,
             hips: [0.10 + 0.55 * fold, 0.10 * way * pull, 0.12 * way * pull],
             chest: [0.02 + 0.80 * fold + 0.05 * pull, -0.12 * way * pull, -0.16 * way * pull],
             head: [-0.20 * (1.0 - fold) * (1.0 - on(over, 0.7, 0.9)) + 0.25 * fold, 0.06 * way * pull, 0.0],
@@ -517,7 +553,7 @@ impl Live {
             (f.down, f.since, f.v) = (true, 1.0, [0.0; 2]);
         }
         let w = (self.clock * 2.3).sin();
-        self.hands.lean = Lean { hips: [0.0, 0.10, 0.0], chest: [-0.06, 0.16 - 0.10 * swing, 0.0], head: [-0.05, 0.14, 0.0] };
+        self.hands.lean = Lean { hips: [0.0, 0.10, 0.0], chest: [-0.06, 0.16 - 0.10 * swing, 0.0], head: [-0.05, 0.14, 0.0], ..Default::default() };
         self.reach_for(dt, [Some(([-0.98 - 0.15 * swing, 1.55 + 0.16 * w, 0.30], 2.4)), Some(([DANGLE[0], DANGLE[1], 0.28], 9.0))]);
         self.drop.to(0.0, 4.0, 1.0, dt);
         self.upper(dt, gaze, false);
@@ -539,6 +575,6 @@ impl Live {
 
 impl Lean {
     fn times(self, k: f32) -> Lean {
-        Lean { hips: self.hips.map(|x| x * k), chest: self.chest.map(|x| x * k), head: self.head.map(|x| x * k) }
+        Lean { low: self.low * k, hips: self.hips.map(|x| x * k), chest: self.chest.map(|x| x * k), head: self.head.map(|x| x * k) }
     }
 }

@@ -20,6 +20,10 @@ pub struct Prop {
     pub at: (f32, f32),
     pub rot: f32,
     pub icon: bool,
+    /// a crumpled sheet of paper (else, and no icon: their ball)
+    pub paper: bool,
+    /// the icon lies flat: a sled
+    pub flat: bool,
 }
 
 struct Trip {
@@ -33,21 +37,46 @@ struct Trip {
 #[derive(Default)]
 pub struct Play {
     /// since this step of it began
-    t: f32,
+    pub(super) t: f32,
+    pub(super) dt: f32,
     /// who has it, and how often it still goes to and fro
-    by: usize,
-    left: u32,
+    pub(super) by: usize,
+    pub(super) left: u32,
     trip: Option<Trip>,
     pub prop: Option<Prop>,
-    speed: (f32, f32),
-    icon: Option<Icon>,
+    pub(super) speed: (f32, f32),
+    pub(super) icon: Option<Icon>,
     /// an icon lies free (friend.rs looks now and then)
     pub spare: Option<Icon>,
     /// for Desktop Hub: this icon is taken (true), or back in its place
     pub lifts: Vec<(String, bool)>,
-    up: bool,
-    ledge: Option<(Ground, f32)>,
-    tries: u32,
+    pub(super) up: bool,
+    pub(super) ledge: Option<(Ground, f32)>,
+    pub(super) tries: u32,
+    // (friend_desk.rs)
+    /// what there is on the taskbar, and an icon of it that can be had
+    pub bar: Vec<super::desk::Thing>,
+    pub tile: Option<Icon>,
+    /// up to three of them that can be had
+    pub tiles: Vec<Icon>,
+    /// what stands and lies about by itself (friend_more.rs), where they build it, and what has popped up
+    pub more: Vec<super::more::Loose>,
+    pub(super) spot: (f32, f32),
+    pub(super) mole: Option<super::desk::Thing>,
+    /// the app in front (friend_app.rs), their way up in it and how far each has come, and where the ball goes next
+    pub room: Option<super::app::Room>,
+    pub(super) way: Vec<(isize, f32, f32)>,
+    pub(super) done: [usize; 2],
+    pub(super) rest: [f32; 2],
+    pub(super) legs: Vec<(f32, f32)>,
+    /// for Desktop Hub: these give way
+    pub pushes: Vec<super::desk::Push>,
+    /// what they play with there; who has scored how often; whether this one goes in
+    pub(super) keys: Vec<super::desk::Thing>,
+    pub(super) wins: [u32; 2],
+    pub(super) up_there: bool,
+    /// what each of them runs over
+    pub(super) trod: [Option<usize>; 2],
     /// he fell; when he was last helped
     hurt: bool,
     clock: f32,
@@ -64,9 +93,11 @@ impl Play {
         if let (true, Some(i)) = (self.up, &self.icon) {
             self.lifts.push((i.id.clone(), false));
         }
+        self.lifts.extend(self.more.drain(..).map(|l| (l.icon.id, false)));
         (self.up, self.icon, self.prop, self.trip, self.ledge, self.hurt) = (false, None, None, None, None, false);
         for p in [momo, friend] {
             p.carries = false;
+            p.pushes = false;
             p.waits_for_hand = false;
             p.ride_end(1.0);
         }
@@ -88,7 +119,7 @@ impl Play {
         self.icon.as_ref().map(|i| i.id.as_str())
     }
 
-    fn fly(&mut self, from: (f32, f32), to: (f32, f32), secs: f32, arc: f32) {
+    pub(super) fn fly(&mut self, from: (f32, f32), to: (f32, f32), secs: f32, arc: f32) {
         self.trip = Some(Trip { from, to, t: 0.0, secs, arc });
     }
 }
@@ -103,7 +134,7 @@ fn climbable(w: &World, body: f32, x: f32) -> Option<(Ground, f32)> {
         .map(|(l, s, _)| (l, s))
 }
 
-fn there(p: &Pet) -> bool {
+pub(super) fn there(p: &Pet) -> bool {
     p.can_play() && !p.on_his_way() && p.errand_did()
 }
 
@@ -113,11 +144,13 @@ impl Duo {
         match what {
             What::Icon => self.play.spare.is_some(),
             What::Up => climbable(w, body, x).is_some(),
+            _ if what.is_desk() => self.desk_can(what, w, body, x),
+            _ if what.is_app() => self.app_can(what, w, body),
             _ => true,
         }
     }
 
-    fn step(&mut self, n: u32) {
+    pub(super) fn step(&mut self, n: u32) {
         self.n = n;
         self.play.t = 0.0;
     }
@@ -128,6 +161,8 @@ impl Duo {
         self.to(Stage::Act(what));
         (self.play.t, self.play.tries, self.play.trip) = (0.0, 0, None);
         match what {
+            _ if what.is_desk() => self.desk_begin(what, momo, friend, w, body, &say, out),
+            _ if what.is_app() => self.app_begin(what, momo, friend, w, body, &say, out),
             What::Help => {
                 // (on his way while the little one still lies there)
                 out.push(Shows::Sign(0, format!("{}!", super::name()), 1.4));
@@ -174,7 +209,7 @@ impl Duo {
     }
 
     /// Room between them, to throw.
-    fn apart(&mut self, momo: &mut Pet, friend: &mut Pet, w: &World, body: f32) {
+    pub(super) fn apart(&mut self, momo: &mut Pet, friend: &mut Pet, w: &World, body: f32) {
         let Some(g) = momo.on_what().and_then(|i| w.ground(i, momo.x)) else { return };
         let (a, b) = (g.x0 + body * 0.5, g.x1 - body * 0.5);
         let half = (body * 1.15).min((b - a).max(0.0) * 0.5);
@@ -189,6 +224,7 @@ impl Duo {
     pub(super) fn play_on(&mut self, what: What, momo: &mut Pet, friend: &mut Pet, w: &World, body: f32, m: &Mood, dt: f32, out: &mut Vec<Shows>) -> bool {
         let say = |en: &str, f: &str| if m.fr { f.to_string() } else { en.to_string() };
         self.play.t += dt;
+        self.play.dt = dt;
         let t = self.play.t;
         // what they play with: in somebody's arms, or on its way
         let mut came = false;
@@ -200,6 +236,7 @@ impl Duo {
             let way = (trip.to.0 - trip.from.0).signum();
             if let Some(p) = &mut self.play.prop {
                 p.at = at;
+                p.flat = false;
                 p.rot = way * trip.t * if p.icon { std::f32::consts::TAU / trip.secs } else { 9.0 };
             }
             if q >= 1.0 {
@@ -213,7 +250,8 @@ impl Duo {
             }
         }
         let long = match what {
-            What::Icon => 110.0,
+            What::Icon | What::Tile | What::War | What::Sled | What::Tower => 110.0,
+            What::Keys | What::Basket | What::Header | What::Bounce | What::Wave | What::Mole | What::Route | What::Cross | What::Squash | What::Slide => 75.0,
             What::Ball | What::Up => 60.0,
             _ => 40.0,
         };
@@ -221,6 +259,8 @@ impl Duo {
             return true;
         }
         match what {
+            _ if what.is_desk() => return self.desk_on(what, momo, friend, w, body, came, dt, out, &say),
+            _ if what.is_app() => return self.app_on(what, momo, friend, w, body, came, dt, out, &say),
             What::Help | What::Pat | What::Hug => match self.n {
                 10 => {
                     if friend.can_play() && !friend.fell() {
@@ -398,7 +438,7 @@ impl Duo {
 
     /// Ball, or an icon got down from the desktop.
     #[allow(clippy::too_many_arguments)]
-    fn toss(&mut self, momo: &mut Pet, friend: &mut Pet, w: &World, body: f32, came: bool, dt: f32, out: &mut Vec<Shows>, say: &dyn Fn(&str, &str) -> String) -> bool {
+    pub(super) fn toss(&mut self, momo: &mut Pet, friend: &mut Pet, w: &World, body: f32, came: bool, dt: f32, out: &mut Vec<Shows>, say: &dyn Fn(&str, &str) -> String) -> bool {
         let t = self.play.t;
         let icon = self.play.icon.clone();
         match self.n {
@@ -406,10 +446,11 @@ impl Duo {
             0 => {
                 if there(momo) && there(friend) && t > 0.2 {
                     if self.play.prop.is_none() {
-                        self.play.prop = Some(Prop { at: momo.holds_at(), rot: 0.0, icon: false });
+                        self.play.prop = Some(Prop { at: momo.holds_at(), rot: 0.0, icon: false, paper: false, flat: false });
                     }
-                    momo.carries = true;
-                    momo.game_steps(&[("carry", 0.6)]);
+                    let one = if self.play.by == 0 { momo } else { friend };
+                    one.carries = true;
+                    one.game_steps(&[("carry", 0.6)]);
                     self.step(1);
                 }
             }
@@ -418,8 +459,9 @@ impl Duo {
                 let (one, two) = if self.play.by == 0 { (&mut *momo, &mut *friend) } else { (&mut *friend, &mut *momo) };
                 if t > 0.55 && one.can_play() && two.can_play() {
                     if self.play.left == 0 {
-                        if icon.is_some() {
-                            self.step(25);
+                        if let Some(i) = &icon {
+                            // (one of the taskbar's: friend_desk.rs)
+                            self.step(if i.id.starts_with("bar:") { 33 } else { 25 });
                         } else {
                             one.carries = false;
                             self.play.prop = None;
@@ -478,7 +520,7 @@ impl Duo {
             // under the icon: he throws the ball at it
             20 => {
                 if there(momo) && there(friend) && t > 0.3 {
-                    self.play.prop = Some(Prop { at: momo.holds_at(), rot: 0.0, icon: false });
+                    self.play.prop = Some(Prop { at: momo.holds_at(), rot: 0.0, icon: false, paper: false, flat: false });
                     momo.carries = true;
                     momo.game_steps(&[("carry", 0.7), ("throw", 0.0)]);
                     self.step(21);
@@ -497,7 +539,7 @@ impl Duo {
                     // it comes loose and falls
                     self.play.lifts.push((i.id.clone(), true));
                     self.play.up = true;
-                    self.play.prop = Some(Prop { at: i.at, rot: 0.0, icon: true });
+                    self.play.prop = Some(Prop { at: i.at, rot: 0.0, icon: true, paper: false, flat: false });
                     self.play.speed = ((momo.x - i.at.0) * 0.32, -body * 1.2);
                     out.push(Shows::Pop(i.at));
                     momo.game_steps(&[("cheer", 0.0)]);
@@ -564,7 +606,7 @@ impl Duo {
     }
 
     /// It falls, bounces and rolls. True: it lies still.
-    fn bounce(&mut self, ground: f32, body: f32, dt: f32) -> bool {
+    pub(super) fn bounce(&mut self, ground: f32, body: f32, dt: f32) -> bool {
         let (p, v) = (&mut self.play.prop, &mut self.play.speed);
         let Some(p) = p else { return true };
         v.1 += body * 14.0 * dt;
@@ -645,11 +687,14 @@ pub fn free_icon(luck: f32) -> Option<Icon> {
 }
 
 pub fn picture(id: &str) -> Option<Frame> {
+    if let Some(id) = id.strip_prefix("bar:") {
+        return super::desk::picture(id);
+    }
     ICONS.lock().ok()?.0.iter().find(|k| k.icon.id == id)?.pic.as_ref().map(crate::fx::twin)
 }
 
 /// Is something else than the desktop there?
-fn covered(at: (f32, f32), pid: u32) -> bool {
+pub fn covered(at: (f32, f32), pid: u32) -> bool {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, WindowFromPoint};
     unsafe {

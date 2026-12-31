@@ -26,6 +26,27 @@ pub fn handle(app: &AppHandle, v: &Value) {
             crate::native_desk::lend(&s("name"), on);
             Ok(("icon", String::new()))
         }
+        // the same with one of the taskbar's, and its picture
+        "bar_icon" => {
+            crate::native_bar::lend(&s("name"), on);
+            Ok(("icon", String::new()))
+        }
+        // the hidden taskbar comes out while they play on it
+        "bar_stay" => {
+            crate::native_bar::stay(on);
+            Ok(("bar", String::new()))
+        }
+        "bar_picture" => crate::native_bar::picture(&s("name")).map(|p| ("picture", p)).ok_or(("nothing", String::new())),
+        // he pushes something of ours: it gives way and swings back
+        "nudge" => {
+            let by = |k: &str| (v[k].as_f64().unwrap_or(0.0) as f32).clamp(-1.0, 1.0);
+            let (what, push) = (s("what"), (by("x"), by("y")));
+            match what.as_str() {
+                "widget" | "icon" => crate::native_desk::nudge(&what, &s("name"), push),
+                _ => crate::native_bar::nudge(&what, &s("name"), push.1),
+            }
+            Ok(("nudge", String::new()))
+        }
         "tell" => tell(app, &s("what"), &s("name")),
         _ => Err(("unknown", String::new())),
     };

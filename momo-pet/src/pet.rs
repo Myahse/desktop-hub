@@ -398,6 +398,8 @@ pub struct Pet {
     aim: ((f32, f32), f32),
     /// he has something in his arms
     pub carries: bool,
+    /// he pushes something along before him
+    pub pushes: bool,
     /// climbing: how far up already, how near the wall he is, how far over the top (and from how deep), and is he
     /// to wait there for a hand
     climbed: f32,
@@ -501,6 +503,7 @@ impl Pet {
             px: (height * 0.86 / (TOP - FEET)).max(1.0),
             aim: ((0.0, 0.0), 0.0),
             carries: false,
+            pushes: false,
             climbed: 0.0,
             close: 0.0,
             over: 0.0,
@@ -1795,6 +1798,7 @@ impl Pet {
             "throw" => Act::Throw,
             "shove" => Act::Shove,
             "knock" => Act::Knock,
+            "haul" => Act::Haul,
             "embrace" => Act::Hug,
             _ => Act::No,
         }
@@ -1815,6 +1819,20 @@ impl Pet {
     pub fn holds_at(&self) -> (f32, f32) {
         let t = if self.lives { self.live.holds() } else { [0.0, 1.3] };
         (self.x + t[0] * self.px, self.y - t[1] * self.px)
+    }
+
+    /// Something pulls him along the ground: his feet have to follow.
+    pub fn drift(&mut self, dx: f32) {
+        if self.lives && self.on_ground() {
+            self.live.at[0] += dx / self.px;
+        }
+    }
+
+    /// Something gives way all of a sudden: he staggers.
+    pub fn jolt(&mut self, way: f32) {
+        if self.lives && self.on_ground() {
+            self.live.push([way, 0.0], 1.0);
+        }
     }
 
     /// He fell, and isn't up again.
@@ -1873,6 +1891,15 @@ impl Pet {
             self.t = 0.0;
         }
         (self.x, self.y) = (x, y);
+    }
+
+    /// He stands on something that moves; every picture.
+    pub fn surf(&mut self, x: f32, y: f32, how: &'static str) {
+        self.ride(x, y);
+        if self.anim_name() != how {
+            self.set_anim(how);
+            self.t = 0.0;
+        }
     }
 
     pub fn rides(&self) -> bool {
@@ -2358,7 +2385,7 @@ impl Pet {
             Mode::Seq => match self.anim_name() {
                 _ if self.lives && self.live.is_down() => true,
                 "walk" => self.scene,
-                "wave" | "cheer" | "dance" | "pat" | "give" | "carry" | "catch" | "throw" | "shove" | "knock" | "embrace" => true,
+                "wave" | "cheer" | "dance" | "pat" | "give" | "carry" | "catch" | "throw" | "shove" | "knock" | "embrace" | "haul" => true,
                 "rise" | "settle" | "land" | "land_hard" | "bump" | "trip" | "teeter" => true,
                 // (to music and when he talks he moves with it)
                 "idle" | "blink" | "watch_l" | "watch_r" | "look_around" => self.carries || !self.talks && (music < 0.3 || self.asleep),
@@ -2458,7 +2485,7 @@ impl Pet {
             self.live.push([way * (0.7 + 0.7 * (self.cursor_speed / (9000.0 * self.k)).min(1.0)), 0.0], 1.0);
         }
         self.pointer_was = cx;
-        let act = if self.carries && matches!(self.mode, Mode::Walk { .. } | Mode::Seq) && !matches!(self.anim_name(), "throw") { Act::Carry } else { self.act() };
+        let act = if self.pushes && matches!(self.mode, Mode::Walk { .. }) { Act::Push } else if self.carries && matches!(self.mode, Mode::Walk { .. } | Mode::Seq) && !matches!(self.anim_name(), "throw") { Act::Carry } else { self.act() };
         if act == Act::Shove {
             self.aim = (self.wall_at, self.clock + 0.1);
             self.sees = (self.wall_at, self.clock + 0.3);

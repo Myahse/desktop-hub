@@ -124,6 +124,73 @@ fn wake() {
     imp::post(imp::WM_APP_WAKE);
 }
 
+/// What Momo has just pushed on the bar: (kind, which one, how hard, up is less).
+static NUDGES: std::sync::Mutex<Vec<(String, String, f32)>> = std::sync::Mutex::new(Vec::new());
+/// The app icons he and his friend play with: their places stay empty (a click there still works).
+static LENT: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+/// (never longer than this, whatever becomes of them)
+const LENT_FOR: std::time::Duration = std::time::Duration::from_secs(100);
+/// An icon whose picture he asks for, and the picture.
+static PICTURE: std::sync::Mutex<(Option<String>, Option<String>)> = std::sync::Mutex::new((None, None));
+
+/// Momo pushes something of the bar (or the island): it gives way and swings back.
+pub fn nudge(kind: &str, id: &str, push: f32) {
+    if let Ok(mut n) = NUDGES.lock() {
+        if n.len() < 16 {
+            n.push((kind.to_string(), id.to_string(), push));
+        }
+    }
+    wake();
+}
+
+pub fn lend(id: &str, on: bool) {
+    if let Ok(mut l) = LENT.lock() {
+        l.retain(|(i, _)| i != id);
+        if on && !id.is_empty() && l.len() < 4 {
+            l.push((id.to_string(), std::time::Instant::now()));
+        }
+    }
+    if !on {
+        nudge("app", id, 1.0); // (it drops into its place)
+    }
+    wake();
+}
+
+/// He and his friend want to play on the bar: it stays out until they are done (and never longer than this).
+static STAYS: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+const STAYS_FOR: std::time::Duration = std::time::Duration::from_secs(140);
+
+pub fn stay(on: bool) {
+    if let Ok(mut s) = STAYS.lock() {
+        *s = on.then(std::time::Instant::now);
+    }
+    wake();
+}
+
+fn stays() -> bool {
+    STAYS.lock().is_ok_and(|s| s.is_some_and(|t| t.elapsed() < STAYS_FOR))
+}
+
+fn lent() -> Vec<String> {
+    let Ok(mut l) = LENT.lock() else { return Vec::new() };
+    l.retain(|(_, at)| at.elapsed() < LENT_FOR);
+    l.iter().map(|(id, _)| id.clone()).collect()
+}
+
+/// The picture of an app on the bar, as it is drawn there (a data URI).
+pub fn picture(id: &str) -> Option<String> {
+    *PICTURE.lock().ok()? = (Some(id.to_string()), None);
+    wake();
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // (too big for one message: he looks for it himself)
+        if let Some(p) = PICTURE.lock().ok()?.1.take() {
+            return Some(p).filter(|p| p.len() < 60_000);
+        }
+    }
+    None
+}
+
 /// Starts the bar with desktop mode (does nothing if it is off in settings or running).
 pub fn start(app: &AppHandle) {
     if std::env::var_os("LUCENT_PROBE_NO_BAR").is_some() {
@@ -1106,6 +1173,10 @@ mod imp {
         ghost: Option<dragout::Ghost>,
         /// Pinned apps pulled out of the bar (their shortcut paths, lower case).
         removed: std::collections::HashSet<String>,
+        /// What Momo has pushed: how far it is from its place (down is more), and how fast it goes.
+        sway: HashMap<String, (f32, f32)>,
+        /// The icons he has.
+        lent: Vec<String>,
     }
 
     fn hit_key(hit: Hit) -> u8 {
@@ -1308,6 +1379,91 @@ mod imp {
             if *sent != now {
                 *sent = now;
                 crate::momo_link::search_field(now);
+            }
+        }
+
+        /// What is on the bar, for Momo: while it shows and nothing is open on it.
+        fn momo_bar(&mut self) {
+            if super::lent() != self.lent {
+                self.moving = true; // (he had it too long)
+            }
+            let s = self.scale;
+            let (left, top) = self.placed.map_or((0, 0), |p| (p.0, p.1));
+            let at = |r: &D2D_RECT_F| [left + (r.left * s) as i32, top + (r.top * s) as i32, left + (r.right * s) as i32, top + (r.bottom * s) as i32];
+            let mut all: Vec<([i32; 4], (String, String))> = Vec::new();
+            if self.visible && self.reveal > 0.99 && !self.fullscreen && self.drag_out.is_none() {
+                // (the glass itself first: its upper edge is their floor)
+                all.push(([left, top, left + self.size_px().0, top + self.size_px().1], ("glass".into(), String::new())));
+                all.extend(self.apps.iter().zip(&self.rects.apps).filter(|(a, _)| a.icon.is_some()).map(|(a, r)| (at(r), ("app".into(), a.id.clone()))));
+                all.push((at(&self.rects.start), ("start".into(), String::new())));
+                all.extend(self.rects.trash.iter().map(|r| (at(r), ("bin".into(), String::new()))));
+                all.extend(self.rects.music.iter().map(|r| (at(r), ("music".into(), String::new()))));
+                if let Some((w, h)) = self.island.as_ref().and_then(|i| i.spot()) {
+                    // (it hangs from the middle of the top)
+                    let (cx, half) = ((self.mon.left + self.mon.right) / 2, (w * s / 2.0) as i32);
+                    all.push(([cx - half, self.mon.top, cx + half, self.mon.top + (h * s) as i32], ("island".into(), String::new())));
+                }
+            }
+            let (rects, what): (Vec<_>, Vec<_>) = all.into_iter().unzip();
+            crate::momo_link::bar(&rects, &what);
+        }
+
+        /// What he pushed gives way and swings back; true while it does.
+        fn momo_step(&mut self, dt: f32) -> bool {
+            self.lent = super::lent();
+            if let Ok(mut p) = super::PICTURE.lock() {
+                if let Some(id) = p.0.take() {
+                    // (one that has none, or is gone: nothing comes)
+                    p.1 = self.apps.iter().find(|a| a.id == id).and_then(|a| a.icon.clone());
+                }
+            }
+            for (kind, id, push) in super::NUDGES.lock().map(|mut n| std::mem::take(&mut *n)).unwrap_or_default() {
+                match kind.as_str() {
+                    "app" => self.sway.entry(id).or_default().1 += if push < 0.0 { 420.0 } else { 150.0 } * push,
+                    "start" | "music" => self.sway.entry(format!("*{kind}")).or_default().1 += 130.0 * push,
+                    // something light falls in (nothing is thrown away)
+                    "bin" => {
+                        if self.trash_fx.is_none() {
+                            self.trash_fx = Some((1, Instant::now()));
+                        }
+                    }
+                    "bin_rim" => self.sway.entry("*bin".into()).or_default().1 += 130.0 * push,
+                    "island" => {
+                        if let Some(i) = self.island.as_mut() {
+                            i.pushed(push);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            self.sway.retain(|_, (x, v)| {
+                for _ in 0..4 {
+                    *v += (-520.0 * *x - 13.0 * *v) * dt / 4.0;
+                    *x += *v * dt / 4.0;
+                }
+                // (it stays on the glass)
+                *x = x.clamp(-14.0, 5.5);
+                x.abs() > 0.05 || v.abs() > 1.5
+            });
+            !self.sway.is_empty()
+        }
+
+        fn swayed(&self, what: &str) -> f32 {
+            self.sway.get(what).map_or(0.0, |s| s.0)
+        }
+
+        /// Draws one thing of the bar where Momo has pushed it.
+        fn pushed(&mut self, dc: &ID2D1DeviceContext, what: &str, paint: fn(&mut Bar, &ID2D1DeviceContext)) {
+            let y = self.swayed(what);
+            if y == 0.0 {
+                return paint(self, dc);
+            }
+            unsafe {
+                let mut base = windows_numerics::Matrix3x2::default();
+                dc.GetTransform(&mut base);
+                dc.SetTransform(&(windows_numerics::Matrix3x2::translation(0.0, y) * base));
+                paint(self, dc);
+                dc.SetTransform(&base);
             }
         }
 
@@ -1575,7 +1731,7 @@ mod imp {
             if self.intro_until.is_some_and(|t| Instant::now() < t) {
                 return false;
             }
-            !self.auto_hide
+            !self.auto_hide || super::stays()
         }
 
         fn update_visibility(&mut self) {
@@ -2039,6 +2195,9 @@ mod imp {
                 }
             }
             if self.trash_step(dt) {
+                moving = true;
+            }
+            if self.momo_step(dt) {
                 moving = true;
             }
             let others = moving;
@@ -2714,7 +2873,7 @@ mod imp {
 
         /// What sits on the glass: Start, the apps, the shelf, the bin, music, chips, clock.
         fn paint_contents(&mut self, dc: &ID2D1DeviceContext) {
-            self.paint_start(dc);
+            self.pushed(dc, "*start", Bar::paint_start);
             self.paint_apps(dc);
             if let Some(sep) = self.rects.sep {
                 if let Some(b) = self.gfx.solid(col(self.th.track)) {
@@ -2722,8 +2881,8 @@ mod imp {
                 }
             }
             self.paint_shelf(dc);
-            self.paint_trash(dc);
-            self.paint_music(dc);
+            self.pushed(dc, "*bin", Bar::paint_trash);
+            self.pushed(dc, "*music", Bar::paint_music);
             self.paint_chips(dc);
             self.paint_clock(dc);
             self.paint_line(dc);
@@ -3303,6 +3462,9 @@ mod imp {
                     // its icon is up in the air (dragout.rs)
                     continue;
                 }
+                if self.lent.contains(&self.apps[i].id) {
+                    continue; // (Momo has it)
+                }
                 let (cx, _) = center(&slot);
                 let mut s = self.apps[i].scale;
                 if self.pressed == Hit::App(i) && self.hover == Hit::App(i) {
@@ -3310,8 +3472,11 @@ mod imp {
                 }
                 let size = self.m.icon * s;
                 let grow = (self.apps[i].scale - 1.0) / (PROFILE[0] - 1.0);
-                let bottom = self.m.pad + (self.m.tile + self.m.icon) / 2.0 - 2.0 - 2.0 * grow.max(0.0);
-                let dest = rect(cx - size / 2.0, bottom - size, size, size);
+                let sway = self.swayed(&self.apps[i].id);
+                // (pushed down it gets a little flatter, too)
+                let (size, flat) = (size * (1.0 + 0.012 * sway), 0.03 * sway);
+                let bottom = self.m.pad + (self.m.tile + self.m.icon) / 2.0 - 2.0 - 2.0 * grow.max(0.0) + sway;
+                let dest = rect(cx - size / 2.0, bottom - size * (1.0 - flat), size, size * (1.0 - flat));
                 let icon = self.apps[i].icon.clone();
                 let bitmap = icon.as_deref().and_then(|uri| self.icon_bitmap(uri));
                 let minimized = self.apps[i].minimized;
@@ -3838,6 +4003,7 @@ mod imp {
                     self.follow_pointer();
                     self.idle_trim();
                     self.momo_perch();
+                        self.momo_bar();
                     // the island's timer counts down each second
                     // (the big panel opening or closing moves the island aside or back)
                     let panel = crate::notch_native::panel_is_open();
@@ -4266,6 +4432,8 @@ mod imp {
                 drag_out: None,
                 ghost,
                 removed: dragout::load_removed(&app),
+                sway: HashMap::new(),
+                lent: Vec::new(),
             };
             let target = drop::into_target(drop::DropTarget::new());
             let _ = RegisterDragDrop(hwnd, &target);

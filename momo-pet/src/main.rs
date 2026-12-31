@@ -1060,8 +1060,9 @@ fn main() {
                 ledges.extend(e.grounds());
             }
             ledges.extend(study.as_ref().and_then(|s| s.ground()));
+            friend.shelves(&mut ledges);
             let world = pet::World {
-                floor: pet::Ground::floor(wa.bottom as f32, wa.left as f32, wa.right as f32),
+                floor: pet::Ground::floor(friend.floor(wa.bottom as f32, dt), wa.left as f32, wa.right as f32),
                 ledges,
                 caret,
                 cursor: cur,

@@ -92,6 +92,7 @@ const ALL: &[(&str, f32, bool, View, f32)] = &[
     ("catch", 1.2, true, Front, 0.0),
     ("throw", 0.95, false, Front, 0.0),
     ("shove", 2.7, false, Front, 0.0),
+    ("haul", 4.8, true, Front, 0.0),
     ("knock", 2.7, false, Front, 0.0),
     ("embrace", 2.6, false, Front, 0.0),
     ("angry", 7.4, false, Front, 0.0),
