@@ -12,7 +12,8 @@ parts = {}
 for p in pieces:
     key = p['part'] if p['part'] else 'face' if p['flat'] else 'body'
     P, F = parts.setdefault(key, ([], [])); o = len(P)
-    for q, n, c, b in zip(p['P'], p['N'], p['col'], p['bones']): P.append((q, n, c, p['shine'], p['kind'], b))
+    many = len(p['P'])
+    for q, n, c, b, s, k in zip(p['P'], p['N'], p['col'], p['bones'], p.get('shines', [p['shine']] * many), p.get('kinds', [p['kind']] * many)): P.append((q, n, c, s, k, b))
     F += [tuple(i + o for i in f) for f in p['F'] if len({tuple(round(x, 5) for x in p['P'][i]) for i in f}) == 3]
 clip = lambda v, a, b: max(a, min(b, int(round(v))))
 with open(os.path.join(HERE, 'figure.bin'), 'wb') as o:

@@ -2,8 +2,9 @@
 //! afresh each frame, and on top of it what makes it look alive: breathing, blinking, looking at your
 //! pointer, and ears, hair, hem and tail that lag behind and settle by themselves.
 
+use crate::body::{Rig, Want, HAND};
 use crate::draw::Canvas;
-use crate::figure::{Figure, Joint, Shot, FEET, TOP};
+use crate::figure::{Figure, Joint, Shot, Turn, FEET, TOP};
 use crate::outfit::{self, Outfit};
 use std::f32::consts::{PI, TAU};
 
@@ -30,6 +31,12 @@ pub struct Now<'a> {
     /// peeking over an edge this high up its body: its hands lie on it
     pub edge: Option<f32>,
     pub dressed: bool,
+    /// something new over there (from its eyes, body units): it wants to see
+    pub notice: Option<(f32, f32)>,
+    /// how it feels: tired and low (-1) .. lively (+1)
+    pub mood: f32,
+    /// he stands or goes by balance (live.rs): this is how
+    pub live: Option<&'a crate::live::Live>,
 }
 
 #[derive(Clone, Copy)]
@@ -53,7 +60,79 @@ struct Bones {
     mouth: usize,
     line: usize,
     tail: [usize; 4],
+    /// how far he sits (its height)
+    sit: usize,
 }
+
+/// What the moves are written for. (His real bones: body.rs)
+const B: Bones = Bones {
+    root: 0,
+    body: 1,
+    chest: 2,
+    hem: 3,
+    head: 4,
+    ear: [5, 6],
+    lock: [7, 8],
+    hand: [9, 10],
+    foot: [11, 12],
+    fringe: 13,
+    eye: [14, 15],
+    lash: [16, 17],
+    arc: [18, 19],
+    brow: [20, 21],
+    blush: [22, 23],
+    smile: 24,
+    mouth: 25,
+    line: 26,
+    tail: [27, 28, 29, 30],
+    sit: 31,
+};
+const BONES: usize = 32;
+
+/// the shapes his screen can show, as numbered in the filmed moves: left and right on the picture
+const SHAPE: [[&str; 2]; 12] = [
+    ["+e.open.R", "+e.open.L"],
+    ["+e.arc.R", "+e.arc.L"],
+    ["+e.angry.R", "+e.angry.L"],
+    ["+e.heart.R", "+e.heart.L"],
+    ["+e.star.R", "+e.star.L"],
+    ["+e.squint.R", "+e.squint.L"],
+    ["+e.madsquint.R", "+e.madsquint.L"],
+    ["+e.spiral.R", "+e.spiral.L"],
+    ["+e.line.R", "+e.line.L"],
+    ["+e.sleep.R", "+e.sleep.L"],
+    ["+e.dot.R", "+e.dot.L"],
+    ["+e.bars.R", "+e.bars.L"],
+];
+const OPEN: u8 = 0;
+const ARC: u8 = 1;
+const ANGRY: u8 = 2;
+const HEART: u8 = 3;
+const STAR: u8 = 4;
+const SQUINT: u8 = 5;
+const SPIRAL: u8 = 7;
+const LINE: u8 = 8;
+const SLEEP: u8 = 9;
+const DOT: u8 = 10;
+const BARS: u8 = 11;
+
+/// The moves that were filmed (art/meshy): which film.
+fn film_of(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "walk" => "walk",
+        "wave" => "wave",
+        "spin" => "jump",
+        "dance" => "dance",
+        "headbang" => "rock",
+        "angry" => "mad",
+        "love" => "love",
+        "doze" => "sleepy",
+        "mantle" => "mantle",
+        _ => return None,
+    })
+}
+/// how far one round of the filmed walk takes him, in the figure's units: his feet stay where they stand
+const STEP: f32 = 1.84;
 
 #[derive(Clone)]
 struct Pose {
@@ -82,15 +161,92 @@ impl Spring {
     }
 }
 
+/// What is left of the last move while the next one has begun: how far each joint still is from where
+/// it should be, and how fast it was going. It dies away like a soft spring, so nothing stops dead and
+/// what comes last (head, hands) arrives last.
+#[derive(Clone, Copy, Default)]
+struct Rest {
+    off: [f32; 9],
+    vel: [f32; 9],
+}
+
+fn nine(j: &Joint) -> [f32; 9] {
+    let (r, l, s) = (j.rot, j.loc, j.size);
+    [r[0], r[1], r[2], l[0], l[1], l[2], s[0], s[1], s[2]]
+}
+fn joint(v: [f32; 9]) -> Joint {
+    Joint { rot: [v[0], v[1], v[2]], loc: [v[3], v[4], v[5]], size: [v[6], v[7], v[8]] }
+}
+/// the short way round
+fn wrap(a: f32) -> f32 {
+    (a + PI).rem_euclid(TAU) - PI
+}
+
+/// A small thing it does while it just stands there.
+#[derive(Clone, Copy, PartialEq)]
+enum Fidget {
+    None,
+    /// up on its toes and back
+    Toes,
+    /// hands behind its back, rocking
+    Rock,
+    /// hands together before its belly
+    Clasp,
+    /// looks down at itself, straightens its clothes
+    Tidy,
+    /// taps a foot
+    Tap,
+    /// a deep breath, shoulders up and down
+    Sigh,
+}
+
 pub struct Actor {
     fig: Figure,
+    rig: Rig,
+    /// every bone now, before the last change of film, and how far that has gone
+    body: Vec<Turn>,
+    left: Vec<Turn>,
+    fade: f32,
+    film: Option<(usize, bool)>,
+    lived: bool,
+    /// what his screen shows, what it wants to, and the wink between them
+    shape: [u8; 2],
+    wink: f32,
+    shut: f32,
     b: Bones,
     now: Pose,
     /// the move alone, before what the springs add to it
     base: Pose,
+    was_base: Pose,
+    rest: Vec<Rest>,
+    /// how quickly what is left of the last move dies away
+    snap: f32,
     from: Pose,
     name: String,
     blend: f32,
+    // how it stands, and what it feels like doing
+    weight: Spring,
+    weight_to: f32,
+    weight_at: f32,
+    fidget: (Fidget, f32, f32),
+    fidget_at: f32,
+    /// (dropped halfway, it fades)
+    fidget_on: f32,
+    // what happens to it
+    seen: (f32, f32),
+    shy: Spring,
+    perk: Spring,
+    scare_at: f32,
+    notice: ((f32, f32), f32),
+    groove: Spring,
+    groove_way: f32,
+    lean: Spring,
+    drag: [Spring; 2],
+    stretch: Spring,
+    own: [f32; 4],
+    own_was: [f32; 4],
+    speech: Spring,
+    says: f32,
     yaw: Spring,
     look: [Spring; 2],
     glance: (f32, f32),
@@ -115,7 +271,7 @@ pub struct Actor {
     with: Vec<&'static str>,
     outfit: Outfit,
     /// the pose of the last picture
-    drawn: Option<(Pose, Vec<&'static str>)>,
+    drawn: Option<(Vec<Turn>, Vec<&'static str>)>,
     /// the middle of the head on the canvas, as last drawn
     pub head: (f32, f32),
 }
@@ -135,9 +291,6 @@ fn drift(t: f32, s: f32) -> f32 {
 fn hop(p: f32) -> f32 {
     (p.fract() * PI).sin().abs()
 }
-
-/// the hands' places at rest, in the figure's units
-const HAND: [f32; 3] = [0.62, -1.32, 0.98];
 
 struct Draft<'a> {
     p: Pose,
@@ -209,10 +362,11 @@ impl Draft<'_> {
         self.size(self.b.root, 1.0 + v * 0.5, 1.0 - v, 1.0 + v * 0.5);
     }
     fn sit(&mut self, v: f32) {
-        self.mov(self.b.body, 0.0, -0.10 * v, 0.0);
+        self.p.j[self.b.sit].loc[1] = self.p.j[self.b.sit].loc[1].max(v);
         for (k, s) in [(0, -1.0), (1, 1.0)] {
-            self.mov(self.b.foot[k], s * 0.06 * v, 0.10 * v, 0.42 * v);
-            self.rot(self.b.foot[k], -0.75 * v, s * 0.22 * v, 0.0);
+            // (on the edge of the taskbar or of a window: his legs hang down in front of it)
+            self.mov(self.b.foot[k], s * 0.05 * v, -0.50 * v, 0.46 * v);
+            self.rot(self.b.foot[k], 0.14 * v, s * 0.16 * v, 0.0);
         }
     }
     fn wag(&mut self, t: f32, much: f32) {
@@ -523,6 +677,14 @@ fn act(b: &Bones, bones: usize, n: &Now, stride: f32) -> (Pose, Vec<&'static str
             p.sit(if n.name == "sit" { 1.0 } else { ease(t / 0.35) });
             p.hands(0.46, -1.50, 1.04);
             p.wag(t * 1.4, 0.05);
+            // his feet swing a little, one after the other
+            if n.name == "sit" {
+                for (k, s) in [(0, 0.0), (1, 1.9)] {
+                    let w = (t * 1.7 + s).sin() * ease(t / 0.8);
+                    p.mov(b.foot[k], 0.0, 0.015 * w, 0.075 * w);
+                    p.rot(b.foot[k], -0.16 * w, 0.0, 0.0);
+                }
+            }
         }
         "stand_up" => {
             p.sit(1.0 - ease(t / d));
@@ -1070,11 +1232,11 @@ fn act(b: &Bones, bones: usize, n: &Now, stride: f32) -> (Pose, Vec<&'static str
     (p.p, with)
 }
 
+/// The lids, and how free it is, on the way from one move to the next (the joints: `Rest`).
 fn mix(a: &Pose, b: &Pose, t: f32) -> Pose {
     let l = |x: f32, y: f32| x + (y - x) * t;
-    let v = |x: [f32; 3], y: [f32; 3]| [l(x[0], y[0]), l(x[1], y[1]), l(x[2], y[2])];
     Pose {
-        j: a.j.iter().zip(&b.j).map(|(a, b)| Joint { rot: v(a.rot, b.rot), loc: v(a.loc, b.loc), size: v(a.size, b.size) }).collect(),
+        j: b.j.clone(),
         lids: [l(a.lids[0], b.lids[0]), l(a.lids[1], b.lids[1])],
         calm: l(a.calm, b.calm),
         look: l(a.look, b.look),
@@ -1084,38 +1246,49 @@ fn mix(a: &Pose, b: &Pose, t: f32) -> Pose {
 impl Actor {
     pub fn new() -> Actor {
         let fig = Figure::load();
-        let f = |n: &str| fig.bone(n);
-        let two = |n: &str| [f(&format!("{n}.L")), f(&format!("{n}.R"))];
-        let b = Bones {
-            root: f("root"),
-            body: f("body"),
-            chest: f("chest"),
-            hem: f("hem"),
-            head: f("head"),
-            ear: two("ear"),
-            lock: two("lock"),
-            hand: two("hand"),
-            foot: two("foot"),
-            fringe: f("fringe"),
-            eye: two("eye"),
-            lash: two("lash"),
-            arc: two("arc"),
-            brow: two("brow"),
-            blush: two("blush"),
-            smile: f("smile"),
-            mouth: f("mouth"),
-            line: f("line"),
-            tail: [f("tail.1"), f("tail.2"), f("tail.3"), f("tail.4")],
-        };
-        let rest = Draft::new(&b, fig.bones.len()).p;
+        let (rig, b) = (Rig::of(&fig), B);
+        let rest = Draft::new(&b, BONES).p;
+        let none = vec![Turn::NONE; fig.bones.len()];
         Actor {
             fig,
+            rig,
+            body: none.clone(),
+            left: none,
+            fade: 1.0,
+            film: None,
+            lived: false,
+            shape: [OPEN; 2],
+            wink: 1.0,
+            shut: 0.0,
             b,
             from: rest.clone(),
             base: rest.clone(),
+            was_base: rest.clone(),
+            rest: vec![Rest::default(); rest.j.len()],
+            snap: 20.0,
             now: rest,
             name: String::new(),
             blend: 1.0,
+            weight: Spring::default(),
+            weight_to: 0.0,
+            weight_at: 1.0,
+            fidget: (Fidget::None, 0.0, 1.0),
+            fidget_at: 4.0,
+            fidget_on: 0.0,
+            says: 0.0,
+            seen: (99.0, 99.0),
+            shy: Spring::default(),
+            perk: Spring::default(),
+            scare_at: 0.0,
+            notice: ((0.0, 0.0), 0.0),
+            groove: Spring::default(),
+            groove_way: 1.0,
+            lean: Spring::default(),
+            drag: Default::default(),
+            stretch: Spring::default(),
+            own: [0.0; 4],
+            own_was: [0.0; 4],
+            speech: Spring::default(),
             yaw: Spring::default(),
             look: Default::default(),
             glance: (0.0, 0.0),
@@ -1163,12 +1336,18 @@ impl Actor {
         self.clock += dt;
         let t = self.clock;
         let b = self.b;
-        // a new move: from how it stands now into it
+        // a new move: from how it stands now, and how it was moving, into it
+        let mut fresh = false;
         if self.name != n.name {
             // (the pointer crossed over: still the same move)
             if !(self.name.starts_with("watch") && n.name.starts_with("watch")) {
                 self.from = self.base.clone();
                 self.blend = 0.0;
+                fresh = true;
+                // a breath before the big ones: down first, then off
+                if matches!(n.name, "happy" | "cheer" | "jacks" | "dance" | "tada" | "trophy" | "clap" | "wave" | "spin" | "karate" | "twist" | "hero" | "salute") {
+                    self.squash.v += 2.0;
+                }
             }
             self.name = n.name.to_string();
         }
@@ -1181,16 +1360,33 @@ impl Actor {
         let pace = if n.wall { n.speed.1.abs() } else { n.speed.0.abs() };
         self.stride += dt * match n.name {
             "run" => (pace / 1.9).clamp(1.4, 3.6),
+            "walk" if !n.wall => (pace / STEP).clamp(0.3, 2.6),
             "walk" => (pace / 1.15).clamp(0.7, 3.0),
             _ => 0.0,
         };
-        let (goal, with) = act(&b, self.fig.bones.len(), n, self.stride);
+        let (goal, with) = act(&b, BONES, n, self.stride);
         // (one thing on his head, one on his nose)
         let worn = |list: &[outfit::Item], p: &str| list.iter().any(|i| i.part == p);
         let (nose, top) = (with.iter().any(|p| worn(outfit::FACE, p)), with.iter().any(|p| worn(outfit::HEAD, p)));
         self.with = self.outfit.parts(n.dressed).into_iter().filter(|p| !(nose && worn(outfit::FACE, p) || top && worn(outfit::HEAD, p))).chain(with).collect();
-        self.base = mix(&self.from, &goal, ease(self.blend));
+        let mut base = mix(&self.from, &goal, ease(self.blend));
+        self.carry(dt, &goal, fresh.then_some(secs), n);
+        for (j, r) in base.j.iter_mut().zip(&self.rest) {
+            let mut v = nine(j);
+            for (a, b) in v.iter_mut().zip(r.off) {
+                *a += b;
+            }
+            // (never inside out, but > < are drawn upside down on purpose)
+            for k in 6..9 {
+                if j.size[k - 6] >= 0.0 {
+                    v[k] = v[k].max(0.0);
+                }
+            }
+            *j = joint(v);
+        }
+        self.was_base = std::mem::replace(&mut self.base, base);
         self.now = self.base.clone();
+        self.live(dt, n);
 
         // where it looks: at your pointer when it moves near, else about
         if t > self.glance_at {
@@ -1199,20 +1395,22 @@ impl Actor {
         }
         let far = n.pointer.0.hypot(n.pointer.1);
         let watching = n.name.starts_with("watch") || n.edge.is_some();
-        let to = if watching || (n.rested < 2.5 && far < 14.0) { ((n.pointer.0 / 6.0).clamp(-1.0, 1.0), (n.pointer.1 / 6.0).clamp(-1.0, 1.0)) } else { self.glance };
+        let to = if t < self.notice.1 { ((self.notice.0 .0 / 6.0).clamp(-1.0, 1.0), (self.notice.0 .1 / 6.0).clamp(-1.0, 1.0)) } else if watching || (n.rested < 2.5 && far < 14.0) { ((n.pointer.0 / 6.0).clamp(-1.0, 1.0), (n.pointer.1 / 6.0).clamp(-1.0, 1.0)) } else { self.glance };
         let lx = self.look[0].step(to.0, 60.0, 13.0, dt);
         let ly = self.look[1].step(to.1, 60.0, 13.0, dt);
 
         // turning round goes through the front, a little too far, and back
-        let yaw = self.yaw.step(if n.side && !n.wall { n.facing * 0.86 } else if n.wall { n.facing * 0.5 } else { 0.0 }, 90.0, 14.0, dt);
+        let yaw = self.yaw.step(if n.side && !n.wall { n.facing * 0.86 } else if n.wall { n.facing * 1.15 } else { 0.0 }, 90.0, 14.0, dt);
 
         // what the body does pushes what hangs on it
         let lp = 1.0 - (-dt / 0.05f32).exp();
         let hurry = |a: f32| (a / dt.max(0.004)).clamp(-90.0, 90.0);
         let f = (hurry(n.speed.0 - self.was.0), hurry(n.speed.1 - self.was.1));
         self.was = n.speed;
-        self.push.0 += (f.0 - self.push.0) * lp;
-        self.push.1 += (f.1 - self.push.1) * lp;
+        // (its own hops and turns as much as where it goes)
+        let own = [0, 1, 2, 3].map(|i| hurry(self.own[i] - self.own_was[i]) * 0.55);
+        self.push.0 += (f.0 + own[0] - self.push.0) * lp;
+        self.push.1 += (f.1 + own[1] - self.push.1) * lp;
         if n.landed {
             self.squash.v += 2.6;
         }
@@ -1272,11 +1470,12 @@ impl Actor {
             self.twitch_at = t + 2.2 + self.rand() * 5.0;
         }
         let j = &mut self.now.j;
-        let turn = self.yaw.v + self.look[0].v * 0.5;
+        let turn = self.yaw.v + self.look[0].v * 0.5 + self.own[2];
         let (px, py) = (self.push.0, self.push.1);
         // seen from the side, going on is forward for the body
         let (across, along) = (px * yaw.cos() + turn * 3.0, px * yaw.sin());
-        let vy = n.speed.1.clamp(-14.0, 14.0);
+        let vy = (n.speed.1 + self.own[1] * 0.8).clamp(-14.0, 14.0);
+        let across = across - self.own[3] * 3.5;
         let step = if n.side && !n.wall { (self.stride * TAU * 2.0).sin() } else { 0.0 };
         for (k, s) in [(0, -1.0), (1, 1.0)] {
             let e = self.ears[k].step((across * 0.008 - s * (py * 0.006 + vy * 0.022 + step * 0.05)).clamp(-0.7, 0.7), 130.0, 9.0, dt);
@@ -1321,39 +1520,449 @@ impl Actor {
             if p > 0.20 {
                 self.blink = -1.0;
             }
-            for l in &mut self.now.lids {
-                *l = l.max(shut.clamp(0.0, 1.0));
+            self.shut = shut.clamp(0.0, 1.0);
+        } else {
+            self.shut = 0.0;
+        }
+        self.dress(dt, n);
+    }
+
+    /// What his screen shows for this move, on the left and on the right.
+    fn screen(&self, n: &Now) -> [u8; 2] {
+        let j = &self.base.j;
+        let shut = |k: usize| self.base.lids[k] > 0.72;
+        // > <: written as a smile upside down
+        let ouch = j[self.b.arc[0]].size[1] < -0.2;
+        let glad = j[self.b.arc[0]].size[1] > 0.5;
+        let one = match n.name {
+            "love" | "hug" | "kiss" => HEART,
+            "dizzy" | "tail_chase" => SPIRAL,
+            "tada" | "trophy" | "hero" | "balloon" | "cheer" => STAR,
+            "bop" | "bop_cool" | "listen" | "guitar" | "guitar_cool" | "drum" | "robot" | "twist" => BARS,
+            "fall_scared" | "tumble" => DOT,
+            "karate" => ANGRY,
+            "sneeze" | "shiver" | "laugh" => SQUINT,
+            "wink" => return if shut(1) { [OPEN, ARC] } else { [OPEN; 2] },
+            "sleep" | "lie_down" | "wake" if shut(0) => SLEEP,
+            _ if ouch => SQUINT,
+            _ if shut(0) => LINE,
+            _ if glad => ARC,
+            _ => OPEN,
+        };
+        [one; 2]
+    }
+
+    /// All of it on his real body: filmed moves as they were filmed, the others worked out.
+    fn dress(&mut self, dt: f32, n: &Now) {
+        let b = self.b;
+        let t = self.clock;
+        let film = film_of(n.name).filter(|_| !(n.wall || n.edge.is_some() || n.live.is_some())).and_then(|f| self.fig.clip(f)).map(|c| (c, n.facing < 0.0 && matches!(n.name, "walk" | "mantle")));
+        if film != self.film || self.lived != n.live.is_some() {
+            self.lived = n.live.is_some();
+            self.left.clone_from(&self.body);
+            self.fade = 0.0;
+            self.film = film;
+            if n.name == "mantle" {
+                // (his place jumps to where he will stand: the film knows how far from it he starts)
+                if let Some((c, m)) = film {
+                    let mut at = self.body.clone();
+                    self.fig.film(c, 0.0, false, m, &mut at);
+                    self.left[self.rig.root()] = at[self.rig.root()];
+                }
             }
         }
-        // the lashes go down with the lids
-        for k in 0..2 {
-            let e = self.now.j[b.eye[k]];
-            let l = &mut self.now.j[b.lash[k]];
-            l.loc = [e.loc[0], e.loc[1] - self.now.lids[k] * 0.45, 0.0];
+        self.fade = (self.fade + dt / 0.26).min(1.0);
+        self.with.retain(|p| !p.starts_with("+e."));
+        let mut out = std::mem::take(&mut self.body);
+        if let Some(l) = n.live {
+            l.pose(&self.rig, &mut out);
+            self.shape = [[OPEN, DOT, SQUINT, SPIRAL][l.face() as usize]; 2];
+            self.wink = 1.0;
+        } else if let Some((c, turned)) = film {
+            let round = n.name == "walk";
+            self.shape = self.fig.film(c, if round { self.stride } else { n.t }, round, turned, &mut out);
+            if round {
+                let r = self.rig.root();
+                out[r] = Turn::of(&Joint { rot: [0.0, self.now.j[b.root].rot[1] / 0.86 * 1.03, 0.0], ..Default::default() }, [0.0, FEET, 0.0]);
+                // (a wink every now and then, also on the way)
+                if self.shut > 0.5 {
+                    self.shape = [LINE; 2];
+                }
+            }
+            self.wink = 1.0;
+            if self.shape[0] == BARS {
+                self.rig.bars(t, 1.0, &mut out);
+            }
+        } else {
+            let j = &self.now.j;
+            let turned = |v: usize| Joint { rot: j[v].rot, ..Default::default() };
+            // (a hood's strings only hang: less than hair would swing)
+            let cord = |v: usize| Joint { rot: [(-j[v].rot[0] * 0.8).clamp(-0.5, 0.1), 0.0, (j[v].rot[2] * 0.8).clamp(-0.4, 0.4)], ..Default::default() };
+            let ear = |v: usize| Joint { rot: j[v].rot.map(|r| r.clamp(-0.55, 0.55)), ..Default::default() };
+            let want = Want {
+                root: j[b.root],
+                body: j[b.body],
+                chest: j[b.chest],
+                head: j[b.head],
+                ear: b.ear.map(ear),
+                cord: b.lock.map(cord),
+                hand: b.hand.map(|h| Joint { loc: j[h].loc, ..turned(h) }),
+                foot: b.foot.map(|f| Joint { loc: j[f].loc, ..turned(f) }),
+                sit: j[b.sit].loc[1],
+                busy: self.with.iter().any(|p| matches!(*p, "+guitar" | "+book" | "+laptop" | "+pad" | "+heart" | "+trophy" | "+cup" | "+bamboo" | "+lens")) || n.edge.is_some(),
+            };
+            self.rig.pose(&want, &mut out);
+            // his screen: a new shape comes with a wink
+            let shape = self.screen(n);
+            if shape != self.shape && self.wink >= 1.0 {
+                self.wink = 0.0;
+            }
+            if self.wink < 1.0 {
+                let was = self.wink;
+                self.wink += dt / 0.24;
+                if was < 0.3 && self.wink >= 0.3 {
+                    self.shape = shape;
+                }
+            }
+            let w = self.wink.min(1.0);
+            let wink = if w < 0.3 { 1.0 - w / 0.3 } else { let u = (w - 0.3) / 0.7; ease(u * 1.6) * (1.0 + 0.22 * (PI * u).sin()) };
+            // (he has no mouth: his eyes say it)
+            let say = j[b.mouth].size[1].clamp(0.0, 1.25);
+            let (mut loc, mut size) = ([(0.0, 0.0); 2], [(1.0, 1.0); 2]);
+            for k in 0..2 {
+                let e = &j[b.eye[k]];
+                let up = j[b.brow[k]].loc[1];
+                loc[k] = (e.loc[0] * 1.7, e.loc[1] * 1.6 + up * 0.35);
+                let lid = if self.shape[k] == OPEN { self.now.lids[k].max(self.shut) } else { self.shut };
+                let big = 1.0 + 0.16 * say + 0.5 * up.clamp(-0.1, 0.14);
+                let tall = big * (1.0 - lid) * wink;
+                size[k] = (big.sqrt() * (1.0 + 0.16 * lid), tall.max(0.09));
+            }
+            let turn = match self.shape[0] {
+                SPIRAL => -t * 6.0,
+                STAR => 0.16 * (t * 3.0).sin(),
+                _ => 0.0,
+            };
+            let beat = if self.shape[0] == HEART { 0.16 * (-(t * 1.5).fract() * 5.0).exp() } else { 0.0 };
+            let size = size.map(|s| (s.0 * (1.0 + beat), s.1 * (1.0 + beat)));
+            self.rig.eyes(loc, size, turn, &mut out);
+            if self.shape[0] == BARS {
+                self.rig.bars(t, 1.0, &mut out);
+            }
+            if n.name == "cry" {
+                self.rig.tears(n.t, &mut out);
+                self.with.extend(["+e.tear.R", "+e.tear.L"]);
+            }
+        }
+        if self.fade < 1.0 {
+            let k = ease(self.fade);
+            self.rig.between(&self.left, &mut out, k);
+        }
+        self.body = out;
+        self.with.extend([SHAPE[self.shape[0] as usize][0], SHAPE[self.shape[1] as usize][1]]);
+    }
+
+    /// Going fast enough that every picture counts?
+    pub fn quick(&self) -> bool {
+        self.blend < 1.0 && !matches!(self.name.as_str(), "idle" | "sit" | "sleep") || self.own[0].hypot(self.own[1]) > 1.2 || self.own[2].abs() > 2.5
+    }
+
+    /// What is left of the last move, a moment later. `fresh`: a new move has just begun, and how
+    /// quickly it wants to be there.
+    fn carry(&mut self, dt: f32, goal: &Pose, fresh: Option<f32>, n: &Now) {
+        let b = self.b;
+        if let Some(secs) = fresh {
+            self.snap = 4.6 / secs;
+            // how fast the new move itself starts
+            let soon = act(&b, BONES, &Now { t: n.t + 0.016, ..*n }, self.stride).0;
+            let h = dt.max(0.004);
+            for (i, r) in self.rest.iter_mut().enumerate() {
+                let (is, was, to, next) = (nine(&self.base.j[i]), nine(&self.was_base.j[i]), nine(&goal.j[i]), nine(&soon.j[i]));
+                for k in 0..9 {
+                    let turn = |a: f32| if k < 3 { wrap(a) } else { a };
+                    let most = if k < 3 { 9.0 } else { 6.0 };
+                    r.off[k] = turn(is[k] - to[k]);
+                    r.vel[k] = (turn(is[k] - was[k]) / h - (next[k] - to[k]) / 0.016).clamp(-most, most);
+                }
+            }
+        }
+        for (i, r) in self.rest.iter_mut().enumerate() {
+            // the hips lead, the head follows, the hands come last and swing a little past
+            let (pace, soft) = if i == b.root || i == b.body || b.foot.contains(&i) {
+                (1.15, 0.92)
+            } else if i == b.chest {
+                (1.0, 0.82)
+            } else if i == b.head {
+                (0.86, 0.70)
+            } else if b.hand.contains(&i) {
+                (0.80, 0.62)
+            } else if b.tail.contains(&i) || b.ear.contains(&i) {
+                (0.60, 0.55)
+            } else {
+                (1.3, 1.0)
+            };
+            let w = self.snap * pace;
+            let steps = (dt * w / 0.25).ceil().max(1.0);
+            let h = dt / steps;
+            for k in 0..9 {
+                if r.off[k].abs() + r.vel[k].abs() < 1e-4 {
+                    (r.off[k], r.vel[k]) = (0.0, 0.0);
+                    continue;
+                }
+                // (sizes don't bounce: a mouth or an eye would flicker)
+                let c = if k < 6 { soft } else { 1.0 };
+                for _ in 0..steps as usize {
+                    r.vel[k] += (-w * w * r.off[k] - 2.0 * c * w * r.vel[k]) * h;
+                    r.off[k] += r.vel[k] * h;
+                }
+            }
+        }
+    }
+
+    /// What it does without being told: how it stands, what startles or draws it, the music in its hips.
+    fn live(&mut self, dt: f32, n: &Now) {
+        let (t, b) = (self.clock, self.b);
+        // how its own body moves, on top of where it goes: hops, sways, turns, tilts
+        let of = |p: &Pose| {
+            let (r, y) = (&p.j[b.root], &p.j[b.body]);
+            [r.loc[0] + y.loc[0], r.loc[1] + y.loc[1], r.rot[1] + y.rot[1], y.rot[2] + p.j[b.chest].rot[2] + p.j[b.head].rot[2] * 0.5]
+        };
+        let (is, was) = (of(&self.base), of(&self.was_base));
+        self.own_was = self.own;
+        let k = 1.0 - (-dt / 0.03f32).exp();
+        for i in 0..4 {
+            let d = if i >= 2 { wrap(is[i] - was[i]) } else { is[i] - was[i] };
+            let most = [6.0, 6.0, 9.0, 6.0][i];
+            self.own[i] += ((d / dt.max(0.004)).clamp(-most, most) - self.own[i]) * k;
+        }
+
+        let standing = matches!(n.name, "idle" | "watch_l" | "watch_r" | "blink") && n.edge.is_none() && !n.wall;
+        let free = self.now.calm.min(1.0) * if standing { 1.0 } else { 0.0 };
+
+        // the weight on one leg, then the other
+        if t > self.weight_at {
+            let r = self.rand();
+            self.weight_to = if r < 0.25 { 0.0 } else { (0.6 + 0.4 * self.rand()) * if self.weight_to > 0.0 || r < 0.4 { -1.0 } else { 1.0 } };
+            self.weight_at = t + 2.4 + self.rand() * 4.5;
+        }
+        let w = self.weight.step(self.weight_to * free, 26.0, 7.0, dt);
+
+        // the small things
+        if t > self.fidget_at {
+            self.fidget_at = t + 5.0 + self.rand() * 9.0 * (1.4 - n.mood.clamp(-1.0, 1.0) * 0.6);
+            if standing && !n.talking {
+                let all: &[Fidget] = if n.mood < -0.3 { &[Fidget::Sigh, Fidget::Clasp, Fidget::Rock] } else { &[Fidget::Toes, Fidget::Rock, Fidget::Clasp, Fidget::Tidy, Fidget::Tap, Fidget::Sigh] };
+                let f = all[((self.rand() * all.len() as f32) as usize).min(all.len() - 1)];
+                self.fidget = (f, t, match f {
+                    Fidget::Toes => 1.1,
+                    Fidget::Sigh => 2.2,
+                    Fidget::Tidy => 2.4,
+                    _ => 3.4,
+                });
+            }
+        }
+
+        // the pointer: rushing at it, or coming gently near
+        let far = n.pointer.0.hypot(n.pointer.1);
+        let d = (n.pointer.0 - self.seen.0, n.pointer.1 - self.seen.1);
+        let rush = (d.0.hypot(d.1) / dt.max(0.004)).min(200.0);
+        let nearer = far < self.seen.0.hypot(self.seen.1);
+        self.seen = n.pointer;
+        let awake = self.now.look > 0.3 && !matches!(n.name, "held" | "air" | "leap" | "tumble" | "fall_scared");
+        if awake && nearer && far < 3.4 && rush > 38.0 && n.rested < 0.5 && t > self.scare_at {
+            // off, away from it
+            self.shy.v += if n.pointer.0 >= 0.0 { -5.5 } else { 5.5 };
+            self.perk.v += 9.0;
+            self.squash.v -= 1.3;
+            self.scare_at = t + 6.0;
+        }
+        let friend = awake && far < 3.2 && rush < 14.0 && n.rested < 4.0;
+        let shy = self.shy.step(0.0, 60.0, 9.0, dt).clamp(-0.5, 0.5);
+        if let Some(at) = n.notice {
+            self.notice = (at, t + 1.5);
+            self.perk.v += 5.0;
+        }
+        let perk = self.perk.step(if friend { 0.55 } else if t < self.notice.1 { 0.35 } else { 0.0 }, 70.0, 10.0, dt).clamp(-0.3, 1.0) * self.now.look.min(1.0);
+
+        // the music goes through all of it, a side to each beat
+        if n.beat {
+            self.groove_way = -self.groove_way;
+        }
+        let dancing = n.beat || self.groove.v.abs() > 0.2;
+        let g = self.groove.step(if dancing && standing { self.groove_way } else { 0.0 }, 48.0, 8.5, dt);
+
+        // off it goes: it leans in; it stops: it tips on, and back
+        let ahead = if n.side && !n.wall { n.speed.0 * n.facing } else { 0.0 };
+        let lean = self.lean.step((ahead * 0.035).clamp(-0.15, 0.26), 85.0, 8.0, dt);
+
+        // hands and feet trail behind when it is swung about or falls
+        let loose = matches!(n.name, "held" | "air" | "leap" | "tumble" | "fall_scared") as u8 as f32;
+        let dx = self.drag[0].step((-n.speed.0 * 0.045 * loose).clamp(-0.55, 0.55), 75.0, 6.5, dt);
+        let dy = self.drag[1].step((-n.speed.1 * 0.035 * loose).clamp(-0.45, 0.45), 75.0, 6.5, dt);
+
+        // long when it goes up or down fast, short when it comes to a stop
+        let long = self.stretch.step((self.own[1].abs() * 0.028).min(0.10), 180.0, 14.0, dt).clamp(-0.08, 0.12);
+
+        // speaking with the hands
+        let word = if n.talking { (t * 3.1).sin() * (t * 1.27 + 1.0).sin() + 0.35 * (t * 5.3).sin() } else { 0.0 };
+        let s = self.speech.step(word, 60.0, 11.0, dt);
+        let to = if !n.talking { 0.0 } else if standing { 1.0 } else { 0.35 };
+        self.says += (to - self.says) * (1.0 - (-dt * 7.0f32).exp());
+        let says = self.says;
+
+        let low = (-n.mood).clamp(0.0, 1.0) * free;
+        let j = &mut self.now.j;
+        let mut hand = [[0.0f32; 3]; 2]; // outwards, up, forward
+
+        let r = &mut j[b.root];
+        r.size = [r.size[0] * (1.0 - long * 0.5), r.size[1] * (1.0 + long), r.size[2] * (1.0 - long * 0.5)];
+        // hips over the leg that stands, shoulders and head against it
+        let y = &mut j[b.body];
+        y.loc[0] += 0.085 * w + 0.075 * g + shy * 0.5;
+        y.loc[1] -= 0.012 * w.abs() + 0.05 * low;
+        y.rot[2] += 0.050 * w + 0.055 * g - shy * 0.30;
+        y.rot[1] += 0.10 * w;
+        y.rot[0] += lean + 0.05 * low;
+        j[b.chest].rot[2] -= 0.075 * w + 0.03 * g;
+        j[b.chest].loc[1] += 0.035 * perk;
+        let h = &mut j[b.head];
+        h.rot[2] += 0.045 * w - 0.10 * g - shy * 0.10;
+        h.rot[0] += -lean * 0.7 + 0.13 * low - 0.05 * perk + 0.05 * s * says;
+        h.rot[1] += 0.06 * s * says;
+        h.loc[2] += 0.04 * perk;
+        // the free foot: heel up, turned out
+        for (k, q) in [(0, -1.0f32), (1, 1.0)] {
+            let up = (-q * w).max(0.0);
+            j[b.foot[k]].rot[0] += 0.16 * up;
+            j[b.foot[k]].rot[1] += q * 0.20 * up;
+            j[b.foot[k]].loc[1] += 0.035 * up + 0.05 * (-q * g).max(0.0);
+            j[b.foot[k]].loc[0] += dx * 0.5;
+            j[b.foot[k]].loc[1] += dy * 0.4;
+            j[b.ear[k]].rot[2] += q * 0.3 * (0.8 * perk - 0.6 * low);
+            j[b.brow[k]].loc[1] += 0.07 * perk + 0.03 * s.max(0.0) * says;
+            let e = 1.0 + 0.10 * perk.max(0.0);
+            j[b.eye[k]].size[0] *= e;
+            j[b.eye[k]].size[1] *= e;
+            hand[k][1] += -0.06 * q * w - 0.10 * q * g;
+            hand[k][0] += 0.05 * (q * w).max(0.0);
+            // one hand, then the other
+            let m = (s * q).max(0.0) * says;
+            hand[k][0] += 0.22 * m + 0.05 * says;
+            hand[k][1] += 0.42 * m + 0.10 * says;
+            hand[k][2] += 0.10 * m;
+        }
+        for k in b.blush {
+            j[k].size[0] *= 1.0 + 0.35 * perk.max(0.0);
+            j[k].size[1] *= 1.0 + 0.35 * perk.max(0.0);
+        }
+
+        let (f, from, secs) = self.fidget;
+        let p = t - from;
+        self.fidget_on = (self.fidget_on + if standing && !n.talking { dt / 0.2 } else { -dt / 0.2 }).clamp(0.0, 1.0);
+        if p > secs || self.fidget_on <= 0.0 {
+            self.fidget.0 = Fidget::None;
+        } else if f != Fidget::None {
+            let on = ease(self.fidget_on);
+            let e = env(p, secs, 0.35, 0.40) * on;
+            match f {
+                Fidget::Toes => {
+                    j[b.root].loc[1] += 0.07 * e;
+                    for k in 0..2 {
+                        j[b.foot[k]].rot[0] += 0.30 * e;
+                        hand[k][0] += 0.10 * e;
+                        hand[k][2] -= 0.12 * e;
+                    }
+                    j[b.head].rot[0] -= 0.08 * e;
+                }
+                Fidget::Rock => {
+                    let s = (p * 3.4).sin() * e;
+                    j[b.body].rot[0] += 0.07 * s;
+                    j[b.head].rot[0] -= 0.05 * s;
+                    j[b.head].rot[2] += 0.07 * e;
+                    for k in 0..2 {
+                        hand[k][0] += 0.02 * e;
+                        hand[k][1] -= 0.10 * e;
+                        hand[k][2] -= 0.75 * e;
+                        j[b.foot[k]].rot[0] += 0.14 * s;
+                    }
+                }
+                Fidget::Clasp => {
+                    for h in &mut hand {
+                        h[0] -= 0.34 * e;
+                        h[1] += (0.08 + 0.02 * (p * 5.0).sin()) * e;
+                        h[2] += 0.12 * e;
+                    }
+                    j[b.head].rot[2] -= 0.08 * e;
+                }
+                Fidget::Tidy => {
+                    let s = (p * 9.0).sin() * e;
+                    j[b.head].rot[0] += 0.24 * e;
+                    j[b.body].rot[0] += 0.05 * e;
+                    for (k, h) in hand.iter_mut().enumerate() {
+                        h[0] += -0.10 * e;
+                        h[1] += (0.05 + if k == 0 { 0.07 } else { -0.07 } * s) * e;
+                        h[2] += 0.06 * e;
+                    }
+                }
+                Fidget::Tap => {
+                    j[b.foot[1]].rot[0] -= 0.30 * (p * 9.0).sin().max(0.0) * e;
+                    j[b.head].rot[2] += 0.05 * (p * 4.5).sin() * e;
+                }
+                Fidget::Sigh => {
+                    let up = env(p, 1.2, 0.7, 0.45) * on;
+                    let down = env(p - 0.9, 1.3, 0.35, 0.7) * on;
+                    j[b.chest].loc[1] += 0.055 * up - 0.03 * down;
+                    j[b.head].rot[0] += -0.09 * up + 0.12 * down;
+                    for h in &mut hand {
+                        h[1] += 0.10 * up - 0.06 * down;
+                        h[0] += 0.05 * up;
+                    }
+                }
+                Fidget::None => {}
+            }
+        }
+        for (k, q) in [(0, -1.0), (1, 1.0)] {
+            let l = &mut j[b.hand[k]].loc;
+            *l = [l[0] + q * hand[k][0] + dx, l[1] + hand[k][1] + dy, l[2] + hand[k][2]];
         }
     }
 
     /// Has it moved enough since the last picture to be seen? `px`: screen pixels to a body unit.
     pub fn moved(&self, px: f32) -> bool {
-        let Some((was, with)) = &self.drawn else { return true };
-        if *with != self.with || self.now.lids.iter().zip(was.lids).any(|(a, b)| (a - b).abs() > 0.06) {
-            return true;
+        self.far(px) > 0.6
+    }
+
+    /// How many screen pixels the part of it that moved most has moved since the last picture.
+    pub fn far(&self, px: f32) -> f32 {
+        let Some((was, with)) = &self.drawn else { return f32::MAX };
+        if *with != self.with {
+            return f32::MAX;
         }
-        self.now.j.iter().zip(&was.j).enumerate().any(|(i, (a, b))| {
-            // (turning the whole body moves the ears far)
-            let arm = if i == self.b.root || i == self.b.body { 2.6 } else { 1.2 };
-            (0..3).any(|k| {
-                let d = ((a.rot[k] - b.rot[k]).abs() * arm).max((a.loc[k] - b.loc[k]).abs()).max((a.size[k] - b.size[k]).abs() * arm);
-                d * px > 0.6
-            })
-        })
+        self.body.iter().zip(was).enumerate().map(|(i, (a, b))| {
+            // (turning the whole body moves the ears far; how far a bone's own places move)
+            let (arm, at) = (self.rig.arm_of(i), self.fig.bones[i].pivot);
+            let (p, q) = (a.at(at), b.at(at));
+            let place = (0..3).map(|k| (p[k] - q[k]).abs()).fold(0.0, f32::max);
+            let turn = (0..3).flat_map(|r| (0..3).map(move |c| (r, c))).map(|(r, c)| (a.m[r][c] - b.m[r][c]).abs()).fold(0.0, f32::max);
+            place.max(turn * arm) * px
+        }).fold(0.0, f32::max)
+    }
+
+    /// Drawn as he moves by balance (live.rs).
+    pub fn balanced(&mut self, l: &crate::live::Live, canvas: &mut Canvas, at: (f32, f32), tall: f32) {
+        let mut body = std::mem::take(&mut self.body);
+        l.pose(&self.rig, &mut body);
+        self.body = body;
+        let shape = SHAPE[[OPEN, DOT, SQUINT, SPIRAL][l.face() as usize] as usize];
+        self.with.clear();
+        self.with.extend(shape);
+        self.draw(canvas, at, tall, false, 0.0);
     }
 
     /// `at`: where its feet are on the canvas, or (held) the top of its head. `tall`: feet to hood.
     pub fn draw(&mut self, canvas: &mut Canvas, at: (f32, f32), tall: f32, held: bool, roll: f32) {
         let s = Shot {
-            joints: &self.now.j,
-            lids: self.now.lids,
+            turns: &self.body,
             with: &self.with,
             pivot: (0.0, if held { TOP } else { FEET }),
             at,
@@ -1361,7 +1970,7 @@ impl Actor {
             roll,
         };
         self.fig.draw(&s, canvas);
-        self.drawn = Some((self.now.clone(), self.with.clone()));
-        self.head = self.fig.spot(self.b.head, [0.0, TOP, 0.0], &s);
+        self.drawn = Some((self.body.clone(), self.with.clone()));
+        self.head = self.fig.spot(self.rig.head(), [0.0, TOP, 0.0], &s);
     }
 }

@@ -1,4 +1,4 @@
-//! Momo's brain and body. A baby red panda with a personality of his own (curious, playful,
+//! Momo's brain and body. A little cat in a hoodie with a personality of his own (curious, playful,
 //! shy, lazy, cuddly: rolled once, then remembered between runs), moods (energy, boredom,
 //! affection) and goals (go somewhere, then do something there).
 //!
@@ -18,6 +18,8 @@
 //! Knows nothing about Windows.
 
 use crate::anim::{Anim, View};
+use crate::figure::{FEET, TOP};
+use crate::live::{Ask, Live};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
@@ -73,6 +75,7 @@ impl Ground {
     }
 }
 
+#[derive(Clone)]
 pub struct World {
     pub floor: Ground,
     /// every window top he could stand on
@@ -365,6 +368,18 @@ pub struct Pet {
     fidgeted: &'static str,
     /// just touched the ground
     pub landed: bool,
+    /// his body as it keeps its balance (live.rs): used while he stands, goes, jumps or falls over
+    live: Live,
+    lives: bool,
+    /// the move it was last told about
+    told: usize,
+    /// how big his clothes make him, and is he talking (main.rs)
+    pub scale: f32,
+    pub talks: bool,
+    /// something new over there: he looks, until then
+    sees: ((f32, f32), f32),
+    shoved: f32,
+    pointer_was: f32,
 }
 
 impl Pet {
@@ -443,9 +458,24 @@ impl Pet {
             scene: false,
             fidgeted: "",
             landed: false,
+            live: Live::new(0.0, seed as u32),
+            lives: false,
+            told: usize::MAX,
+            scale: 1.0,
+            talks: false,
+            sees: ((0.0, 0.0), 0.0),
+            shoved: -9.0,
+            pointer_was: x,
         };
         p.set_anim("air");
         p
+    }
+
+    /// the same dice every time
+    #[cfg(test)]
+    pub fn seed(&mut self, n: u64) {
+        self.rng = n * 7919 + 1;
+        self.live = Live::new(0.0, n as u32 * 577 + 1);
     }
 
     fn find(&self, name: &str) -> Option<usize> {
@@ -524,7 +554,7 @@ impl Pet {
         if self.hiding() {
             self.come_out();
         } else {
-            let steps: Vec<(&'static str, f32)> = v.iter().map(|&a| (a, if matches!(a, "float" | "robot" | "twist" | "headbang" | "drum" | "jacks" | "balloon" | "gamepad" | "doze") { 4.0 } else { 0.0 })).collect();
+            let steps: Vec<(&'static str, f32)> = v.iter().map(|&a| (a, if matches!(a, "float" | "robot" | "twist" | "drum" | "jacks" | "balloon" | "gamepad") { 4.0 } else { 0.0 })).collect();
             self.play(&steps);
         }
     }
@@ -1625,6 +1655,65 @@ impl Pet {
         }
     }
 
+    /// The same with how long each takes (0: once).
+    pub fn game_steps(&mut self, steps: &[(&'static str, f32)]) {
+        self.there = false;
+        self.goal = None;
+        if self.on_ground() && !self.hiding() {
+            self.doing = true;
+            self.plan(steps.iter().map(|&(a, t)| if t > 0.0 { for_(a, t) } else { once(a) }).collect());
+        }
+    }
+
+    /// He runs there (or only walks), wherever he was going to before.
+    pub fn game_run(&mut self, x: f32, fast: bool) {
+        if let Some(p) = &mut self.pending_walk {
+            (p.0, p.1) = (x, fast);
+        } else if let Mode::Walk { target, run, .. } = &mut self.mode {
+            *target = x;
+            let new = *run != fast;
+            *run = fast;
+            if new {
+                self.set_anim(if fast { "run" } else { "walk" });
+            }
+        } else if self.mode == Mode::Seq && self.on_ground() && !(self.lives && self.live.is_down()) {
+            self.walk(x, true, false);
+        }
+    }
+
+    /// Over the one who runs after him.
+    pub fn game_leap(&mut self, way: f32) {
+        if self.on_ground() && matches!(self.mode, Mode::Walk { .. } | Mode::Seq) && !(self.lives && self.live.is_down()) {
+            self.facing = way;
+            self.pending_walk = None;
+            self.hop(way * 640.0 * self.k, -1150.0 * self.k, true);
+        }
+    }
+
+    /// He stands there with nothing left to do.
+    pub fn waits(&self) -> bool {
+        self.mode == Mode::Seq && self.on_ground() && self.goal.is_none() && self.queue.is_empty() && matches!(self.anim_name(), "idle" | "settle")
+    }
+
+    /// He looks over there for a moment.
+    pub fn looks_at(&mut self, x: f32, y: f32) {
+        self.sees = ((x, y), self.clock + 0.3);
+        if self.mode == Mode::Seq && self.on_ground() && (x - self.x).abs() > 20.0 * self.k {
+            self.facing = (x - self.x).signum();
+        }
+    }
+
+    /// Out of his hiding place, found or not.
+    pub fn game_out(&mut self) {
+        self.come_out();
+    }
+
+    /// The game is over for him, but he has something else to do already.
+    pub fn game_off(&mut self) {
+        self.game = false;
+        self.pace = 1.0;
+    }
+
     pub fn game_pace(&mut self, p: f32) {
         self.pace = p;
     }
@@ -1862,7 +1951,15 @@ impl Pet {
                                 }
                             }
                         } else if (dx.abs() > 2.0 || dy.abs() > 2.0) && self.mode == Mode::Seq && !self.asleep && self.anim_name() != "teeter" && !self.busy {
-                            self.plan(vec![for_("teeter", 0.7)]); // wobbles while the window moves
+                            // (the ground goes one way, he the other)
+                            if self.lives && !self.live.is_down() {
+                                if self.clock - self.shoved > 0.5 {
+                                    self.shoved = self.clock;
+                                    self.live.push([(-dx / (6.0 * k)).clamp(-0.9, 0.9), 0.0], 1.0);
+                                }
+                            } else if !self.lives {
+                                self.plan(vec![for_("teeter", 0.7)]); // wobbles while the window moves
+                            }
                         }
                     }
                     self.y = n.y;
@@ -1947,7 +2044,13 @@ impl Pet {
         }
         self.bob = (self.bob - dt * 7.0).max(0.0);
 
+        // (he fell over: first he gets up)
+        let lies = self.lives && self.live.is_down() && matches!(self.mode, Mode::Seq | Mode::Walk { .. } | Mode::Crouch { .. });
+        if lies {
+            self.t = 0.0;
+        }
         match self.mode {
+            _ if lies => {}
             Mode::Held => {
                 let mut vx = 0.0;
                 if let (Some(a), Some(b)) = (self.drag_hist.first(), self.drag_hist.last()) {
@@ -1968,16 +2071,6 @@ impl Pet {
             Mode::Hide { id, until } => self.update_hide(w, dt, id, until),
             Mode::Seq => {
                 self.swing.step(0.0, 60.0, 9.0, dt);
-                // (sweeping: to and fro)
-                if self.scene && self.anim_name() == "walk" {
-                    if let Some(g) = self.on {
-                        self.x += self.facing * 60.0 * k * dt;
-                        if self.x < g.x0 + 50.0 * k || self.x > g.x1 - 50.0 * k {
-                            self.facing = if self.x < g.mid() { 1.0 } else { -1.0 };
-                            self.x = self.x.clamp(g.x0, g.x1);
-                        }
-                    }
-                }
                 // "watch" = look at the pointer, on whichever side it is
                 if self.anim_name().starts_with("watch") {
                     let right = cx > self.x; // watch frames are never mirrored
@@ -2004,29 +2097,141 @@ impl Pet {
             }
         }
         self.squash.step(0.0, 210.0, 11.0, dt);
+        self.balance(anims, w, dt);
+    }
+
+    // ------------------------------------------------------------ his balance (live.rs)
+
+    /// Does his body move by balance now? (Sitting, dancing, climbing and the like are played.)
+    fn living(&self, music: f32) -> bool {
+        match self.mode {
+            Mode::Walk { .. } | Mode::Crouch { .. } | Mode::Climb { latched: false, .. } => true,
+            Mode::Fall => matches!(self.fall, FallKind::Air | FallKind::Leap),
+            Mode::Held | Mode::Hide { .. } | Mode::Climb { .. } => false,
+            Mode::Seq => match self.anim_name() {
+                _ if self.lives && self.live.is_down() => true,
+                "walk" => self.scene,
+                "rise" | "settle" | "land" | "land_hard" | "bump" | "trip" | "teeter" => true,
+                // (to music and when he talks he moves with it)
+                "idle" | "blink" | "watch_l" | "watch_r" | "look_around" => !self.talks && (music < 0.3 || self.asleep),
+                _ => false,
+            },
+        }
+    }
+
+    pub fn live(&self) -> Option<&Live> {
+        self.lives.then_some(&self.live)
+    }
+
+    /// Moves his body on, and him with it where his feet take him.
+    fn balance(&mut self, anims: &[Anim], w: &World, dt: f32) {
+        if w.fg_changed || w.page_changed {
+            if let Some(g) = w.fg.and_then(|id| w.ledges.iter().find(|g| g.id == id)) {
+                self.sees = ((g.mid(), g.y), self.clock + 1.5);
+            }
+        }
+        let on = self.living(w.music);
+        let was = std::mem::replace(&mut self.lives, on);
+        if !on {
+            self.told = usize::MAX;
+            return;
+        }
+        // screen pixels to one of his own sizes
+        let px = (anims[self.anim].grab.1.abs() * self.scale / (TOP - FEET)).max(1.0);
+        let x = self.x / px;
+        if !was {
+            self.live.stand(x);
+        }
+        self.live.shift(x - self.live.at[0]);
+        if let Some(g) = self.on {
+            // (a narrow perch is as wide as he needs)
+            let (mid, half) = (g.mid() / px, ((g.x1 - g.x0) * 0.5 / px).max(1.3));
+            self.live.floor = [mid - half, mid + half];
+        } else {
+            self.live.floor = [-1e6, 1e6];
+        }
+        let new = self.told != self.anim;
+        self.told = self.anim;
+        let mut ask = Ask::default();
+        let (cx, cy) = w.cursor;
+        match self.mode {
+            Mode::Walk { target, run, chase } => ask = Ask { to: Some(if chase { cx } else { target } / px), run, look: None },
+            Mode::Crouch { .. } => self.live.crouch(),
+            Mode::Climb { .. } if self.anim_name() == "crouch" => self.live.crouch(),
+            Mode::Climb { side, .. } => self.live.fly([0.0, -self.vy / px], side),
+            Mode::Fall => self.live.fly([self.vx / px, -self.vy / px], if self.vx.abs() > 60.0 * self.k { self.vx.signum() } else { 0.0 }),
+            _ => {
+                let hard = self.anim_name() == "land_hard";
+                self.live.touch(hard);
+                match self.anim_name() {
+                    "land_hard" | "trip" if new && !self.live.is_down() => self.live.fall([self.facing, 0.0]),
+                    "bump" if new => self.live.push([-1.0 * self.facing, 0.0], 1.0),
+                    "teeter" if new => self.live.push([0.55 * self.facing, 0.0], 1.0),
+                    // (sweeping: to and fro)
+                    "walk" => {
+                        if let Some(g) = self.on {
+                            let m = 50.0 * self.k;
+                            let to = if self.facing > 0.0 { g.x1 - m } else { g.x0 + m };
+                            if (to - self.x) * self.facing < 30.0 * self.k {
+                                self.facing = -self.facing;
+                            }
+                            ask.to = Some(to / px);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // what he looks at: something new, your pointer when it moves near him, or whatever he likes
+        let at = |x: f32, y: f32| [x / px, (self.y - y) / px];
+        let near = (cx - self.x).hypot(cy - self.y + self.body * 0.7) < 14.0 * px;
+        ask.look = if self.clock < self.sees.1 {
+            Some(at(self.sees.0 .0, self.sees.0 .1))
+        } else if self.anim_name() == "look_around" {
+            // one way, the other way, and up
+            let q = self.t * 0.75;
+            Some([x + 4.0 * (q * std::f32::consts::TAU * 0.5).sin().clamp(-0.6, 0.6) / 0.6, 3.1 + 0.7 * (q * 2.1).sin()])
+        } else if self.anim_name().starts_with("watch") || w.user_idle < 2.5 && near && !matches!(self.mode, Mode::Walk { .. }) {
+            Some(at(cx, cy))
+        } else {
+            None
+        };
+        // the pointer runs into him: he feels it
+        let hit = (cx - self.x).abs() < self.body * 0.30 && cy < self.y && cy > self.y - self.body * 0.8;
+        if hit && self.cursor_speed > 2600.0 * self.k && self.mode == Mode::Seq && !self.busy && self.on.is_some_and(|g| g.id >= 0) && self.clock - self.shoved > 5.0 {
+            self.shoved = self.clock;
+            let way = (cx - self.pointer_was).signum();
+            self.live.push([way * (0.7 + 0.7 * (self.cursor_speed / (9000.0 * self.k)).min(1.0)), 0.0], 1.0);
+        }
+        self.pointer_was = cx;
+        self.live.update(dt, &ask);
+        if self.on.is_some() {
+            self.x = self.live.at[0] * px;
+        }
     }
 
     fn update_walk(&mut self, anims: &[Anim], w: &World, dt: f32, target: f32, run: bool, chase: bool) {
         let k = self.k;
-        let a = &anims[self.anim];
-        let speed = if a.speed > 0.0 { a.speed } else { 55.0 * k } * if self.busy { 1.7 } else { 1.0 };
         let (cx, _) = w.cursor;
         let target = if chase { cx } else { target };
         let dir = if target < self.x { -1.0 } else { 1.0 };
-        self.facing = dir;
-        self.x += dir * speed * dt;
+        if (target - self.x).abs() > 20.0 * k {
+            self.facing = dir;
+        }
+        let dir = self.facing;
         let g = self.on.unwrap_or(w.floor);
 
         // clumsy baby: trips now and then (more when running)
-        let trip_rate = if run { 0.05 } else { 0.01 };
+        let trip_rate = if self.game { 0.015 } else if run { 0.05 } else { 0.01 };
         if self.goal.is_none() && self.chance(trip_rate * dt) {
             self.plan(vec![once("trip"), for_("idle", 0.6)]);
             return;
         }
-        let edge_l = g.x0 + 12.0 * k;
-        let edge_r = g.x1 - 12.0 * k;
-        if (dir < 0.0 && self.x <= edge_l) || (dir > 0.0 && self.x >= edge_r) {
-            self.x = self.x.clamp(edge_l.min(edge_r), edge_r.max(edge_l));
+        // (his body has come to a stop: there, or as near the edge as he dares. Never on his way for ever)
+        let _ = anims;
+        let rests = self.lives && self.t > 0.1 && self.live.arrived() || self.t > 30.0;
+        let m = 45.0 * k;
+        if rests && !chase && ((dir < 0.0 && self.x <= g.x0 + m && target < self.x - 12.0 * k) || (dir > 0.0 && self.x >= g.x1 - m && target > self.x + 12.0 * k)) {
             if !self.queue.is_empty() {
                 self.mode = Mode::Seq; // going somewhere: this edge is where the next leg starts
                 self.next_step();
@@ -2040,10 +2245,6 @@ impl Pet {
                     self.facing = -dir;
                 }
                 self.plan(s);
-            } else if run {
-                self.x -= dir * 6.0 * k;
-                self.facing = -dir;
-                self.plan(vec![once("bump"), for_("idle", 0.5)]); // bonk!
             } else {
                 self.facing = -dir;
                 self.plan(vec![once("look_around")]);
@@ -2061,8 +2262,7 @@ impl Pet {
             }
             return;
         }
-        if (target - self.x) * dir <= 0.0 {
-            self.x = target;
+        if rests {
             if self.queue.is_empty() {
                 if self.goal.is_some() {
                     self.mode = Mode::Seq;
@@ -2087,7 +2287,7 @@ impl Pet {
             self.start_fall(0.0, 0.0, FallKind::Scared); // the window went away under his paws
             return;
         };
-        self.x = wx - side * 2.0;
+        self.x += (wx - side * 2.0 - self.x) * if latched { 1.0 } else { 1.0 - (-dt / 0.05).exp() };
         self.facing = side;
         if !latched {
             // crouch, then spring up to where the window's side starts
@@ -2247,7 +2447,7 @@ impl Pet {
         self.vy = 0.0;
         let going = self.goal.is_some();
         let mut s = if hard && !going {
-            vec![once("land_hard"), once("dizzy"), once("stand_up")]
+            vec![once("land_hard"), for_("idle", 0.6)]
         } else {
             vec![once("land")]
         };
@@ -2331,5 +2531,57 @@ mod tests {
         let (alone, with_you) = (asleep(&anims, true), asleep(&anims, false));
         println!("asleep: alone {alone:.2}, with somebody {with_you:.2}");
         assert!(alone > 0.7 && with_you < 0.5 && alone > with_you, "{alone} {with_you}");
+    }
+
+    /// Ten different days on a busy desktop: he gets where he goes, never jumps from one place to
+    /// another, never hangs, and his place is always a number.
+    #[test]
+    fn his_feet_take_him_everywhere() {
+        let anims = crate::anim::all(130.0);
+        let (mut worst, mut long, mut why) = (0.0f32, 0.0f32, std::collections::BTreeMap::<String, u32>::new());
+        let (mut walks, mut falls, mut on_window) = (0, 0, 0);
+        for day in 0..10u64 {
+            let mut p = Pet::new(&anims, 150.0, 1.0, 900.0, 990.0, Soul::roll(day * 977 + 3));
+            p.seed(day);
+            let (dt, mut going, mut down) = (1.0 / 60.0, 0.0f32, false);
+            let mut win = 600.0f32;
+            for i in 0..60 * 240u32 {
+                let t = i as f32 * dt;
+                if (i / 60) % 40 == 7 {
+                    win += if (i / 2400) % 2 == 0 { 3.0 } else { -3.0 };
+                }
+                let g = |y: f32, x0: f32, x1: f32, id| Ground { y, x0, x1, id, kind: Spot::Window, bottom: y + 260.0, wall_l: Some(x0), wall_r: Some(x1) };
+                let s = (t * 0.37 + day as f32).sin();
+                let w = World {
+                    floor: Ground::floor(1000.0, 0.0, 1900.0), ledges: vec![g(720.0, win, win + 420.0, 5), g(430.0, 1300.0, 1800.0, 6), g(860.0, 120.0, 150.0, 8)],
+                    caret: None, cursor: (950.0 + 900.0 * s, 940.0), user_idle: 5.0, night: false, music: 0.0, beat: false, music_at: None, video: false,
+                    typing: 0.0, typing_in: None, sent: false, message: (i % 3000 == 2999).then_some(6), fg: Some(5), fg_changed: i % 1700 == 0, page_changed: false, music_app: None, perch_new: false, perching: false,
+                };
+                if i % 1500 == 1400 { p.command(["walk_to", "jump", "wave", "drop"][(i / 1500) as usize % 4], Some(100.0 + 170.0 * day as f32)); }
+                if i % 4000 == 3900 { p.pick_up(&anims, (p.x, p.y - 100.0)); }
+                if p.is_held() {
+                    let q = (i % 4000 - 3899) as f32;
+                    p.drag(&anims, (p.grab_at.0 + if q > 30.0 { 24.0 } else { 0.0 }, p.grab_at.1 - 4.0));
+                    if q > 38.0 { p.release(); }
+                }
+                let (x, mode, name) = (p.x, p.mode, p.anim_name().to_string());
+                p.update(&anims, &w, dt);
+                assert!(p.x.is_finite() && p.y.is_finite());
+                let ground = p.on_ground() && p.lives && !p.landed && !matches!(mode, Mode::Climb { .. } | Mode::Held | Mode::Hide { .. });
+                let d = (p.x - x).abs();
+                if ground && d > 7.0 {
+                    *why.entry(format!("{name} {mode:?}").chars().take(24).collect()).or_default() += 1;
+                }
+                if ground { worst = worst.max(d); }
+                going = if matches!(p.mode, Mode::Walk { chase: false, .. }) { going + dt } else { 0.0 };
+                long = long.max(going);
+                walks += u32::from(matches!(p.mode, Mode::Walk { .. }) && !matches!(mode, Mode::Walk { .. }));
+                falls += u32::from(p.live.is_down() && p.lives && !down);
+                down = p.live.is_down() && p.lives;
+                on_window += u32::from(p.on.is_some_and(|g| g.id > 0));
+            }
+        }
+        println!("{walks} walks, the longest {long:.1} s, {falls} falls, {:.0} % on windows; {worst:.1} px at most in one picture {why:?}", on_window as f32 / 1440.0);
+        assert!(walks > 60 && long < 29.0 && worst < 14.0 && falls > 3 && on_window > 3000);
     }
 }

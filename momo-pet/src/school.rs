@@ -284,7 +284,7 @@ fn hour(secs: f32) {
 /// His test: always the same games, on ways he never practises on, so that one day compares with another.
 fn test(b: &mut Book, tracks: &[practice::Track]) {
     let k = Knobs::now();
-    let all: Option<Vec<(bool, u32)>> = (0..TEST).map(|i| may().then(|| practice::game(&tracks[i as usize % tracks.len()], rules::TESTS + i, k))).collect();
+    let all = play_all(TEST, |i| practice::game(&tracks[i as usize % tracks.len()], rules::TESTS + i, k));
     let (Some(v), Some(d)) = (all, b.days.last_mut()) else { return };
     d.test = Some((TEST, v.iter().filter(|g| g.0).count() as u32, v.iter().map(|g| g.1).sum::<u32>() as f32 / TEST as f32));
     write(b);
@@ -328,6 +328,40 @@ pub fn look(fr: bool) -> Look {
     Look { doing, told: NOW.load(Ordering::SeqCst), days: b.days, tried: b.tried, kept: b.kept, words: b.words, rules: Knobs::now().rules.said(fr), goal: will::goal(fr) }
 }
 
+/// Is he at it now?
+pub fn at_it() -> bool {
+    BUSY.load(Ordering::Relaxed)
+}
+
+/// These games, one after the other; with a friend at home and nobody at the PC they play them side by side,
+/// and get through twice as many. None: he had to stop.
+fn play_all<T: Send>(n: u32, game: impl Fn(u32) -> T + Sync) -> Option<Vec<T>> {
+    let two = crate::friend::home() && brain::IDLE_SECS.load(Ordering::Relaxed) > 60;
+    side_by_side(n, two, game)
+}
+
+fn side_by_side<T: Send>(n: u32, two: bool, game: impl Fn(u32) -> T + Sync) -> Option<Vec<T>> {
+    let one = |from: u32, to: u32| (from..to).map(|i| may().then(|| game(i))).collect::<Option<Vec<T>>>();
+    if n < 2 || !two {
+        return one(0, n);
+    }
+    std::thread::scope(|s| {
+        let other = s.spawn(|| {
+            unsafe {
+                use windows::Win32::System::Threading::*;
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+            }
+            one(n / 2, n)
+        });
+        let mine = one(0, n / 2);
+        let his = other.join().ok().flatten();
+        mine.zip(his).map(|(mut a, b)| {
+            a.extend(b);
+            a
+        })
+    })
+}
+
 /// "Train now" and "Stop" in his room.
 pub fn train(on: bool) {
     NOW.store(on, Ordering::SeqCst);
@@ -368,24 +402,28 @@ fn games(b: &mut Book, tracks: &[practice::Track]) -> bool {
     };
     let now = Knobs::now();
     let mut s = rules::survey();
-    for _ in 0..LOOKS {
-        if !may() {
+    for _ in 0..LOOKS / 10 {
+        // (half of them at the pace he loses most)
+        let ten: Vec<_> = (0..10).map(|_| (s.next(now, &mut roll), if roll(2) == 0 { roll(600_000) } else { roll(150_000) * 4 + weakest(&b.paces) })).collect();
+        let Some(got) = play_all(10, |i| {
+            let ((_, k), seed) = &ten[i as usize];
+            practice::game(&tracks[*seed as usize / 4 % tracks.len()], *seed, *k)
+        }) else {
             rules::surveyed(s);
             return false;
+        };
+        // (what one of them sees, both know)
+        for (((v, _), seed), game) in ten.iter().zip(got) {
+            s.saw(v, game);
+            let p = &mut b.paces[*seed as usize % 4];
+            *p = (p.0 * 0.995 + game.0 as u8 as f32, p.1 * 0.995 + 1.0);
+            b.games += 1;
         }
-        // (half of them at the pace he loses most)
-        let (v, k) = s.next(now, &mut roll);
-        let seed = if roll(2) == 0 { roll(600_000) } else { roll(150_000) * 4 + weakest(&b.paces) };
-        let game = practice::game(&tracks[seed as usize / 4 % tracks.len()], seed, k);
-        s.saw(&v, game);
-        let p = &mut b.paces[seed as usize % 4];
-        *p = (p.0 * 0.995 + game.0 as u8 as f32, p.1 * 0.995 + 1.0);
-        b.games += 1;
     }
     let idea = if s.ready() { s.idea(now) } else { None };
     rules::surveyed(s);
     let Some(idea) = idea else { return true };
-    let tried = rules::examine(&mut roll, |seed, n| (0..n).map(|i| may().then(|| rules::both(tracks, seed, i, now, idea))).collect());
+    let tried = rules::examine(&mut roll, |seed, n| play_all(n, |i| rules::both(tracks, seed, i, now, idea)));
     let Some(tried) = tried else {
         // (you came back in the middle of it: the same idea another time)
         rules::again();
@@ -420,7 +458,7 @@ fn better(b: &mut Book, idea: Knobs, v: &[rules::Pair]) {
 fn regrets(b: &mut Book, tracks: &[practice::Track]) {
     let Some(old) = rules::before().filter(|_| b.checked != today()) else { return };
     let (now, seed) = (Knobs::now(), (crate::notes::now() as u32).wrapping_mul(7919) % 600_000);
-    let all: Option<Vec<rules::Pair>> = (0..160).map(|i| may().then(|| rules::both(tracks, seed, i, old, now))).collect();
+    let all = play_all(160, |i| rules::both(tracks, seed, i, old, now));
     let Some(v) = all else { return };
     b.checked = today();
     b.games += 320;
@@ -593,6 +631,18 @@ mod tests {
             k = k.turned((n >> 8) as usize % 10, if n >> 20 & 1 == 0 { 1.3 } else { 0.7 });
             assert_eq!(k, k.sane());
         }
+    }
+
+    /// The two of them play the same games as he does alone, and it comes to the same.
+    #[test]
+    fn two_learn_as_one() {
+        NOW.store(true, Ordering::SeqCst);
+        let tracks = practice::made_up(0..4);
+        let play = |two| side_by_side(12, two, |i| practice::game(&tracks[i as usize % 4], 900 + i, Knobs::made()));
+        let (t0, one) = (Instant::now(), play(false));
+        let (t1, two) = (Instant::now(), play(true));
+        println!("alone {:.2} s, together {:.2} s", (t1 - t0).as_secs_f32(), t1.elapsed().as_secs_f32());
+        assert!(one.is_some() && one == two);
     }
 
     #[test]

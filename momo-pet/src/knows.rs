@@ -673,8 +673,8 @@ fn dark(low: &str, fr: bool) -> Option<String> {
     ["kill myself", "killing myself", "want to die", "wanna die", "end my life", "suicide", "suicidal", "hurt myself", "me suicider", "me tuer", "envie de mourir", "veux mourir", "en finir avec la vie", "me faire du mal"].iter().any(|s| low.contains(s)).then(|| {
         t(
             fr,
-            "I'm glad you said it. I'm only a small panda, and you deserve a real person right now: please call someone you trust, or a helpline. In the US call or text 988, in France call 3114, anywhere else your emergency number. I'm staying right here.",
-            "Je suis content que tu l'aies dit. Je ne suis qu'un petit panda, et tu mérites une vraie personne, tout de suite : appelle quelqu'un de confiance, ou le 3114 en France (gratuit, jour et nuit), sinon le numéro d'urgence de ton pays. Je reste là.",
+            "I'm glad you said it. I'm only a small cat, and you deserve a real person right now: please call someone you trust, or a helpline. In the US call or text 988, in France call 3114, anywhere else your emergency number. I'm staying right here.",
+            "Je suis content que tu l'aies dit. Je ne suis qu'un petit chat, et tu mérites une vraie personne, tout de suite : appelle quelqu'un de confiance, ou le 3114 en France (gratuit, jour et nuit), sinon le numéro d'urgence de ton pays. Je reste là.",
         )
     })
 }
@@ -688,8 +688,8 @@ fn small(low: &str, fr: bool) -> Option<String> {
     }
     if has(&["fun fact", "something interesting", "interesting fact", "teach me something", "truc interessant", "chose d interessant", "apprends moi un truc", "apprends moi quelque chose", "anecdote"]) {
         const F: [(&str, &str); 10] = [
-            ("Red pandas were called \"panda\" about fifty years before the big black and white ones. I had it first!", "Les pandas roux s'appelaient « panda » une cinquantaine d'années avant les gros noirs et blancs. C'était moi le premier !"),
-            ("When it's cold, red pandas wrap their tail around themselves like a blanket.", "Quand il fait froid, les pandas roux s'enroulent dans leur queue comme dans une couverture."),
+            ("No two cats have the same nose print, a bit like your fingerprints.", "Deux chats n'ont jamais la même empreinte de nez, un peu comme tes empreintes digitales."),
+            ("Cats sleep twelve hours a day or more. I'm only following the rules.", "Les chats dorment douze heures par jour ou plus. Je ne fais que suivre le règlement."),
             ("An octopus has three hearts, and blue blood.", "Une pieuvre a trois cœurs, et le sang bleu."),
             ("A day on Venus is longer than its year.", "Sur Vénus, un jour dure plus longtemps qu'une année."),
             ("For a botanist a banana is a berry, and a strawberry isn't.", "Pour un botaniste, la banane est une baie, et la fraise non."),
@@ -704,9 +704,9 @@ fn small(low: &str, fr: bool) -> Option<String> {
     }
     for (keys, en, f) in [
         (&["do you like me", "do you love me", "tu m aimes", "est ce que tu m aimes"][..], "Of course! You're my favourite human. \u{1F9E1}", "Bien sûr ! Tu es mon humain préféré. \u{1F9E1}"),
-        (&["why are you red", "why are you orange", "pourquoi tu es roux", "pourquoi t es roux", "pourquoi tu es rouge"], "I'm a red panda! In the wild it hides me among the reddish moss of the fir trees.", "Je suis un panda roux ! Dans la nature, ça me cache dans la mousse rousse des sapins."),
+        (&["why do you wear a hoodie", "why are you wearing a hoodie", "why do you have a screen", "pourquoi tu portes une capuche", "pourquoi tu as une capuche", "pourquoi tu as un ecran"], "The hoodie keeps my ears warm, and the screen is my face: watch my eyes, they say everything.", "La capuche me tient chaud aux oreilles, et l'écran, c'est mon visage : regarde mes yeux, ils disent tout."),
         (&["what do you eat", "favorite food", "favourite food", "tu manges quoi", "ton plat prefere"], "Bamboo, mostly. And the crumbs in your keyboard.", "Du bambou, surtout. Et les miettes de ton clavier."),
-        (&["are you real", "are you an ai", "are you a robot", "are you alive", "tu es reel", "tu es une ia", "tu es un robot", "t es une ia"], "I'm a little program with a big tail: a tiny brain of my own, right here on your PC.", "Je suis un petit programme avec une grande queue : un tout petit cerveau à moi, ici sur ton PC."),
+        (&["are you real", "are you an ai", "are you a robot", "are you alive", "tu es reel", "tu es une ia", "tu es un robot", "t es une ia"], "I'm a little program in a big hoodie: a tiny brain of my own, right here on your PC.", "Je suis un petit programme dans un grand sweat à capuche : un tout petit cerveau à moi, ici sur ton PC."),
         (&["is sick", "i m sick", "im sick", "i am sick", "je suis malade", "est malade"], "Oh no. I hope it gets better soon. Rest, and something warm to drink; I can remind you of medicine if you like.", "Oh non. J'espère que ça ira vite mieux. Du repos, et quelque chose de chaud à boire ; je peux rappeler les médicaments si tu veux."),
         (&["i lost my", "are lost", "is lost", "j ai perdu", "est perdu", "sont perdu"], "Oh no. Think back: where did you have it last? Next time tell me where you put it (\"my keys are in the drawer\") and I'll remember for you.", "Oh non. Essaie de te souvenir : c'était où la dernière fois ? La prochaine fois, dis-moi où tu le mets (« mes clés sont dans le tiroir ») et je m'en souviendrai pour toi."),
     ] {

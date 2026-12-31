@@ -363,6 +363,150 @@ piece('+heart', *grid(36, 12, heart(0.46), True), lambda p, i: mix(hexc(0xF2456B
 piece('+trophy', *tube(lambda v: MID + V3((0, -0.36 + 0.92 * v, 0.02)), lambda v: 0.0 if v in (0, 1) else 0.20 if v < 0.12 else 0.06 if v < 0.36 else 0.10 + 0.22 * step(0.36, 0.7, v), 20, 26), GOLD, 'chest', 235)
 for s in (-1, 1): piece('+trophy', *tube(lambda v: MID + V3((s * (0.28 + 0.15 * sin(pi * v)), 0.06 + 0.36 * v, 0.02)), lambda v: 0.035, 6, 12), GOLD, 'chest', 235)
 
+# ---------- whole outfits: '+suit.x' is the body's, '+top.x' what is on the head (a hood, a helmet, or his own hair) ----------
+for p in PIECES:
+    if p['part'] is None and p['name'] in ('bell', 'belly', 'under', 'ruff', 'leaf', 'sleeve', 'mitt', 'cuff', 'bean', 'boot'): p['part'] = '+suit.panda'
+    if p['part'] is None and p['name'] in ('hood', 'trim', 'brow spot', 'cheek'): p['part'] = '+top.hood'
+OUT = lambda m: V3((m.x, 0, m.z))
+def star(R, r=0.45, n=5): return lambda a: R * (1 - (1 - r) * abs(((a / tau * n) % 1) * 2 - 1))
+class Suit:
+    """a garment turned about him: prof = [(y, radius)...] from the neck down; everything on it follows its surface"""
+    def __init__(s, name, prof, wave=0.0, n=9, deep=0.90): s.part, s.prof, s.wave, s.n, s.deep = '+suit.' + name, prof, wave, n, deep
+    def r(s, y):
+        p = s.prof
+        for (y0, r0), (y1, r1) in zip(p, p[1:]):
+            if y >= y1: t = max(0, min(1, (y0 - y) / (y0 - y1))); t = t * t * (3 - 2 * t); return r0 + (r1 - r0) * t
+        return p[-1][1]
+    def at(s, a, y, lift=0.0):
+        k = max(0, min(1, (s.prof[0][0] - y) / (s.prof[0][0] - s.prof[-1][0]))); r = s.r(y) + s.wave * step(0.4, 1, k) * sin(s.n * a + 0.6) + lift; return V3((r * sin(a), y, r * cos(a) * s.deep))
+    def body(s, col, nv=20, kind=0, shine=25, nu=54):
+        y0, y1 = s.prof[0][0], s.prof[-1][0]; piece('cloth', *grid(nu, nv, lambda u, v: s.at(tau * u, y1 + (y0 - y1) * v), True), col, bell_w, shine, part=s.part, kind=kind)
+        piece('cloth', *grid(24, 1, lambda u, v: s.at(tau * u, y1) * (1 - v) + V3((0, y1 * v, 0)), True), COCOA, bell_w, 10, part=s.part, way=lambda m: V3((0, -1, 0)))
+    def decal(s, a0, y0, edge, col, kind=0, shine=30, nu=30, nv=3, turn=0.0, lift=0.016, side=None):
+        """`edge`(angle): how far its outline is from its middle"""
+        def f(u, v): a = tau * u; d = edge(a) * v; x, y = d * cos(a + turn), d * sin(a + turn); return s.at(a0 + x / max(0.2, s.r(y0)), y0 + y, lift - 0.012 * v ** 6)
+        piece('cloth', *grid(nu, nv, f), col, bell_w, shine, part=s.part, kind=kind, way=OUT)
+    def band(s, y, h, col, kind=0, shine=30, thick=0.03):
+        piece('cloth', *tube(lambda v: s.at(tau * v, y, thick * 0.3), lambda v: h, 8, 54, thick / h, lambda p: V3((p.x, 0, p.z))), col, bell_w, shine, part=s.part, kind=kind)
+    def arms(s, col, r0=0.17, r1=0.22, kind=0, cuff=None, cuffkind=0, cr=0.055, shine=25, stop=1.0):
+        for q, k in ((-1, 'L'), (1, 'R')):
+            h = BONES['hand.' + k][1]; path = bezier((q * 0.52, -0.98, 0.18), (q * 0.98, -1.28, 0.50), h + V3((q * 0.10, 0.02, -0.16))); w = lambda p, i, k=k: [(step(0, 1, i // 12 / 8), 'hand.' + k), (1 - step(0, 1, i // 12 / 8), 'chest')]
+            piece('cloth', *tube(path, lambda v: r0 + (r1 - r0) * v, 12, 8), col, w, shine, part=s.part, kind=kind)
+            if cuff:
+                # (you don't see through an empty sleeve)
+                piece('cloth', *ball(h + V3((q * 0.09, 0.02, -0.14)), (r1 * 0.90, r1 * 0.90, r1 * 0.40), 14, 8, turned(ry=-q * 0.6)), mix(col if isinstance(col, tuple) else col(h, 0), INK, 0.45), 'hand.' + k, 10, part=s.part, kind=kind)
+                side = V3((q * 0.6, 0.1, -0.8)).normalized().cross(V3((0, 1, 0))).normalized(); R = r1 * 0.94
+                piece('cloth', *tube(lambda v: h + V3((q * 0.09, 0.02, -0.14)) + side * (R * cos(tau * v)) + V3((0, R * sin(tau * v), 0)), lambda v: cr, 6, 18), cuff, 'hand.' + k, shine, part=s.part, kind=cuffkind)
+    def hands(s, col=SKIN, kind=FACE, r=0.185, shine=30):
+        for q, k in ((-1, 'L'), (1, 'R')):
+            h = BONES['hand.' + k][1]; piece('cloth', *ball(h, (r, r * 0.95, r * 0.92), 16, 10, turned(rz=q * 0.15)), col, 'hand.' + k, shine, part=s.part, kind=kind)
+            piece('cloth', *ball(h + V3((-q * r * 0.72, r * 0.52, 0.04)), (r * 0.40, r * 0.52, r * 0.42), 10, 8, turned(rz=q * 0.6)), col, 'hand.' + k, shine, part=s.part, kind=kind)
+    def legs(s, col, r=0.17, kind=0, top=-1.62):
+        for q, k in ((-1, 'L'), (1, 'R')):
+            piece('cloth', *tube(bezier((q * 0.34, top, 0.05), (q * 0.40, -1.85, 0.12), (q * 0.42, -2.05, 0.24)), lambda v: r, 12, 6), col, lambda p, i, k=k: [(i // 12 / 6, 'foot.' + k), (1 - i // 12 / 6, 'body')], 25, part=s.part, kind=kind)
+    def shoes(s, col, sole=WHITE, kind=0, solekind=0, shine=60, toe=None, fat=1.0):
+        for q, k in ((-1, 'L'), (1, 'R')):
+            f = V3((q * 0.42, -2.01, 0.50)); T = turned(ry=q * 0.16)
+            piece('cloth', *ball(f, (0.28 * fat, 0.21 * fat, 0.40 * fat), 16, 10, T), col, 'foot.' + k, shine, part=s.part, kind=kind)
+            piece('cloth', *ball(f + V3((0, -0.115, 0.01)), (0.30 * fat, 0.085, 0.425 * fat), 16, 6, T), sole, 'foot.' + k, 30, part=s.part, kind=solekind)
+            if toe: piece('cloth', *ball(f + T @ V3((0, -0.01, 0.20)), (0.215 * fat, 0.155 * fat, 0.235 * fat), 14, 8, T), toe, 'foot.' + k, shine, part=s.part)
+    def add(s, PF, col, bones='chest', shine=60, kind=0, way=None): piece('cloth', *PF, col, bones, shine, part=s.part, kind=kind, way=way)
+def shade(a, b, lo, hi, k=1.0): return lambda p, i: mix(a, b, k * step(lo, hi, p.y))
+STEEL, STEELD, NAVY, NAVYD = hexc(0xC6CEDC), hexc(0x7C879C), hexc(0x33477E), hexc(0x222F58)
+
+# his own hair, when there is no hood: a full round head of it, in locks
+def nape(u, v):
+    # (open under the chin, and tucked in under the fringe)
+    a = tau * u; r = rim(a) + 0.02 + 1.15 * step(-0.15, -0.85, sin(a)); th = r + (pi - r) * v; p = hood_at(a, th, 0.80 + 0.085 * step(0.0, 0.16, v)); g = 1 + 0.030 * abs(sin(7 * a + 1.3 * v)) ** 0.7 * step(0.0, 0.25, v) * step(1.0, 0.8, v); return DC + (p - DC) * g
+piece('hair', *grid(70, 22, nape, True), lambda p, i: mix(mix(HAIR, HAIRL, 0.45 * step(0.5, 1.5, p.y)), HAIRD, 0.45 * step(0.1, -0.8, p.y) + 0.22 * (1 - abs(sin(7 * tau * (i % 70) / 70)) ** 0.5)), 'head', 70, part='+top.hair')
+for i in range(11):
+    a = pi + (i - 5) * 0.40; o = random.random() * 0.12; e = V3((1.20 * sin(a), 0.10, -0.08 + 1.10 * cos(a)))
+    n0 = len(PIECES); lock(bezier(V3((e.x * 0.62, 1.12, e.z * 0.62)), V3((e.x * 1.06, 0.72, e.z * 1.06)), e * 1.06 + V3((0, 0.05, 0)), e * 1.02 + V3((0, -0.42, 0)), V3((e.x * (0.86 + o), -0.78 - o, e.z * (0.86 + o)))), 0.27, 'head', 8, 10, 0.55, 0.04 * (i % 3))
+    for p in PIECES[n0:]: p['part'] = '+top.hair'
+
+# (the locks round his face: the same under a hood, a helmet or free, but shaded by what is there)
+for p in [p for p in PIECES if p['part'] is None and p['name'] == 'hair']:
+    p['part'] = '+top.hood'; PIECES += [dict(p, part='+top.' + n) for n in ('hair', 'astro', 'knight')]
+
+# a hoodie, shorts and trainers
+J = Suit('hoodie', [(-0.60, 0.44), (-0.95, 0.72), (-1.45, 0.90), (-1.66, 0.86), (-1.74, 0.76)], 0.012, 7); JC, JD = hexc(0x4F8FD6), hexc(0x35649F)
+SH = Suit('hoodie', [(-1.55, 0.70), (-1.75, 0.80), (-1.90, 0.80)], 0.0); SH.body(shade(NAVY, NAVYD, -1.7, -1.9), 6)
+J.body(shade(JC, JD, -1.2, -1.75, 0.5), kind=CLOTH); J.band(-1.68, 0.075, JD, CLOTH, thick=0.05); J.arms(shade(JC, JD, -1.0, -1.4, 0.4), 0.19, 0.24, CLOTH, JD, CLOTH, 0.06); J.hands(); J.legs(SKIN, 0.15, FACE, -1.72); J.shoes(WHITE, hexc(0xE9EDF5), toe=hexc(0xE9EDF5))
+for q, k in ((-1, 'L'), (1, 'R')): J.add(ball(V3((q * 0.42, -1.93, 0.40)), (0.16, 0.10, 0.20), 12, 8), JC, 'foot.' + k, 60, CLOTH)
+J.decal(0, -1.38, lambda a: 1 / max(abs(cos(a)) / 0.40, abs(sin(a)) / 0.17, 0.62 * (abs(cos(a)) / 0.40 + abs(sin(a)) / 0.17)), mix(JC, JD, 0.55), CLOTH)
+J.add(tube(lambda v: V3((0.66 * sin(tau * v), -0.66 + 0.10 * cos(tau * v + pi), 0.64 * cos(tau * v) - 0.02)), lambda v: 0.13 + 0.13 * max(0, -cos(tau * v)), 10, 44, 0.9), JD, 'chest', 25, CLOTH)
+for q in (-1, 1): J.add(tube(bezier((q * 0.17, -0.74, 0.70), (q * 0.20, -0.90, 0.86), (q * 0.17, -1.14, 0.88)), lambda v: 0.022 if v < 0.9 else 0.034, 6, 10), WHITE, 'chest', 40)
+
+# a wizard
+W = Suit('wizard', [(-0.60, 0.42), (-0.95, 0.60), (-1.35, 0.72), (-2.08, 1.10)], 0.035, 8); WC, WD = hexc(0x5B45B8), hexc(0x37287C)
+W.body(shade(WC, WD, -1.0, -2.0, 0.7), kind=CLOTH); W.arms(shade(WC, WD, -1.0, -1.4, 0.5), 0.17, 0.27, CLOTH, GOLD, 0, 0.05, 60); W.hands(); W.shoes(hexc(0x6B4037), COCOA); W.band(-2.02, 0.045, GOLD, shine=150); W.band(-1.34, 0.06, hexc(0x7A4A2B), thick=0.05); W.decal(0, -1.34, lambda a: 0.115 / max(abs(cos(a)), abs(sin(a))), GOLD, 0, 200, lift=0.075)
+for a, y, r in ((-0.55, -1.68, 0.13), (0.50, -1.80, 0.10), (0.12, -1.62, 0.075), (-0.10, -1.90, 0.08), (1.20, -1.62, 0.11), (-1.25, -1.86, 0.10), (2.3, -1.70, 0.13), (-2.4, -1.75, 0.12), (3.1, -1.5, 0.10), (3.0, -1.88, 0.09)): W.decal(a, y, star(r), GOLD, 0, 150, 40, 3, 0.3)
+W.add(tube(lambda v: V3((0.62 * sin(tau * v), -0.68 - 0.10 * abs(cos(tau * v / 2)) ** 4, 0.60 * cos(tau * v) + 0.03)), lambda v: 0.15, 10, 44, 0.8), WD, 'chest', 25, CLOTH); W.add(ball((0, -0.84, 0.76), (0.10, 0.10, 0.06), 14, 8), hexc(0x6FE0E8), 'chest', 250)
+HB = V3((0, 1.50, -0.08))
+piece('+wizhat', *tube(bezier((0, 1.42, -0.08), (0.0, 2.20, -0.10), (0.05, 2.62, -0.14), (0.66, 2.80, -0.10), (0.90, 2.30, 0.0)), lambda v: 0.74 * (1 - v) ** 0.85 + 0.05, 28, 24, 1.0, None, lambda u, v: 1 + 0.03 * sin(v * 40)), shade(WC, WD, 2.4, 1.5, 0.6), 'head', 30, kind=CLOTH)
+for d in (1, -1):
+    P, F = grid(48, 6, lambda u, v: HB + V3(((0.60 + 0.72 * v) * sin(tau * u), 0.03 * d - 0.16 * v * v + 0.06 * sin(3 * tau * u) * v, (0.60 + 0.72 * v) * cos(tau * u) * 0.94))); piece('+wizhat', P, F, WD if d < 0 else WC, 'head', 30, kind=CLOTH, way=lambda m, d=d: V3((0, d, 0)))
+piece('+wizhat', *tube(lambda v: HB + V3((0.735 * sin(tau * v), 0.07, 0.735 * cos(tau * v))), lambda v: 0.07, 8, 48, 0.8), GOLD, 'head', 150)
+piece('+wizhat', *grid(40, 3, lambda u, v: HB + V3((star(0.20)(tau * u) * v * sin(tau * u), 0.42 + star(0.20)(tau * u) * v * cos(tau * u), 0.76 - 0.45 * (star(0.20)(tau * u) * v * cos(tau * u) + 0.1)))), GOLD, 'head', 200, way=lambda m: V3((0, 0, 1)))
+
+# an astronaut
+A = Suit('astro', [(-0.62, 0.52), (-0.90, 0.80), (-1.35, 0.94), (-1.72, 0.90), (-1.84, 0.74)], 0.0); AW, AD, AO = hexc(0xF4F6FB), hexc(0xC4CBDA), hexc(0xF08838)
+A.body(shade(AW, AD, -1.1, -1.8, 0.7), shine=70); A.arms(AW, 0.21, 0.25, 0, AO, CLOTH, 0.05, 70); A.hands(hexc(0x9AA6BC), 0, 0.205, 60); A.legs(AW, 0.23, 0, -1.70); A.shoes(hexc(0x9AA6BC), hexc(0x5E6980), fat=1.08); A.band(-1.62, 0.05, AO, CLOTH, 60); A.band(-1.50, 0.02, AD)
+A.decal(0, -1.17, lambda a: 1 / max(abs(cos(a)) / 0.32, abs(sin(a)) / 0.20), hexc(0x55627C), 0, 90, lift=0.045); A.decal(0, -1.17, lambda a: 1 / max(abs(cos(a)) / 0.28, abs(sin(a)) / 0.16), AD, 0, 90, lift=0.055)
+for x, y, r, c in ((-0.16, -1.10, 0.045, 0xE8504F), (-0.03, -1.10, 0.045, 0xF7C948), (0.10, -1.10, 0.045, 0x5BD16E)): A.decal(x, y, lambda a, r=r: r, hexc(c), 0, 220, 14, 2, lift=0.075)
+A.decal(0.0, -1.25, lambda a: 1 / max(abs(cos(a)) / 0.20, abs(sin(a)) / 0.035), hexc(0x3E84E0), 0, 120, lift=0.075)
+A.add(tube(lambda v: V3((0.64 * sin(tau * v), -0.68, 0.62 * cos(tau * v) + 0.02)), lambda v: 0.115, 12, 48), hexc(0x9AA6BC), 'chest', 200)
+P, F = ball((0, 0, 0), (0.58, 0.62, 0.32), 28, 18); A.add(([V3((sq(q.x, 0.58), -1.16 + sq(q.y, 0.62), -1.02 + sq(q.z, 0.32))) for q in P], F), shade(AW, AD, -0.9, -1.7), 'chest', 70)
+for q in (-1, 1): A.add(tube(lambda v, q=q: V3((q * 0.30, -1.62 + 0.92 * v, -1.32)), lambda v: 0 if v in (0, 1) else 0.13, 12, 10), AO, 'chest', 120, CLOTH)
+piece('helm', *grid(44, 22, lambda u, v: DC + (hood(u, v) - DC) * 1.045, True), lambda p, i: mix(AW, AD, 0.7 * step(0.3, -0.8, p.y)), 'head', 170, part='+top.astro')
+piece('helm', *tube(lambda v: DC + (trim(v) - DC) * 1.03, lambda v: 0.105, 12, 60), hexc(0x9AA6BC), 'head', 220, part='+top.astro')
+def visor(u, v): a = 0.42 + (pi - 0.84) * u; return hood_at(a, rim(a) + 0.13 + 0.36 * v * sin(pi * u) ** 0.5, 1.0) * 1.0 + (hood_at(a, rim(a) + 0.13 + 0.36 * v, 1.0) - DC).normalized() * (0.085 + 0.05 * sin(pi * v))
+piece('helm', *grid(30, 8, visor), lambda p, i: mix(hexc(0xF6B73C), hexc(0xFFE9A8), step(1.2, 1.7, p.y)), 'head', 255, part='+top.astro', way=lambda m: m - DC)
+for q in (-1, 1): piece('helm', *ball((q * 1.44, 0.30, 0.02), (0.13, 0.30, 0.30), 18, 12), AO, 'head', 160, part='+top.astro', kind=CLOTH)
+
+# a knight
+K = Suit('knight', [(-0.60, 0.46), (-0.92, 0.74), (-1.22, 0.80), (-1.45, 0.66), (-1.62, 0.78), (-1.92, 0.98)], 0.0)
+K.body(lambda p, i: mix(STEEL, STEELD, 0.8 * step(-1.15, -1.46, p.y)) if p.y > -1.47 else mix(CLOTHC, CLOTHD, 0.6 * (abs(sin(6 * math.atan2(p.x, p.z))) < 0.25) + 0.3 * step(-1.5, -1.9, p.y)), 26, 0, 170)
+for p in PIECES[-2:-1]: p['kinds'] = [CLOTH if q.y <= -1.47 else 0 for q in p['P']]; p['shines'] = [30 if q.y <= -1.47 else 190 for q in p['P']]
+K.band(-1.47, 0.07, hexc(0x7A4A2B), thick=0.05); K.decal(0, -1.47, lambda a: 0.10, GOLD, 0, 230, lift=0.08); K.band(-1.89, 0.035, GOLD, shine=160)
+K.decal(0, -1.10, lambda a: 0.17 if abs(sin(a * 2)) < 0.30 else 0.07, GOLD, 0, 230, 48, 3)
+K.arms(shade(STEEL, STEELD, -1.0, -1.4, 0.6), 0.17, 0.22, 0, GOLD, 0, 0.035, 180); K.hands(STEELD, 0, 0.20, 180); K.legs(STEELD, 0.18, 0, -1.80); K.shoes(STEEL, STEELD, shine=200)
+for q in (-1, 1): K.add(ball((q * 0.66, -0.98, 0.14), (0.30, 0.22, 0.29), 20, 12, turned(rz=-q * 0.45)), shade(STEEL, STEELD, -0.92, -1.18), 'chest', 200); K.add(tube(lambda v, q=q: V3((q * 0.70, -1.06, 0.14)) + turned(rz=-q * 0.45) @ V3((0.29 * sin(tau * v), 0, 0.28 * cos(tau * v))), lambda v: 0.03, 6, 28), GOLD, 'chest', 200)
+K.add(tube(lambda v: V3((0.60 * sin(tau * v), -0.66, 0.58 * cos(tau * v) + 0.02)), lambda v: 0.12, 10, 44, 0.8), STEELD, 'chest', 180)
+piece('helm', *grid(44, 22, lambda u, v: DC + (hood(u, v) - DC) * 1.02, True), lambda p, i: mix(mix(STEEL, WHITE, 0.4 * step(1.0, 1.7, p.y)), STEELD, 0.8 * step(0.5, -0.8, p.y)), 'head', 210, part='+top.knight')
+piece('helm', *tube(lambda v: DC + (trim(v) - DC) * 1.01, lambda v: 0.075, 10, 60), GOLD, 'head', 220, part='+top.knight')
+piece('helm', *grid(30, 8, visor), lambda p, i: mix(STEELD, STEEL, abs(sin(i % 31 / 30 * pi * 8)) ** 0.4), 'head', 220, part='+top.knight', way=lambda m: m - DC)
+piece('helm', *tube(bezier((0, 1.72, 0.30), (0, 2.45, 0.25), (0, 2.75, -0.55), (0, 1.95, -1.25), (0, 1.15, -1.55)), lambda v: 0.0 if v == 0 else 0.10 + 0.19 * sin(pi * v ** 0.8), 14, 26, 0.95, lambda p: V3((1, 0, 0)), lambda u, v: 1 + 0.10 * sin(v * 60)), shade(CLOTHD, CLOTHC, 1.4, 2.3), 'head', 25, part='+top.knight', kind=CLOTH)
+
+# a sailor
+L_ = Suit('sailor', [(-0.60, 0.44), (-0.92, 0.66), (-1.40, 0.76), (-1.52, 0.74)], 0.0); SK = Suit('sailor', [(-1.42, 0.70), (-1.55, 0.78), (-1.94, 1.04)], 0.045, 16)
+SK.body(lambda p, i: mix(NAVY, NAVYD, 0.8 * abs(sin(8 * math.atan2(p.x, p.z / 0.9) + 0.3))), 9, CLOTH, nu=96); SK.band(-1.86, 0.022, WHITE); L_.body(shade(WHITE, hexc(0xD3DCEC), -1.0, -1.5, 0.8)); L_.arms(shade(WHITE, hexc(0xD3DCEC), -1.0, -1.4, 0.6), 0.18, 0.22, 0, NAVY, CLOTH, 0.055); L_.hands(); L_.legs(SKIN, 0.14, FACE, -1.80); L_.shoes(COCOAL, COCOA, shine=170)
+for q, k in ((-1, 'L'), (1, 'R')): L_.add(tube(lambda v, q=q: V3((q * 0.41, -1.90 - 0.10 * v, 0.17 + 0.05 * v)), lambda v: 0.165, 12, 4), WHITE, 'foot.' + k, 20)
+def collar(side, grow=1.0, up=0.0):
+    def f(u, v):
+        a = 2.72 * (u - 0.5) * 2 + pi; back = max(0, -cos(a)); w = v * grow; y = -0.62 - w * (0.20 + 0.42 * back ** 0.6 + 0.30 * max(0, cos(a)) ** 2); r = L_.r(y) + 0.05 + up + 0.08 * w; k = 1 + 0.22 * w * back; return V3((r * sin(a) * k, y, r * cos(a) * 0.90)) + V3((sin(a), 0, cos(a))) * (0.018 * side)
+    return f
+for d in (1, -1): L_.add(grid(44, 6, collar(d)), NAVY, 'chest', 30, CLOTH, way=lambda m, d=d: V3((m.x, 0.3, m.z)) * d)
+L_.add(tube(lambda v: collar(1, 0.80, 0.012)(v, 1.0), lambda v: 0.018, 6, 50), WHITE, 'chest', 30)
+for q in (-1, 1): L_.add(ball((q * 0.20, -0.98, 0.74), (0.21, 0.13, 0.08), 14, 10, turned(rz=q * 0.30, ry=q * 0.3)), shade(CLOTHC, CLOTHD, -0.9, -1.1), 'chest', 90); L_.add(ball((q * 0.10, -1.18, 0.78), (0.075, 0.18, 0.04), 12, 8, turned(rz=q * 0.35)), CLOTHD, 'chest', 90)
+L_.add(ball((0, -0.98, 0.79), (0.08, 0.085, 0.07), 10, 8), CLOTHC, 'chest', 90)
+T = turned(rz=-0.22, rx=-0.10); CB = V3((0.16, 1.56, 0.02))
+piece('+sailcap', *tube(lambda v: CB + T @ V3((0, -0.10 + 0.24 * v, 0)), lambda v: 0.62 if 0 < v < 1 else 0.0, 40, 8), NAVY, 'head', 40, kind=CLOTH)
+piece('+sailcap', *ball(CB + T @ V3((0, 0.24, 0)), (0.76, 0.17, 0.76), 36, 12, T), shade(WHITE, hexc(0xD3DCEC), 1.85, 1.62), 'head', 30); piece('+sailcap', *ball(CB + T @ V3((0, 0.42, 0)), (0.11, 0.09, 0.11), 12, 8), CLOTHC, 'head', 30)
+piece('+sailcap', *ball(CB + T @ V3((0, 0.03, 0.62)), (0.09, 0.09, 0.03), 14, 8), GOLD, 'head', 220)
+
+# pyjamas
+Y = Suit('pyjama', [(-0.60, 0.44), (-0.95, 0.70), (-1.45, 0.88), (-1.80, 0.92)], 0.02, 6); YC, YD = hexc(0x8FB8F0), hexc(0x5F88CC); CRE = hexc(0xFFF6DA)
+Y.body(shade(YC, YD, -1.2, -1.8, 0.45), kind=CLOTH); Y.arms(shade(YC, YD, -1.0, -1.4, 0.35), 0.19, 0.25, CLOTH, CRE, 0, 0.045); Y.hands(); Y.legs(YC, 0.23, CLOTH, -1.70); Y.shoes(CRE, hexc(0xE2D3AC), fat=1.10, shine=15); Y.band(-1.77, 0.035, CRE)
+for i in range(22):
+    a = -pi + tau * (i + 0.5 * (i % 2)) / 11 % tau; y = -1.12 - 0.17 * (i % 4) - 0.02 * (i % 3)
+    if abs((a + pi) % tau - pi) > 0.22: Y.decal(a, y, star(0.085) if i % 3 else (lambda a: 0.055), CRE, 0, 40, 30, 2, 0.3 * i)
+for y in (-0.98, -1.22, -1.46): Y.decal(0, y, lambda a: 0.05, CRE, 0, 160, 14, 2, lift=0.03)
+Y.add(tube(lambda v: V3((0.62 * sin(tau * v), -0.67 - 0.07 * cos(tau * v), 0.60 * cos(tau * v) + 0.02)), lambda v: 0.12, 10, 44, 0.8), CRE, 'chest', 20)
+for q, k in ((-1, 'L'), (1, 'R')): Y.add(ball((q * 0.42, -1.84, 0.70), (0.11, 0.11, 0.11), 12, 8), YC, 'foot.' + k, 15, CLOTH)
+piece('+nightcap', *tube(bezier((0, 1.46, -0.10), (0.0, 2.20, -0.12), (-0.25, 2.75, -0.12), (-1.05, 2.45, 0.0), (-1.32, 1.72, 0.22)), lambda v: 0.64 * (1 - v) ** 0.75 + 0.07, 24, 24), lambda p, i: mix(YC, YD, 0.8 * (int(i // 24 / 2.4) % 2)), 'head', 25, kind=CLOTH)
+piece('+nightcap', *tube(lambda v: V3((0.66 * sin(tau * v), 1.56 - 0.03 * cos(tau * v), -0.08 + 0.64 * cos(tau * v))), lambda v: 0.13, 12, 48), CRE, 'head', 10); piece('+nightcap', *ball((-1.33, 1.64, 0.25), (0.17, 0.17, 0.17), 16, 10), CRE, 'head', 10)
+
 def normals(p):
     n = [V3((0, 0, 0)) for _ in p['P']]
     for a, b, c in p['F']:
@@ -379,20 +523,26 @@ def normals(p):
 
 def build(rays=30):
     """normals, and the paint: a soft shade where things meet, an uneven hand-painted wash"""
-    P, F = [], []
+    for p in PIECES: p['N'] = normals(p)
+    # (each outfit throws its own shade)
+    top = {'wizard': 'hair', 'hoodie': 'hair', 'sailor': 'hair', 'pyjama': 'hair', 'panda': 'hood'}
+    def tree(suit):
+        P, F, on = [], [], (None, '+ears.panda', '+suit.' + suit, '+top.' + top.get(suit, suit))
+        for p in PIECES:
+            if not p['flat'] and p['part'] in on: o = len(P); P += p['P']; F += [tuple(i + o for i in f) for f in p['F']]
+        return BVHTree.FromPolygons(P, F)
+    trees = {n: tree(n) for n in ('panda', 'hoodie', 'wizard', 'astro', 'knight', 'sailor', 'pyjama')}
     for p in PIECES:
-        p['N'] = normals(p)
-        if not p['flat'] and p['part'] in (None, '+ears.panda'): o = len(P); P += p['P']; F += [tuple(i + o for i in f) for f in p['F']]
-    tree = BVHTree.FromPolygons(P, F)
-    for p in PIECES:
-        if p['flat'] or p['part'] and not p['part'].startswith('+ears.'): continue
+        w = p['part'] or ''
+        if p['flat'] or w and not w.startswith(('+ears.', '+suit.', '+top.')): continue
+        tree = trees.get(w.split('.')[-1] if w.startswith(('+suit.', '+top.')) else 'panda', trees['hoodie'] if w == '+top.hair' else trees['panda'])
         out = []
         for q, n, c in zip(p['P'], p['N'], p['col']):
             hit = 0; R = 0.6; t = n.orthogonal().normalized(); b = n.cross(t)
             for k in range(rays):
                 u = (k + 0.5) / rays; a = k * 2.39996; r = math.sqrt(u); h = tree.ray_cast(q + n * 0.03, (t * (r * cos(a)) + b * (r * sin(a)) + n * math.sqrt(1 - u)).normalized(), R)
                 if h[0] is not None: hit += 1 - h[3] / R
-            soft = p['name'] == 'skin'; ao = 1 - (0.30 if soft else 0.80) * hit / rays; k = 0.35 if soft else 1.0
+            soft = p['name'] == 'skin' or p['part'] == '+top.hair'; ao = 1 - (0.30 if soft else 0.80) * hit / rays; k = 0.35 if soft else 1.0
             wash = 1 + k * (0.09 * N.noise(q * 2.1) + 0.08 * N.noise(q * 5.0 + V3((9, 2, 5))) + 0.05 * N.noise(V3((q.x * 14, q.y * 5, q.z * 14))))
             # shade leans to plum, not to grey
             out.append(tuple(max(0, min(1, x * w * wash)) for x, w in zip(c, (ao ** 0.75, ao, ao ** 0.85))))

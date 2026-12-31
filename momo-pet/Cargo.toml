@@ -2,7 +2,7 @@
 name = "momo-pet"
 version = "0.1.0"
 edition = "2021"
-description = "Momo the red panda, living on the Windows desktop"
+description = "Momo, the cat in the white hoodie, living on the Windows desktop"
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }

@@ -283,6 +283,12 @@ fn run(orders: Vec<String>, turn: u32, island: bool, mut off: bool) -> Step {
 
 /// One thing you said.
 fn one(asked: &str, island: bool) -> Step {
+    // his friend
+    if let Some(t) = crate::friend::asked(asked, talk::french(asked)) {
+        crate::order::understood(asked, None);
+        say(Said::Reply(t, island));
+        return Step::Talk;
+    }
     // what he asked or offered of his own accord, and his games with you
     if let Some(t) = crate::chatter::asked(asked, talk::french(asked)).or_else(|| crate::seek::asked(asked, talk::french(asked))) {
         crate::order::understood(asked, None);

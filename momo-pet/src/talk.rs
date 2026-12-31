@@ -51,7 +51,7 @@ pub fn chat(want: &str, text: &str, fr: bool) -> Option<(String, Option<&'static
         "thanks" => (t(fr, &["You're welcome! \u{1F43E}", "Anytime!", "My pleasure. I take payment in bamboo."], &["De rien ! \u{1F43E}", "Quand tu veux !", "Avec plaisir. J'accepte le bambou comme paiement."]), None),
         "bye" => (t(fr, &["See you! I'll keep an eye on things.", "Bye! \u{1F43E}"], &["À plus ! Je garde un œil sur tout.", "Salut ! \u{1F43E}"]), None),
         "night" => (t(fr, &["Good night! Sleep well. \u{1F43E}", "Sweet dreams! I'll watch the stars a little."], &["Bonne nuit ! Dors bien. \u{1F43E}", "Fais de beaux rêves ! Je regarde un peu les étoiles."]), Some("stars")),
-        "who" => (t(fr, &["I'm Momo, a red panda, and I live in your computer. I think with a tiny brain made just for me: it's inside me, it needs no internet, and what you tell me stays on this PC. Only when you send me to read Wikipedia does the topic go out, and a WhatsApp message or a mail only after your yes."], &["Je suis Momo, un panda roux, et j'habite dans ton ordinateur. Je réfléchis avec un tout petit cerveau fait rien que pour moi : il est en moi, sans internet, et ce que tu me dis reste sur ce PC. Seulement quand tu m'envoies lire Wikipédia, le sujet sort d'ici, et un message WhatsApp ou un mail seulement après ton oui."]), None),
+        "who" => (t(fr, &["I'm Momo, a little cat in a white hoodie, and I live in your computer. I think with a tiny brain made just for me: it's inside me, it needs no internet, and what you tell me stays on this PC. Only when you send me to read Wikipedia does the topic go out, and a WhatsApp message or a mail only after your yes."], &["Je suis Momo, un petit chat en sweat à capuche blanc, et j'habite dans ton ordinateur. Je réfléchis avec un tout petit cerveau fait rien que pour moi : il est en moi, sans internet, et ce que tu me dis reste sur ce PC. Seulement quand tu m'envoies lire Wikipédia, le sujet sort d'ici, et un message WhatsApp ou un mail seulement après ton oui."]), None),
         "can" => (CAN[fr as usize].to_string(), None),
         "joke" => (
             t(
@@ -60,13 +60,13 @@ pub fn chat(want: &str, text: &str, fr: bool) -> Option<(String, Option<&'static
                     "Why did the computer go to the doctor? It had a virus!",
                     "I tried to catch some fog on your desktop. I mist.",
                     "Why was the file sad? Nobody ever opened up to it.",
-                    "What's a red panda's favourite key? The space bar: more room to nap.",
+                    "What's a cat's favourite key? The space bar: more room to nap.",
                     "There are 10 kinds of people: those who read binary, and those who don't.",
                     "Why did the folder go to school? To get organised.",
                 ],
                 &[
                     "Pourquoi l'ordinateur va chez le médecin ? Il a attrapé un virus !",
-                    "Quelle est la touche préférée d'un panda roux ? La barre d'espace : plus de place pour la sieste.",
+                    "Quelle est la touche préférée d'un chat ? La barre d'espace : plus de place pour la sieste.",
                     "Que fait un fichier quand il a froid ? Il se met dans un dossier et il s'archive.",
                     "Il y a 10 sortes de gens : ceux qui lisent le binaire, et les autres.",
                     "Pourquoi la souris a peur ? Parce que je m'approche du curseur !",
@@ -77,13 +77,13 @@ pub fn chat(want: &str, text: &str, fr: bool) -> Option<(String, Option<&'static
         ),
         "time" => (if fr { format!("Il est {hm}.") } else { format!("It's {hm}.") }, Some("hour")),
         "date" => (day_line(now, fr), None),
-        "love" => (t(fr, &["Aww! \u{1F9E1} You're my favourite human.", "Stop it, I'm turning even redder!", "That goes straight to my tail. Thank you!"], &["Oh ! \u{1F9E1} Tu es mon humain préféré.", "Arrête, je deviens encore plus roux !", "Ça me va droit à la queue. Merci !"]), None),
+        "love" => (t(fr, &["Aww! \u{1F9E1} You're my favourite human.", "Stop it, my eyes are turning into hearts!", "That goes straight to my ears. Thank you!"], &["Oh ! \u{1F9E1} Tu es mon humain préféré.", "Arrête, mes yeux se changent en cœurs !", "Ça me va droit aux oreilles. Merci !"]), None),
         "insult" => (t(fr, &["Rude. \u{1F43E} Tell me what went wrong, and I'll do it better.", "Hmph! \u{1F43E} Fine. How would you like it done?"], &["Pas gentil. \u{1F43E} Dis-moi ce qui n'allait pas, je ferai mieux.", "Hmpf ! \u{1F43E} Bon. Tu voudrais que je fasse comment ?"]), Some("sulk")),
         "sad" => (
             t(
                 fr,
-                &["I'm sorry it's a hard one. I'm right here. Maybe some music, or a call to someone you like?", "Come here, warm tail hug. \u{1F9E1} If it stays heavy, talk to someone you trust: they'd want to know."],
-                &["Désolé que ce soit dur. Je suis là, juste à côté. Un peu de musique, ou un appel à quelqu'un que tu aimes ?", "Viens, câlin de queue bien chaude. \u{1F9E1} Si ça reste lourd, parles-en à quelqu'un de confiance : il voudrait le savoir."],
+                &["I'm sorry it's a hard one. I'm right here. Maybe some music, or a call to someone you like?", "Come here, warm hoodie hug. \u{1F9E1} If it stays heavy, talk to someone you trust: they'd want to know."],
+                &["Désolé que ce soit dur. Je suis là, juste à côté. Un peu de musique, ou un appel à quelqu'un que tu aimes ?", "Viens, câlin de capuche bien chaude. \u{1F9E1} Si ça reste lourd, parles-en à quelqu'un de confiance : il voudrait le savoir."],
             ),
             None,
         ),

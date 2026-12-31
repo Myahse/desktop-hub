@@ -12,7 +12,7 @@ const STEPS: [(&str, &str, &str, &str); 6] = [
     (
         "desktop",
         "Welcome to Desktop Hub",
-        "A Mac-style desktop for Windows: a floating taskbar, a dynamic island at the top, widgets, and Momo the red panda. Your wallpaper stays yours.",
+        "A Mac-style desktop for Windows: a floating taskbar, a dynamic island at the top, widgets, and Momo the little cat. Your wallpaper stays yours.",
         "Everything is native and light. This tour takes a minute; you can leave it any time and find it again in the Hub.",
     ),
     (
@@ -42,7 +42,7 @@ const STEPS: [(&str, &str, &str, &str); 6] = [
     (
         "sparkle",
         "Momo",
-        "A pixel-art red panda who walks on your windows, naps, dances to your music and reacts to what happens. Ask him to move files, set timers or remind you: he understands with a small brain of his own, all on this PC.",
+        "A little 3D cat in a white hoodie who walks on your windows, naps, dances to your music and reacts to what happens. Ask him to move files, set timers or remind you: he understands with a small brain of his own, all on this PC.",
         "Switch him on below. Click him to talk, right-click him for his menu, or press Ctrl+Alt+A to call him.",
     ),
 ];

@@ -353,6 +353,12 @@ pub fn first(title: &str) -> String {
     find(&shelf(), title).map(|p| start(&p.told)).unwrap_or_default()
 }
 
+/// One of the things he has read about, for his friend. `luck`: 0..1
+pub fn one(luck: f32) -> Option<String> {
+    let v = shelf();
+    v.get((luck * v.len() as f32) as usize).map(|p| p.topic.clone())
+}
+
 /// How many topics he knows: yours, his own.
 pub fn count() -> (usize, usize) {
     let v = shelf();

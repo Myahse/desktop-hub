@@ -1,4 +1,5 @@
-//! The pet's body: a small 3D figure (art/model/character.py) drawn live into the window's pixels.
+//! The pet's body: a 3D figure (art/meshy, written by tools/to_app.py) drawn live into the window's pixels,
+//! and his filmed moves.
 //! Plain CPU, no graphics card: a skeleton of pivots, four bones to a place, one soft light worked
 //! out per place, twice the size and then halved for smooth edges.
 
@@ -16,7 +17,7 @@ struct Place {
     p: V,
     n: V,
     c: [f32; 4],
-    /// its own colour, and what that is for (character.py), so it can be painted anew
+    /// its own colour, and what that is for (0 stays, 1 hoodie, 4 eyes, 6 trim), so it can be painted anew
     own: [u8; 3],
     kind: u8,
     shine: f32,
@@ -28,9 +29,18 @@ struct Part {
     name: String,
     /// painted on: seen from both sides, may be see-through
     flat: bool,
+    /// where it lies in the file, and how many places and faces
+    from: usize,
+    many: (usize, usize),
+    /// only there while it is worn or held (most of his wardrobe never is)
     v: Vec<Place>,
     f: Vec<[u16; 3]>,
 }
+
+const FILE: &[u8] = include_bytes!("../art/model/figure.bin");
+/// bytes a place and a face take in the file
+const PLACE: usize = 23;
+const FACE: usize = 6;
 
 /// How a bone is turned (about its pivot: x nods, y turns, z tilts), moved and sized.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -46,26 +56,34 @@ impl Default for Joint {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Turn {
-    m: [V; 3],
-    t: V,
+/// A bone's turn, size and place, as from the bone it hangs on.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Turn {
+    pub m: [V; 3],
+    pub t: V,
+}
+
+/// One filmed move: where it lies in the file.
+struct Clip {
+    name: String,
+    from: usize,
+    many: usize,
 }
 
 impl Turn {
-    const NONE: Turn = Turn { m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], t: [0.0; 3] };
+    pub const NONE: Turn = Turn { m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], t: [0.0; 3] };
 
-    fn dir(&self, v: V) -> V {
+    pub fn dir(&self, v: V) -> V {
         let m = &self.m;
         [m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2], m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2], m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2]]
     }
 
-    fn at(&self, v: V) -> V {
+    pub fn at(&self, v: V) -> V {
         let d = self.dir(v);
         [d[0] + self.t[0], d[1] + self.t[1], d[2] + self.t[2]]
     }
 
-    fn of(j: &Joint, pivot: V) -> Turn {
+    pub fn of(j: &Joint, pivot: V) -> Turn {
         let ((sx, cx), (sy, cy), (sz, cz)) = (j.rot[0].sin_cos(), j.rot[1].sin_cos(), j.rot[2].sin_cos());
         // y after x after z
         let r = [
@@ -86,7 +104,7 @@ impl Turn {
         a
     }
 
-    fn then(&self, o: &Turn) -> Turn {
+    pub fn then(&self, o: &Turn) -> Turn {
         let mut m = [[0.0; 3]; 3];
         for (i, row) in m.iter_mut().enumerate() {
             for (k, v) in row.iter_mut().enumerate() {
@@ -95,13 +113,94 @@ impl Turn {
         }
         Turn { m, t: self.at(o.t) }
     }
+
+    /// What undoes it.
+    pub fn back(&self) -> Turn {
+        let m = &self.m;
+        let c = |a: usize, b: usize, i: usize, j: usize| m[a][i] * m[b][j] - m[a][j] * m[b][i];
+        let d = m[0][0] * c(1, 2, 1, 2) - m[0][1] * c(1, 2, 0, 2) + m[0][2] * c(1, 2, 0, 1);
+        let k = if d.abs() < 1e-9 { 0.0 } else { 1.0 / d };
+        let n = [
+            [c(1, 2, 1, 2) * k, -c(0, 2, 1, 2) * k, c(0, 1, 1, 2) * k],
+            [-c(1, 2, 0, 2) * k, c(0, 2, 0, 2) * k, -c(0, 1, 0, 2) * k],
+            [c(1, 2, 0, 1) * k, -c(0, 2, 0, 1) * k, c(0, 1, 0, 1) * k],
+        ];
+        let b = Turn { m: n, t: [0.0; 3] };
+        Turn { m: n, t: b.dir(self.t).map(|x| -x) }
+    }
+
+    /// On the way to another. (Its sizes are kept, so nothing gets thin halfway.)
+    pub fn to(&self, o: &Turn, k: f32) -> Turn {
+        let l = |a: f32, b: f32| a + (b - a) * k;
+        let mut r = Turn { m: std::array::from_fn(|i| std::array::from_fn(|j| l(self.m[i][j], o.m[i][j]))), t: std::array::from_fn(|i| l(self.t[i], o.t[i])) };
+        for j in 0..3 {
+            let long = |m: &[V; 3]| (m[0][j] * m[0][j] + m[1][j] * m[1][j] + m[2][j] * m[2][j]).sqrt();
+            let (want, is) = (l(long(&self.m), long(&o.m)), long(&r.m));
+            if is > 0.05 {
+                for row in &mut r.m {
+                    row[j] *= want / is;
+                }
+            }
+        }
+        r
+    }
+
+    /// On the way to another, turning about this point: a joint stays in its socket.
+    pub fn round(&self, o: &Turn, k: f32, p: V) -> Turn {
+        let ((qa, sa), (qb, sb)) = (split(&self.m), split(&o.m));
+        let near = if (0..4).map(|i| qa[i] * qb[i]).sum::<f32>() < 0.0 { -1.0 } else { 1.0 };
+        // (the turn's halves, the shorter way round)
+        let c = (0..4).map(|i| qa[i] * qb[i] * near).sum::<f32>().clamp(-1.0, 1.0);
+        let w = c.acos();
+        let (ka, kb) = if w < 1e-3 { (1.0 - k, k) } else { (((1.0 - k) * w).sin() / w.sin(), (k * w).sin() / w.sin()) };
+        let q: [f32; 4] = std::array::from_fn(|i| qa[i] * ka + qb[i] * near * kb);
+        let n = q.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
+        let [w, x, y, z] = q.map(|v| v / n);
+        let r = [
+            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - w * z), 2.0 * (x * z + w * y)],
+            [2.0 * (x * y + w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - w * x)],
+            [2.0 * (x * z - w * y), 2.0 * (y * z + w * x), 1.0 - 2.0 * (x * x + y * y)],
+        ];
+        let s: [V; 3] = std::array::from_fn(|i| std::array::from_fn(|j| sa[i][j] + (sb[i][j] - sa[i][j]) * k));
+        let t = Turn { m: std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|n| r[i][n] * s[n][j]).sum())), t: [0.0; 3] };
+        let (a, b, d) = (self.at(p), o.at(p), t.dir(p));
+        Turn { t: std::array::from_fn(|i| a[i] + (b[i] - a[i]) * k - d[i]), ..t }
+    }
+}
+
+/// A turn (w, x, y, z), and what is left of it: its sizes.
+fn split(m: &[V; 3]) -> ([f32; 4], [V; 3]) {
+    let col = |j: usize| [m[0][j], m[1][j], m[2][j]];
+    let dot = |a: V, b: V| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let unit = |a: V| {
+        let l = dot(a, a).sqrt();
+        (l > 1e-5).then(|| a.map(|x| x / l))
+    };
+    let y = unit(col(1));
+    let x = y.and_then(|y| {
+        let (x, d) = (col(0), dot(col(0), y));
+        unit([x[0] - y[0] * d, x[1] - y[1] * d, x[2] - y[2] * d])
+    });
+    let (Some(x), Some(y)) = (x, y) else { return ([1.0, 0.0, 0.0, 0.0], *m) };
+    let z = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
+    let q = [1.0 + x[0] + y[1] + z[2], 1.0 + x[0] - y[1] - z[2], 1.0 - x[0] + y[1] - z[2], 1.0 - x[0] - y[1] + z[2]].map(|v| v.max(0.0).sqrt() * 0.5);
+    // (from the biggest part, so that nothing is lost)
+    let i = (0..4).max_by(|a, b| q[*a].total_cmp(&q[*b])).unwrap_or(0);
+    let d = 0.25 / q[i];
+    let (a, b, c) = ((y[2] - z[1]) * d, (z[0] - x[2]) * d, (x[1] - y[0]) * d);
+    let (e, f, g) = ((y[0] + x[1]) * d, (z[0] + x[2]) * d, (z[1] + y[2]) * d);
+    let q = match i {
+        0 => [q[0], a, b, c],
+        1 => [a, q[1], e, f],
+        2 => [b, e, q[2], g],
+        _ => [c, f, g, q[3]],
+    };
+    (q, [x, y, z].map(|r| std::array::from_fn(|j| dot(r, col(j)))))
 }
 
 /// Where and how big it is drawn.
 pub struct Shot<'a> {
-    pub joints: &'a [Joint],
-    /// how far each eyelid is down, 0..1
-    pub lids: [f32; 2],
+    pub turns: &'a [Turn],
     /// the things worn or held now ("+hat")
     pub with: &'a [&'static str],
     /// the figure's point that lies at `at` on the canvas
@@ -112,17 +211,27 @@ pub struct Shot<'a> {
     pub roll: f32,
 }
 
-/// the eyes' middle and half height (as in character.py), for the lids that cut them
-const EYE: (f32, f32) = (0.06, 0.225);
 pub const FEET: f32 = -2.2;
 /// the top of the hood
 pub const TOP: f32 = 1.72;
+/// the filmed moves have this many pictures a second
+const FILM: f32 = 30.0;
 const FAR: f32 = 13.0;
+/// how many screen pixels apart two points must be to stay two
+const MELT: f32 = 1.25;
+
+/// for each kind of colour what it was made in, and what it becomes
+pub type Paint = [Option<(u32, u32)>; 7];
 
 pub struct Figure {
     pub bones: Vec<Bone>,
     parts: Vec<Part>,
-    eyes: [usize; 2],
+    clips: Vec<Clip>,
+    /// each bone's fellow on the other side
+    mate: Vec<usize>,
+    paint: Paint,
+    /// points closer than this are one (see `Part::melt`)
+    cell: f32,
     turns: Vec<Turn>,
     // one place on the picture: x, y, depth and its lit colour
     seen: Vec<[f32; 7]>,
@@ -154,48 +263,104 @@ impl Bytes<'_> {
     }
 }
 
-impl Figure {
-    pub fn load() -> Figure {
-        let mut b = Bytes(&include_bytes!("../art/model/figure.bin")[4..]);
-        let bones: Vec<Bone> = (0..b.u8())
+impl Part {
+    /// Takes it out of the file.
+    /// `cell`: points closer together than this become one (smaller than can be seen, at his size).
+    fn fetch(&mut self, paint: &Paint, cell: f32) {
+        let mut b = Bytes(&FILE[self.from..]);
+        self.v = (0..self.many.0)
             .map(|_| {
-                let parent = b.u8();
-                let pivot = [b.f32(), b.f32(), b.f32()];
-                let _tip = [b.f32(), b.f32(), b.f32()];
-                Bone { parent: (parent != 255).then_some(parent as usize), pivot, name: b.name() }
+                let p = [0; 3].map(|_: i32| i16::from_le_bytes(b.take()) as f32 / 8192.0);
+                let n = [0; 3].map(|_: i32| b.u8() as i8 as f32 / 127.0);
+                let c = [0; 4].map(|_: i32| b.u8());
+                Place { p, n, c: c.map(|x| x as f32 / 255.0), own: [c[0], c[1], c[2]], shine: b.u8() as f32 / 255.0, kind: b.u8(), b: b.take(), w: b.take::<4>().map(|w| w as f32 / 255.0) }
             })
             .collect();
-        let parts = (0..b.u8())
-            .map(|_| {
-                let (name, flat) = (b.name(), b.u8() != 0);
-                let (nv, nf) = (b.u16(), u32::from_le_bytes(b.take()));
-                let v = (0..nv)
-                    .map(|_| {
-                        let p = [0; 3].map(|_: i32| i16::from_le_bytes(b.take()) as f32 / 8192.0);
-                        let n = [0; 3].map(|_: i32| b.u8() as i8 as f32 / 127.0);
-                        let c = [0; 4].map(|_: i32| b.u8());
-                        Place { p, n, c: c.map(|x| x as f32 / 255.0), own: [c[0], c[1], c[2]], shine: b.u8() as f32 / 255.0, kind: b.u8(), b: b.take(), w: b.take::<4>().map(|w| w as f32 / 255.0) }
-                    })
-                    .collect();
-                Part { name, flat, v, f: (0..nf).map(|_| [b.u16(), b.u16(), b.u16()]).collect() }
+        self.f = (0..self.many.1).map(|_| [b.u16(), b.u16(), b.u16()]).collect();
+        if !self.flat && self.v.len() > 1500 && cell > 0.0 {
+            self.melt(cell);
+        }
+        self.colour(paint);
+    }
+
+    fn melt(&mut self, cell: f32) {
+        use std::collections::HashMap;
+        // which points hang together: his hem lies on his shorts, but is not sewn to them
+        fn top(up: &mut [usize], mut i: usize) -> usize {
+            while up[i] != i {
+                up[i] = up[up[i]];
+                i = up[i];
+            }
+            i
+        }
+        let mut up: Vec<usize> = (0..self.v.len()).collect();
+        let mut spot: HashMap<[u32; 3], usize> = HashMap::new();
+        for (i, v) in self.v.iter().enumerate() {
+            up[i] = *spot.entry(v.p.map(f32::to_bits)).or_insert(i);
+        }
+        for f in &self.f {
+            let [a, b, c] = f.map(|i| top(&mut up, i as usize));
+            up[b] = a;
+            let c = top(&mut up, c);
+            up[c] = a;
+        }
+        let sheet: Vec<usize> = (0..up.len()).map(|i| top(&mut up, i)).collect();
+        // where the points of one little cube meet, so that no gap opens
+        let cube = |p: V| p.map(|x| (x / cell).floor() as i32);
+        let mut meet: HashMap<([i32; 3], usize), (V, f32)> = HashMap::new();
+        for (v, sheet) in self.v.iter().zip(&sheet) {
+            let m = meet.entry((cube(v.p), *sheet)).or_default();
+            (0..3).for_each(|i| m.0[i] += v.p[i]);
+            m.1 += 1.0;
+        }
+        // those that look the same way and are painted alike become one
+        let mut one: HashMap<_, usize> = HashMap::new();
+        let mut sum: Vec<(Place, [f32; 5])> = Vec::new();
+        let to: Vec<u16> = self
+            .v
+            .iter()
+            .zip(&sheet)
+            .map(|(v, sheet)| {
+                let c = (cube(v.p), *sheet);
+                let hue = v.own.map(|x| x / 86);
+                let big = (0..3).max_by(|a, b| v.n[*a].abs().total_cmp(&v.n[*b].abs())).unwrap_or(0);
+                let at = *one.entry((c, big, v.n[big] > 0.0, v.kind, hue)).or_insert_with(|| {
+                    let (p, n) = meet[&c];
+                    sum.push((Place { p: p.map(|x| x / n), n: [0.0; 3], c: v.c, own: v.own, kind: v.kind, shine: v.shine, b: v.b, w: v.w }, [0.0; 5]));
+                    sum.len() - 1
+                });
+                let (q, s) = &mut sum[at];
+                for i in 0..3 {
+                    q.n[i] += v.n[i];
+                    s[i] += v.own[i] as f32;
+                }
+                s[3] += v.c[3];
+                s[4] += 1.0;
+                at as u16
             })
             .collect();
-        let find = |n: &str| bones.iter().position(|b| b.name == n).unwrap_or(0);
-        let eyes = [find("eye.L"), find("eye.R")];
-        Figure { turns: vec![Turn::NONE; bones.len()], bones, parts, eyes, seen: vec![], col: vec![], depth: vec![] }
+        self.v = sum
+            .into_iter()
+            .map(|(mut q, s)| {
+                let l = q.n.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
+                q.n = q.n.map(|x| x / l);
+                q.own = [0, 1, 2].map(|i| (s[i] / s[4] + 0.5) as u8);
+                q.c = [q.own[0] as f32 / 255.0, q.own[1] as f32 / 255.0, q.own[2] as f32 / 255.0, s[3] / s[4]];
+                q
+            })
+            .collect();
+        let v = &self.v;
+        self.f = self.f.iter().map(|f| f.map(|i| to[i as usize])).filter(|[a, b, c]| {
+            let p = |i: &u16| v[*i as usize].p;
+            p(a) != p(b) && p(b) != p(c) && p(a) != p(c)
+        }).collect();
     }
 
-    #[cfg(test)]
-    pub fn has(&self, part: &str) -> bool {
-        self.parts.iter().any(|p| p.name == part)
-    }
-
-    /// Other colours: for each kind of colour what it was made in, and what it becomes. Light and
-    /// shade stay where they are painted.
-    pub fn paint(&mut self, to: &[Option<(u32, u32)>; 7]) {
+    /// Paints it anew, from the colours it was made in.
+    fn colour(&mut self, to: &Paint) {
         let rgb = |c: u32| [c >> 16 & 255, c >> 8 & 255, c & 255].map(|v| v as f32 / 255.0);
         let light = |c: [f32; 3]| 0.30 * c[0] + 0.59 * c[1] + 0.11 * c[2];
-        for v in self.parts.iter_mut().flat_map(|p| &mut p.v) {
+        for v in &mut self.v {
             let own = v.own.map(|x| x as f32 / 255.0);
             let new = match to.get(v.kind as usize).copied().flatten() {
                 None => own,
@@ -213,9 +378,111 @@ impl Figure {
             v.c[..3].copy_from_slice(&new);
         }
     }
+}
+
+impl Figure {
+    pub fn load() -> Figure {
+        let mut b = Bytes(&FILE[4..]);
+        let bones: Vec<Bone> = (0..b.u8())
+            .map(|_| {
+                let parent = b.u8();
+                let pivot = [b.f32(), b.f32(), b.f32()];
+                Bone { parent: (parent != 255).then_some(parent as usize), pivot, name: b.name() }
+            })
+            .collect();
+        let parts: Vec<Part> = (0..b.u8())
+            .map(|_| {
+                let (name, flat) = (b.name(), b.u8() != 0);
+                let (nv, nf) = (b.u16(), u32::from_le_bytes(b.take()));
+                let (from, many) = (FILE.len() - b.0.len(), (nv as usize, nf as usize));
+                b.0 = &b.0[many.0 * PLACE + many.1 * FACE..];
+                Part { name, flat, from, many, v: vec![], f: vec![] }
+            })
+            .collect();
+        let clips = (0..b.u8())
+            .map(|_| {
+                let (name, many) = (b.name(), b.u16() as usize);
+                let from = FILE.len() - b.0.len();
+                b.0 = &b.0[many * (2 + bones.len() * 24)..];
+                Clip { name, from, many }
+            })
+            .collect();
+        let other = |n: &str| n.strip_suffix(".L").map(|s| format!("{s}.R")).or(n.strip_suffix(".R").map(|s| format!("{s}.L")));
+        let mate = bones.iter().enumerate().map(|(i, b)| other(&b.name).and_then(|n| bones.iter().position(|b| b.name == n)).unwrap_or(i)).collect();
+        Figure { turns: vec![Turn::NONE; bones.len()], bones, parts, clips, mate, paint: [None; 7], seen: vec![], cell: 0.0, col: vec![], depth: vec![] }
+    }
+
+    pub fn clip(&self, name: &str) -> Option<usize> {
+        self.clips.iter().position(|c| c.name == name)
+    }
+
+    pub fn clip_secs(&self, clip: usize) -> f32 {
+        (self.clips[clip].many - 1) as f32 / FILM
+    }
+
+    /// A moment of a filmed move: `at` in seconds, or (round and round) in 0..1. `turned`: the other way
+    /// round, his left for his right. Gives the shapes on his screen, left and right on the picture.
+    pub fn film(&self, clip: usize, at: f32, round: bool, turned: bool, out: &mut [Turn]) -> [u8; 2] {
+        let c = &self.clips[clip];
+        let one = 2 + self.bones.len() * 24;
+        let p = if round { at.rem_euclid(1.0) * c.many as f32 } else { (at * FILM).clamp(0.0, (c.many - 1) as f32) };
+        let (i, k) = (p as usize % c.many, p.fract());
+        let j = if round { (i + 1) % c.many } else { (i + 1).min(c.many - 1) };
+        let (a, b) = (&FILE[c.from + i * one..], &FILE[c.from + j * one..]);
+        let read = |f: &[u8], b: usize| {
+            let v = |n: usize| i16::from_le_bytes([f[2 + b * 24 + n * 2], f[3 + b * 24 + n * 2]]) as f32;
+            Turn { m: std::array::from_fn(|r| std::array::from_fn(|c| v(r * 3 + c) / 8192.0)), t: std::array::from_fn(|r| v(9 + r) / 4096.0) }
+        };
+        for (n, mate) in self.mate.iter().enumerate() {
+            let mut t = read(a, n).to(&read(b, n), k);
+            if turned {
+                for q in 1..3 {
+                    t.m[0][q] = -t.m[0][q];
+                    t.m[q][0] = -t.m[q][0];
+                }
+                t.t[0] = -t.t[0];
+                out[*mate] = t;
+            } else {
+                out[n] = t;
+            }
+        }
+        if turned { [a[1], a[0]] } else { [a[0], a[1]] }
+    }
+
+    #[cfg(test)]
+    pub fn has(&self, part: &str) -> bool {
+        self.parts.iter().any(|p| p.name == part)
+    }
+
+    /// Other colours. Light and shade stay where they are painted.
+    pub fn paint(&mut self, to: &Paint) {
+        self.paint = *to;
+        for p in &mut self.parts {
+            p.colour(to);
+        }
+    }
 
     pub fn bone(&self, name: &str) -> usize {
         self.bones.iter().position(|b| b.name == name).unwrap_or_else(|| panic!("no bone {name}"))
+    }
+
+    /// The way a painted part looks, on the whole.
+    pub fn looks(&self, part: &str) -> V {
+        let Some(p) = self.parts.iter().find(|p| p.name == part) else { return [0.0, 0.0, 1.0] };
+        let short = |i: usize| i16::from_le_bytes([FILE[i], FILE[i + 1]]);
+        let place = |i: usize| -> V { std::array::from_fn(|k| short(p.from + i * PLACE + k * 2) as f32 / 8192.0) };
+        let mut n = [0.0f32; 3];
+        for i in 0..p.many.1 {
+            let [a, b, c] = [0, 2, 4].map(|k| place(short(p.from + p.many.0 * PLACE + i * FACE + k) as u16 as usize));
+            let (u, v): (V, V) = (std::array::from_fn(|k| b[k] - a[k]), std::array::from_fn(|k| c[k] - a[k]));
+            let q = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+            // (whichever way round it was made: towards you)
+            for (n, q) in n.iter_mut().zip(q.map(|x| x * q[2].signum())) {
+                *n += q;
+            }
+        }
+        let l = n.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-9);
+        n.map(|x| x / l)
     }
 
     /// Where a point fixed to a bone was last drawn, on the canvas.
@@ -226,7 +493,7 @@ impl Figure {
 
     pub fn draw(&mut self, s: &Shot, canvas: &mut Canvas) {
         for (i, b) in self.bones.iter().enumerate() {
-            let own = Turn::of(&s.joints[i], b.pivot);
+            let own = s.turns[i];
             self.turns[i] = match b.parent {
                 Some(p) => self.turns[p].then(&own),
                 None => own,
@@ -247,21 +514,26 @@ impl Figure {
         self.depth.resize(w * h, f32::MIN);
         self.col.resize(w * h, [0.0; 4]);
         let (mut low, mut high) = ([f32::MAX; 2], [f32::MIN; 2]);
-        let parts = std::mem::take(&mut self.parts);
-        for part in &parts {
+        let mut parts = std::mem::take(&mut self.parts);
+        // (big enough on the screen, every point counts)
+        let cell = MELT / s.px;
+        if (cell / self.cell.max(1e-6) - 1.0).abs() > 0.15 {
+            self.cell = cell;
+            parts.iter_mut().filter(|p| !p.flat).for_each(|p| (p.v, p.f) = (vec![], vec![]));
+        }
+        for part in &mut parts {
             if part.name.starts_with('+') && !s.with.contains(&part.name.as_str()) {
+                if !part.v.is_empty() {
+                    (part.v, part.f) = (vec![], vec![]);
+                }
                 continue;
+            }
+            if part.v.is_empty() {
+                part.fetch(&self.paint, self.cell);
             }
             self.seen.clear();
             for v in &part.v {
-                let mut p = v.p;
-                if part.flat {
-                    for k in 0..2 {
-                        if v.b[0] as usize == self.eyes[k] {
-                            p[1] = p[1].min(EYE.0 + EYE.1 - s.lids[k] * 2.0 * EYE.1 + 0.02);
-                        }
-                    }
-                }
+                let p = v.p;
                 let (mut q, mut n) = ([0.0; 3], [0.0; 3]);
                 for (b, w) in v.b.iter().zip(v.w) {
                     if w > 0.0 {
@@ -441,6 +713,54 @@ fn fill(t: [&[f32; 7]; 3], area: f32, flat: bool, w: usize, h: usize, depth: &mu
             for j in 0..4 {
                 ink[j] += dc[j];
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod pace {
+    use super::*;
+
+    /// What one picture of him takes (`cargo test pace -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn pace() {
+        let rig = crate::body::Rig::of(&Figure::load());
+        let mut fig = Figure::load();
+        let mut l = crate::live::Live::new(0.0, 3);
+        let mut v = vec![Turn::NONE; rig.at.len()];
+        let mut c = Canvas::new(373, 364);
+        let mut best = f64::MAX;
+        for _ in 0..12 {
+            let t = std::time::Instant::now();
+            for _ in 0..25 {
+                l.update(1.0 / 60.0, &crate::live::Ask { to: Some(l.at[0] + 9.0), run: false, look: None });
+                l.pose(&rig, &mut v);
+                c.clear();
+                fig.draw(&Shot { turns: &v, with: &[], pivot: (0.0, FEET), at: (186.0, 280.0), px: 139.0 / (TOP - FEET), roll: 0.0 }, &mut c);
+            }
+            best = best.min(t.elapsed().as_secs_f64() / 25.0 * 1000.0);
+        }
+        for p in fig.parts.iter().filter(|p| !p.v.is_empty()) {
+            println!("{} {} places {} faces", p.name, p.v.len(), p.f.len());
+        }
+        println!("{best:.2} ms a picture");
+        // PACE=file: him at his size on the desktop, from the front, on his way and lying
+        if let Ok(out) = std::env::var("PACE") {
+            let mut c = Canvas::new(960, 220);
+            for i in 0..6 {
+                let mut l = crate::live::Live::new(0.0, 3);
+                for k in 0..110 + i * 7 {
+                    if i > 3 && k == 40 {
+                        l.fall([if i == 4 { 1.0 } else { -1.0 }, 0.3]);
+                    }
+                    l.update(1.0 / 60.0, &crate::live::Ask { to: (1..4).contains(&i).then_some(if i == 2 { -40.0 } else { 40.0 }), run: i == 3, look: None });
+                }
+                l.pose(&rig, &mut v);
+                fig.draw(&Shot { turns: &v, with: &["+e.dot.R", "+e.dot.L"], pivot: (0.0, FEET), at: (80.0 + 160.0 * i as f32, 190.0), px: 139.0 / (TOP - FEET), roll: 0.0 }, &mut c);
+            }
+            let px: Vec<u8> = c.px.iter().flat_map(|q| [16, 8, 0].map(|s| ((q >> s & 255) + 130 * (255 - (q >> 24)) / 255) as u8)).collect();
+            let _ = image::save_buffer(out, &px, 960, 220, image::ColorType::Rgb8);
         }
     }
 }

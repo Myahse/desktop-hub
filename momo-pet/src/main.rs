@@ -1,4 +1,4 @@
-//! Momo, the red panda, living on the Windows desktop.
+//! Momo, the cat in the white hoodie, living on the Windows desktop.
 //!
 //! One see-through, always-on-top window that follows him around. It is a layered window
 //! updated with per-pixel alpha (UpdateLayeredWindow), so clicks go through everywhere except
@@ -11,6 +11,7 @@ mod acting;
 mod anim;
 mod away;
 mod banter;
+mod body;
 mod brain;
 mod broforce;
 mod care;
@@ -25,6 +26,7 @@ mod figure;
 #[cfg(test)]
 mod figure_tests;
 mod flight;
+mod friend;
 mod fx;
 mod glass;
 mod hands;
@@ -34,6 +36,8 @@ mod knows;
 mod letter;
 mod library;
 mod life;
+mod live;
+mod live_film;
 mod memory;
 mod mind;
 mod ninja;
@@ -204,10 +208,12 @@ fn menu(hwnd: HWND, opens_folders: bool, watching: bool, talking: bool, dressed:
         let _ = AppendMenuW(m, MF_STRING, 13, w!("Bamboo snack"));
         let _ = AppendMenuW(m, MF_STRING, 14, w!("Coffee break"));
         let _ = AppendMenuW(m, MF_STRING, 5, w!("Play hide and seek"));
+        let _ = AppendMenuW(m, MF_STRING, 35, w!("Play with his friend"));
         let _ = AppendMenuW(m, MF_STRING, 4, w!("Nap time"));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(m, MF_STRING | if opens_folders { MF_CHECKED } else { MF_UNCHECKED }, 7, w!("Momo may open folders"));
         let _ = AppendMenuW(m, MF_STRING | if dressed { MF_CHECKED } else { MF_UNCHECKED }, 15, w!("Christmas clothes"));
+        let _ = AppendMenuW(m, MF_STRING | if friend::home() { MF_CHECKED } else { MF_UNCHECKED }, 36, w!("Momo's friend lives here"));
         let _ = AppendMenuW(m, MF_STRING, 6, w!("About Momo..."));
         let _ = AppendMenuW(m, MF_STRING, 9, w!("Bye Momo (quit)"));
         let (x, y) = cursor();
@@ -254,7 +260,7 @@ fn about(s: &pet::Soul) {
         format!("{}{}", "\u{25CF}".repeat(n), "\u{25CB}".repeat(5 - n))
     };
     let text = format!(
-        "Momo, baby red panda\n\n\
+        "Momo, the cat in the white hoodie\n\n\
          Curious\t{}\nPlayful\t{}\nShy\t{}\nLazy\t{}\nCuddly\t{}\n\n\
          Loves you\t{}\n\n\
          Petted {} times, danced to {} songs, hid {} times,\nclimbed {} windows, ran to {} messages.",
@@ -410,7 +416,7 @@ fn selftest() {
         if std::env::var_os("MOMO_WARDROBE").is_some() {
             let mut o = outfit::Outfit::default();
             all = vec![Glass::card(wardrobe::parts(&o, false), at)];
-            (o.fur, o.cloth, o.hair, o.head, o.face, o.neck, o.back) = (10, 4, 4, 6, 2, 2, 2);
+            (o.fur, o.cloth, o.head, o.face, o.neck, o.back) = (11, 4, 6, 2, 2, 2);
             all.push(Glass::card(wardrobe::parts(&o, true), at));
         }
         if std::env::var_os("MOMO_ROOM").is_some() {
@@ -532,7 +538,7 @@ fn selftest() {
         let only: Vec<&str> = a.get(2).map(|s| s.split(',').collect()).unwrap_or_default();
         let list: Vec<_> = anim::all(tall).into_iter().filter(|m| only.is_empty() || only.contains(&m.name.as_str())).collect();
         let shots = a.get(3).and_then(|s| s.parse().ok()).unwrap_or(if only.is_empty() { 3 } else { 8 });
-        let (w, h) = ((tall * 1.7) as usize, (tall * 1.6) as usize);
+        let (w, h) = ((tall * 1.7) as usize, (tall * 1.8) as usize);
         let cols = shots * if only.is_empty() { 4 } else { 1 };
         let rows = (list.len() * shots).div_ceil(cols);
         let mut all = vec![0u8; cols * w * rows * h * 3];
@@ -560,7 +566,7 @@ fn selftest() {
                 let mut c = draw::Canvas::new(w, h);
                 let t0 = Instant::now();
                 let held = m.name == "held";
-                actor.draw(&mut c, (w as f32 * 0.5, if held { tall * 0.38 } else { h as f32 - tall * 0.12 }), tall, held, 0.0);
+                actor.draw(&mut c, (w as f32 * 0.5, if held { tall * 0.38 } else { h as f32 - tall * 0.32 }), tall, held, 0.0);
                 spent += t0.elapsed().as_secs_f32() * 1000.0;
                 n += 1;
                 let cell = i * shots + k;
@@ -568,6 +574,8 @@ fn selftest() {
                     let q = ((cell / cols * h + j / w) * cols * w + cell % cols * w + j % w) * 3;
                     let rest = 255 - (p >> 24);
                     for (d, sh, bg) in [(0, 16, 104), (1, 8, 92), (2, 0, 170)] {
+                        // (what he stands on is darker)
+                        let bg = if (j / w) as f32 > h as f32 - tall * 0.32 { bg / 2 } else { bg };
                         all[q + d] = ((p >> sh & 255) + bg * rest / 255).min(255) as u8;
                     }
                 }
@@ -612,6 +620,102 @@ fn selftest() {
         return;
     }
     // --scenes out.png: a moment of every scene, side by side
+    // --cost: a minute of each at the pace of the desktop, how many pictures and how much of one core
+    if std::env::args().any(|a| a == "--cost") {
+        let tall = 139.0;
+        let px = tall / (figure::TOP - figure::FEET);
+        for (name, calm) in [("idle", true), ("sit", true), ("sleep", false), ("bop", false), ("dance", false)] {
+            let mut actor = acting::Actor::new();
+            let mut c = draw::Canvas::new(286, 279);
+            let (mut n, mut drawn, t0) = (0, 0, Instant::now());
+            for i in 0..3600 {
+                let t = i as f32 / 60.0;
+                actor.update(1.0 / 60.0, &acting::Now { name, t, secs: 2.0, pointer: (20.0, 3.0), rested: 9.0, beat: name == "bop" && i % 30 == 0, ..Default::default() });
+                drawn += 1;
+                let gap = if name == "sleep" { 5 } else if calm { 3 } else { 2 };
+                if drawn >= gap && (actor.moved(px) || drawn > 240) {
+                    c.clear();
+                    actor.draw(&mut c, (143.0, 220.0), tall, false, 0.0);
+                    (drawn, n) = (0, n + 1);
+                }
+            }
+            println!("{name}: {:.1} pictures a second, {:.2} % of a core", n as f32 / 60.0, t0.elapsed().as_secs_f32() / 60.0 * 100.0);
+        }
+        // the same for how he stands, goes and falls by balance
+        for (name, what) in [("idle", 0), ("walk", 1), ("run", 2), ("land_hard", 3)] {
+            let (mut actor, mut l) = (acting::Actor::new(), live::Live::new(0.0, 5));
+            let mut c = draw::Canvas::new(286, 279);
+            let (mut n, mut drawn, mut out, t0) = (0, 0, 0, Instant::now());
+            for i in 0..3600 {
+                if what == 3 && i % 480 == 10 {
+                    let q = i as f32;
+                    l.fall([q.sin(), 0.0]);
+                }
+                let to = if what == 1 || what == 2 { Some(l.at[0] + 20.0) } else { None };
+                l.update(1.0 / 60.0, &live::Ask { to, run: what == 2, look: None });
+                actor.update(1.0 / 60.0, &acting::Now { name, t: 1.0, secs: 2.0, pointer: (20.0, 3.0), rested: 9.0, live: Some(&l), ..Default::default() });
+                drawn += 1;
+                let gap = l.gap(actor.far(px));
+                if drawn >= gap && (actor.moved(px) || drawn > 240) {
+                    c.clear();
+                    actor.draw(&mut c, (143.0, 220.0), tall, false, 0.0);
+                    (drawn, n) = (0, n + 1);
+                    let edge = (0..279).any(|y| c.px[y * 286] >> 24 > 0 || c.px[y * 286 + 285] >> 24 > 0) || (0..286).any(|x| c.px[x] >> 24 > 0 || c.px[278 * 286 + x] >> 24 > 0);
+                    out += i32::from(edge);
+                }
+            }
+            println!("live {name}: {:.1} pictures a second, {:.2} % of a core, {out} cut off by the window", n as f32 / 60.0, t0.elapsed().as_secs_f32() / 60.0 * 100.0);
+        }
+        return;
+    }
+    // --film out_dir "idle:2,wave,cheer,idle:1" [fps] ["pointer"]: one after the other as he does them on the
+    // desktop, a picture each
+    if let Some(out) = std::env::args().skip_while(|a| a != "--live").nth(1) {
+        let fps = std::env::args().skip_while(|a| a != "--live").nth(2).and_then(|s| s.parse().ok()).unwrap_or(60);
+        return live_film::run(std::path::Path::new(&out), fps);
+    }
+    if std::env::args().any(|a| a == "--film") {
+        let a: Vec<String> = std::env::args().skip_while(|a| a != "--film").skip(1).collect();
+        let (Some(out), Some(list)) = (a.first(), a.get(1)) else { return };
+        let fps: usize = a.get(2).and_then(|s| s.parse().ok()).unwrap_or(30);
+        let near = a.iter().any(|s| s == "pointer");
+        let _ = std::fs::create_dir_all(out);
+        let tall = 210.0;
+        let anims = anim::all(tall);
+        let mut actor = acting::Actor::new();
+        for (k, v) in a.iter().flat_map(|s| s.split(',')).filter_map(|s| s.split_once('=')) {
+            let mut o = outfit::Outfit::default();
+            *o.slot(k) = v.parse().unwrap_or(0);
+            actor.wear(o);
+        }
+        let (w, h) = (340usize, 330usize);
+        let (mut n, mut tick) = (0, 0usize);
+        for s in list.split(',') {
+            let (name, secs) = s.split_once(':').unwrap_or((s, ""));
+            let Some(m) = anims.iter().find(|m| m.name == name) else { continue };
+            let secs = secs.parse().unwrap_or(m.duration());
+            for i in 0..(secs * 60.0) as usize {
+                let side = m.view == anim::View::Side;
+                let v = m.speed / (tall / (figure::TOP - figure::FEET));
+                let beat = matches!(name, "bop" | "bop_cool" | "listen") && tick % 30 == 0;
+                let c = tick as f32 / 60.0;
+                let pointer = if near { ((c * 0.9).sin() * 7.0, 1.0) } else { (12.0, 2.0) };
+                actor.update(1.0 / 60.0, &acting::Now { name, t: i as f32 / 60.0, secs: m.duration(), side, facing: -1.0, speed: (-v, 0.0), pointer, beat, rested: if near { 0.1 } else { 9.0 }, ..Default::default() });
+                if tick % (60 / fps) == 0 {
+                    let mut c = draw::Canvas::new(w, h);
+                    actor.draw(&mut c, (w as f32 * 0.46, h as f32 - 24.0), tall, false, 0.0);
+                    let all: Vec<u8> = c.px.iter().flat_map(|p| {
+                        let rest = 255 - (p >> 24);
+                        [(16, 104), (8, 92), (0, 170)].map(|(sh, bg)| ((p >> sh & 255) + bg * rest / 255).min(255) as u8)
+                    }).collect();
+                    let _ = image::save_buffer(std::path::Path::new(out).join(format!("{n:04}.png")), &all, w as u32, h as u32, image::ColorType::Rgb8);
+                    n += 1;
+                }
+                tick += 1;
+            }
+        }
+        return;
+    }
     if std::env::args().any(|a| a == "--scenes") {
         let Some(out) = std::env::args().skip_while(|a| a != "--scenes").nth(1) else { return };
         let body = HEIGHT_AT_96DPI * 1.5;
@@ -853,9 +957,12 @@ fn main() {
         let mut want_look: Vec<outfit::Wish> = vec![];
         let mut worn = momo.soul.outfit;
         actor.wear(worn);
+        let mut momo_talks = false;
         // hide and seek, and what comes next (his words stay up for a moment first)
         let mut game: Option<seek::Game> = None;
         let mut next_game: Option<(seek::Want, Instant)> = None;
+        // his friend (friend.rs)
+        let mut friend = friend::Friend::new(friend::Size { height, tall, zoom, cw, ch, feet: feet_in_canvas });
         let mut goals = ninja::trained().goals;
         let mut give: Option<(Vec<PathBuf>, Option<crafts::Craft>)> = None;
         // a folder Momo opened himself: (when asked, window in front before) then (window, its title)
@@ -984,6 +1091,7 @@ fn main() {
                         if momo.is_held() {
                             momo.release();
                         } else if down_at.is_some() {
+                            friend.stop(&mut momo);
                             // a click: open (or close) the chat bubble
                             if game.is_some() {
                                 momo.poke(); // (found!)
@@ -1006,6 +1114,7 @@ fn main() {
                         down_at = None;
                     }
                     Input::Menu => {
+                        friend.stop(&mut momo);
                         // (read first: the notebook must be free again for what you choose)
                         let (watch, talk, helps, curious, practises) = {
                             let st = brain::store();
@@ -1092,6 +1201,11 @@ fn main() {
                         }
                         33 => want_look.push(outfit::Wish::Card),
                         34 => momo.tricks(&tricks::SHOW),
+                        35 => {
+                            friend::want(friend::Want::Here(true));
+                            friend::want(friend::Want::Play(None));
+                        }
+                        36 => friend::want(friend::Want::Here(!friend::home())),
                         10 => momo.command("guitar", None),
                         11 => momo.command("glasses", None),
                         12 => momo.command("music", None),
@@ -1714,6 +1828,7 @@ fn main() {
             }
 
             beats += world.beat as u32;
+            (momo.scale, momo.talks) = (worn.scale(), momo_talks);
             momo.update(&anims, &world, dt);
 
             // hide and seek, peekaboo, a look at you
@@ -1750,6 +1865,15 @@ fn main() {
                     save_soul(&momo.soul);
                 }
             }
+
+            // his friend, and what they do together
+            let mood = friend::Mood {
+                may: free && game.is_none() && next_game.is_none() && !chat.open && !momo.is_held() && opening.is_none() && opened.is_none() && give.is_none() && !fx.playing(),
+                calm: world.typing < 0.3 && !world.video,
+                learning: school::at_it(),
+                fr: tasks::in_french(chat.last_said()),
+            };
+            friend.tick(&anims, &world, &mut momo, &mut fx, &mood, wearing, gaming, dt);
 
             // what goes on in the computer, and ideas of his own
             if game.is_none() && errand.is_none() && held.is_none() && letter.is_none() && study.as_ref().is_none_or(|s| !s.running()) {
@@ -1901,7 +2025,10 @@ fn main() {
             let v = ((look.at.0 - was_at.0) / px / dt.max(0.004), (was_at.1 - look.at.1) / px / dt.max(0.004));
             was_at = look.at;
             let jumped = v.0.abs() > 160.0 || v.1.abs() > 160.0;
-            let eyes = (look.at.0, look.at.1 - tall * 0.57);
+            let eyes = (look.at.0, look.at.1 - tall * 0.72);
+            // a window you just opened or a new page: he looks that way
+            let notice = (world.fg_changed || world.page_changed).then(|| world.fg.and_then(|id| world.ledges.iter().find(|g| g.id == id))).flatten().map(|g| (((g.x0 + g.x1) / 2.0 - eyes.0) / px, (eyes.1 - g.y) / px - 1.5));
+            let mood = 0.5 * momo.soul.affection + 0.4 * world.music - if world.night { 0.7 } else { 0.0 };
             let doing = acting::Now {
                 name: &a.name,
                 t: look.t,
@@ -1913,12 +2040,16 @@ fn main() {
                 pointer: game.as_ref().and_then(|g| g.face()).map_or(((cur.0 - eyes.0) / px, (eyes.1 - cur.1) / px), |f| (f.0 * 3.0, f.1 * 2.0)),
                 rested: world.user_idle,
                 beat: world.beat && world.music > 0.3,
-                talking: voice::SPEAKING.load(std::sync::atomic::Ordering::Relaxed),
+                talking: voice::SPEAKING.load(std::sync::atomic::Ordering::Relaxed) || chat.talking(),
                 landed: momo.landed,
                 wall: look.wall,
                 edge: look.edge.map(|e| figure::FEET + e / px),
                 dressed: wearing,
+                notice,
+                mood,
+                live: momo.live(),
             };
+            momo_talks = doing.talking;
             actor.update(dt, &doing);
             fx.mood(&a.name, look.t, dt, &spot);
             // a new picture only when he visibly moved: 60 a second in your hand and in the air, 30 when
@@ -1930,20 +2061,25 @@ fn main() {
             let lively = momo.is_held() || !momo.on_ground();
             let shift = (within.0 - was_in.0).abs().max((within.1 - was_in.1).abs()).max((within.2 - was_in.2).abs() * tall).max((within.3 - was_in.3).abs() * 20.0);
             let around = errand.is_some() || held.is_some() || fx.showing() || momo.below().is_some();
-            let same = !(actor.moved(px) || shift > 0.8 || around || drawn > 240);
+            let far = actor.far(px);
+            let same = !(far > 0.6 || shift > 0.8 || around || drawn > 240);
+            // (never more than 30 a second; his window goes along at 60)
             let gap = if lively {
-                1
+                2
+            } else if let Some(l) = momo.live().filter(|_| !momo.asleep()) {
+                l.gap(far)
             } else if napping {
                 3
             } else if momo.asleep() {
                 5
-            } else if momo.idle() && !fx.showing() {
+            } else if momo.idle() && !fx.showing() || matches!(a.name.as_str(), "read" | "sit" | "think" | "laptop" | "yawn" | "dizzy") {
                 3
             } else {
                 2
             };
             if same || drawn < gap {
-                if origin != was_origin {
+                let steps = momo.live().is_some_and(|l| l.steps()) && !lively;
+                if origin != was_origin && !(steps && drawn < gap) {
                     was_origin = origin;
                     let _ = SetWindowPos(hwnd, None, origin.0 as i32, origin.1 as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                 }
@@ -2011,6 +2147,7 @@ fn main() {
             e.leave();
         }
         save_soul(&momo.soul);
+        friend.save();
         let _ = DestroyWindow(hwnd);
     }
 }

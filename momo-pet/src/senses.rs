@@ -148,6 +148,10 @@ pub struct Senses {
     /// music app windows that were up (not minimized) last time
     music_up: Vec<isize>,
     perch_was: bool,
+    /// the windows as last listed, where each frame was (as Windows itself says), and when
+    wins: Vec<Win>,
+    raw: Vec<RECT>,
+    listed: Option<(Instant, isize)>,
 }
 
 /// the keys whose presses count as typing: letters, digits, space, backspace, punctuation
@@ -267,6 +271,9 @@ impl Senses {
             first: true,
             music_up: Vec::new(),
             perch_was: false,
+            wins: vec![],
+            raw: vec![],
+            listed: None,
         };
         s.audio = Self::open_audio();
         s
@@ -308,6 +315,38 @@ impl Senses {
 
     /// every visible top-level window, front to back (minimized ones too: their titles still
     /// tell about new messages, but they are nowhere to stand)
+    /// The same, but all of it (names, titles, who covers whom) only eight times a second or when
+    /// another window comes to the front. In between only those he could stand on are followed.
+    fn around(&mut self, own: HWND) -> Vec<Win> {
+        let raw = |h: HWND| {
+            let mut r = RECT::default();
+            unsafe { GetWindowRect(h, &mut r).is_ok().then_some(r) }
+        };
+        let front = unsafe { GetForegroundWindow() }.0 as isize;
+        let fresh = self.listed.is_some_and(|(t, f)| f == front && t.elapsed().as_millis() < 125);
+        let mut wins = std::mem::take(&mut self.wins);
+        let mut same = fresh;
+        if fresh {
+            for (w, was) in wins.iter_mut().zip(&mut self.raw).filter(|(w, _)| w.standable) {
+                match raw(w.h) {
+                    // (gone, or a new size: look properly)
+                    Some(r) if r.right - r.left == was.right - was.left && r.bottom - r.top == was.bottom - was.top => {
+                        let (dx, dy) = (r.left - was.left, r.top - was.top);
+                        w.r = RECT { left: w.r.left + dx, top: w.r.top + dy, right: w.r.right + dx, bottom: w.r.bottom + dy };
+                        *was = r;
+                    }
+                    _ => same = false,
+                }
+            }
+        }
+        if !same {
+            wins = self.windows(own);
+            self.raw = wins.iter().map(|w| if w.standable { raw(w.h).unwrap_or_default() } else { RECT::default() }).collect();
+            self.listed = Some((Instant::now(), front));
+        }
+        wins
+    }
+
     fn windows(&mut self, own: HWND) -> Vec<Win> {
         let mut out = Vec::new();
         unsafe {
@@ -472,7 +511,7 @@ impl Senses {
     }
 
     pub fn tick(&mut self, own: HWND, dt: f32) -> Sensed {
-        let wins = self.windows(own);
+        let wins = self.around(own);
         let mut ledges = Self::ledges(&wins);
         ledges.extend(Self::widget_ledges(&wins));
 
@@ -514,7 +553,11 @@ impl Senses {
         // ---- typing (only counts presses; which key it was is never kept)
         let mut presses = 0;
         let mut enter = false;
-        unsafe {
+        // (nothing touched for a moment: no key can have gone down)
+        if crate::away::secs() > 0.6 {
+            self.keys_down = [false; 256];
+        } else {
+            unsafe {
             for vk in 0..256usize {
                 if !typing_key(vk) && vk != 0x0D {
                     continue;
@@ -528,6 +571,7 @@ impl Senses {
                     }
                 }
                 self.keys_down[vk] = down;
+            }
             }
         }
         let typed_recently = self.last_key.elapsed().as_secs_f32() < 8.0;
@@ -620,6 +664,7 @@ impl Senses {
         let music_app = if self.first { None } else { up.iter().find(|h| !self.music_up.contains(h)).copied() };
         self.music_up = up;
         self.first = false;
+        self.wins = wins;
 
         Sensed {
             ledges,

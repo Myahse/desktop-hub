@@ -1,9 +1,9 @@
 # Momo pet
 
-Momo, a little character in a red panda outfit, living on the Windows desktop. A small native Rust app (no web page
+Momo, a little character in a white cat-ear hoodie with a screen for a face, living on the Windows desktop. A small native Rust app (no web page
 inside): one see-through, always-on-top window that walks around with him.
 
-- **Alive, not a flip-book**: a small 3D character in a red panda outfit, drawn live by the
+- **Alive, not a flip-book**: a small 3D character in a cat-ear hoodie, drawn live by the
   processor alone (no graphics card, no web page). It breathes, blinks, looks at your pointer, and
   its ears, hair, hem and tail lag behind and settle by themselves.
 - **Lives on the desktop**: walks along the taskbar, idles and breathes, blinks, waves when your
@@ -175,9 +175,17 @@ no internet. "I'm going, go learn" sends him off a minute after you leave, for u
   Ninjas helper" takes it away. He plays only in the second profile and copies your progress to
   `%LOCALAPPDATA%\MomoPet\ninja\your-saves` first. When you allow it he goes there by himself while you work: 25 minutes at
   a time, at least three hours apart, never on battery or during a game of yours. `ninja/build.cmd` builds the file.
-- **His looks** (`src/outfit.rs`, `src/wardrobe.rs`): "change your look" opens his wardrobe (colours, ears, hats, glasses,
+- **His looks** (`src/outfit.rs`, `src/wardrobe.rs`): "change your look" opens his wardrobe (colours of his hoodie, its trim and his eyes, hats, glasses,
   scarf, cape, wings, size), or just say it: "wear a crown", "be blue". **His moves** (`src/tricks.rs`): "do a flip", "show me
   your moves".
+- **His balance** (`src/live.rs`, `live_walk.rs`, `live_fall.rs`, `live_app.rs`): standing, walking, running, jumping,
+  stumbling and falling over are not recorded: his body is worked out picture by picture, with springs, footsteps and his
+  weight, so no two steps are the same. Pull a window from under him or throw him and he catches himself, or falls and gets up.
+- **His friend**: Kiko, a smaller one in mint green, lives on the same desktop (`src/friend.rs`). They greet, dance, read, play the guitar, tell each other what Momo read about, play tag, and hide and seek with each other. When you are away they play Momo's practice games side by side, so he gets through more of them. "Bring your friend", "send your friend home", "call your friend Pixel", "play tag", "learn together", or right-click either of them. Both keep to 30 pictures a second and share one look around the desktop.
+- **How he moves** (`src/acting.rs`): a move keeps the swing of the one before it, hips first, head and hands last; ears, hair
+  and tail follow his own hops and turns. Standing, he shifts his weight and has small habits; he starts when your pointer
+  rushes at him, looks up when it comes gently, turns to a window you open, sways to the music and talks with his hands.
+  `--selftest --film DIR "idle:2,wave,spin"` writes it picture by picture, `--selftest --cost` says what it takes.
 - **Hide and seek** (`src/seek.rs`): he hides behind a window or the taskbar, you click him; then you hide. With the
   **camera** (`src/sight.rs`) he looks for your face, but only after your yes: it is on only during the game, in a process of
   its own that ends with it, Windows' own face finder runs on this PC, and no picture is kept or sent. Without it you hide

@@ -141,7 +141,7 @@ impl Settings {
             }
         }
         ly += ROW;
-        if Self::row(ui, lx, ly, lw, "Momo on the desktop", "The red panda who walks on your windows", self.momo, "set-momo") {
+        if Self::row(ui, lx, ly, lw, "Momo on the desktop", "The little cat who walks on your windows", self.momo, "set-momo") {
             let on = !self.momo;
             self.momo = on;
             let app = ctx.app.clone();

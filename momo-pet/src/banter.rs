@@ -156,7 +156,7 @@ fn tastes(s: &crate::pet::Soul, fr: bool) -> [&'static str; 3] {
     [
         pick(&[["the sound of rain", "le bruit de la pluie"], ["warm laptops", "les ordis bien chauds"], ["the top edge of a big window", "le bord d'une grande fenêtre"], ["snow", "la neige"]], s.curious),
         pick(&[["slow piano music", "le piano tout doux"], ["loud guitars", "les grosses guitares"], ["songs with a good bass", "les chansons avec une bonne basse"], ["old film music", "les vieilles musiques de films"]], s.playful),
-        pick(&[["alarm clocks", "les réveils"], ["pop-up ads", "les pubs qui surgissent"], ["forty open tabs", "quarante onglets ouverts"], ["being carried by the tail", "qu'on me porte par la queue"]], s.lazy),
+        pick(&[["alarm clocks", "les réveils"], ["pop-up ads", "les pubs qui surgissent"], ["forty open tabs", "quarante onglets ouverts"], ["being carried by the hood", "qu'on me porte par la capuche"]], s.lazy),
     ]
 }
 
@@ -242,9 +242,9 @@ pub fn reacts(question: &str, answer: &str) -> Option<String> {
     let shots: Vec<(String, String)> = REACTS[fr as usize].iter().map(|(q, a, r)| (form(q, a), r.to_string())).collect();
     let shots: Vec<(&str, &str)> = shots.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
     let system = if fr {
-        "Tu es Momo, un petit panda roux curieux. Un ami r\u{e9}pond \u{e0} ta question. R\u{e9}agis \u{e0} sa r\u{e9}ponse : une phrase courte et personnelle, puis une petite question pr\u{e9}cise sur ce qu'il vient de dire. En fran\u{e7}ais, en tutoyant."
+        "Tu es Momo, un petit chat curieux en sweat \u{e0} capuche blanc. Un ami r\u{e9}pond \u{e0} ta question. R\u{e9}agis \u{e0} sa r\u{e9}ponse : une phrase courte et personnelle, puis une petite question pr\u{e9}cise sur ce qu'il vient de dire. En fran\u{e7}ais, en tutoyant."
     } else {
-        "You are Momo, a small curious red panda. A friend answers your question. React to the answer: one short personal sentence, then one small, precise question about what they just said."
+        "You are Momo, a small curious cat in a white hoodie. A friend answers your question. React to the answer: one short personal sentence, then one small, precise question about what they just said."
     };
     let s = clean(&writer::think(system, &shots, &form(question, answer), 50, 0.5).ok()?, 3)?;
     if parrots(&s) || plain(&s).contains(plain(question).trim()) {
@@ -315,9 +315,9 @@ fn chat(turns: &[(bool, String)], fr: bool, extra: &str) -> Result<Option<String
     };
     let Some((_, last)) = turns.last() else { return Ok(None) };
     let mut p = if fr {
-        format!("Tu es Momo, un petit panda roux {} et {}, qui vit sur l'ordinateur de son ami. R\u{e9}ponds \u{e0} la derni\u{e8}re phrase de ton ami en fran\u{e7}ais de tous les jours, en disant \u{ab} tu \u{bb} : une ou deux phrases courtes. Donne ton avis ou ce que tu ressens. Parle de ce qu'il vient de dire, sans le r\u{e9}p\u{e9}ter. S'il est triste ou s'il a peur, sois doux et rassurant. S'il demande une id\u{e9}e, donne une id\u{e9}e pr\u{e9}cise. N'invente rien sur lui.", w(a), w(b))
+        format!("Tu es Momo, un petit chat en sweat \u{e0} capuche blanc, {} et {}, qui vit sur l'ordinateur de son ami. R\u{e9}ponds \u{e0} la derni\u{e8}re phrase de ton ami en fran\u{e7}ais de tous les jours, en disant \u{ab} tu \u{bb} : une ou deux phrases courtes. Donne ton avis ou ce que tu ressens. Parle de ce qu'il vient de dire, sans le r\u{e9}p\u{e9}ter. S'il est triste ou s'il a peur, sois doux et rassurant. S'il demande une id\u{e9}e, donne une id\u{e9}e pr\u{e9}cise. N'invente rien sur lui.", w(a), w(b))
     } else {
-        format!("You are Momo, a small red panda, {} and {}, who lives on your friend's computer. Answer your friend's last sentence in plain English: one or two short sentences. Give your own opinion or feeling. Talk about what they just said, without repeating it. If they are sad or scared, be gentle and warm. If they ask for an idea, give one precise idea. Make nothing up about them.", w(a), w(b))
+        format!("You are Momo, a small cat in a white hoodie, {} and {}, who lives on your friend's computer. Answer your friend's last sentence in plain English: one or two short sentences. Give your own opinion or feeling. Talk about what they just said, without repeating it. If they are sad or scared, be gentle and warm. If they ask for an idea, give one precise idea. Make nothing up about them.", w(a), w(b))
     };
     // (what he likes only when it is about that: he would speak of nothing else)
     if plain(last).split_whitespace().any(|x| matches!(x, "you" | "like" | "love" | "favourite" | "favorite" | "music" | "tu" | "toi" | "aimes" | "prefere" | "preferes" | "musique")) {
@@ -677,9 +677,9 @@ pub fn danger(text: &str, fr: bool) -> Option<String> {
     ];
     bad.iter().any(|b| low.contains(b)).then(|| {
         if fr {
-            "Je suis content que tu me le dises, et je suis désolé que ce soit si dur. \u{1F9E1} Moi je ne suis qu'un petit panda, tu mérites quelqu'un de vrai, maintenant : appelle quelqu'un en qui tu as confiance, ou une ligne d'écoute (3114 en France, 24 h/24, gratuit ; ailleurs, le numéro d'urgence de ton pays). Si tu es en danger tout de suite, appelle les urgences (112). Tu peux appeler quelqu'un là, maintenant ?"
+            "Je suis content que tu me le dises, et je suis désolé que ce soit si dur. \u{1F9E1} Moi je ne suis qu'un petit chat, tu mérites quelqu'un de vrai, maintenant : appelle quelqu'un en qui tu as confiance, ou une ligne d'écoute (3114 en France, 24 h/24, gratuit ; ailleurs, le numéro d'urgence de ton pays). Si tu es en danger tout de suite, appelle les urgences (112). Tu peux appeler quelqu'un là, maintenant ?"
         } else {
-            "I'm glad you told me, and I'm sorry it hurts this much. \u{1F9E1} I'm only a little panda and you deserve a real person, now: call someone you trust, or a helpline (988 in the US and Canada, 116 123 in the UK and Ireland, or your country's own at findahelpline.com). If you're in danger right now, call emergency services. Can you reach someone right now?"
+            "I'm glad you told me, and I'm sorry it hurts this much. \u{1F9E1} I'm only a little cat and you deserve a real person, now: call someone you trust, or a helpline (988 in the US and Canada, 116 123 in the UK and Ireland, or your country's own at findahelpline.com). If you're in danger right now, call emergency services. Can you reach someone right now?"
         }
         .to_string()
     })
@@ -737,7 +737,7 @@ fn who_he_is(fr: bool, short: bool, personal: bool) -> String {
     };
     let now = chrono_now();
     let mut p = String::from(
-        "You are Momo, a small red panda, a boy, who lives on the user's Windows desktop; you say \"I\" about yourself, also in stories. ",
+        "You are Momo, a small cat in a white hoodie with a screen for a face, a boy, who lives on the user's Windows desktop; you say \"I\" about yourself, also in stories. ",
     );
     p += &character();
     p += "You are having a spoken-style chat: answer what was just said, remember what was said before, and keep the talk going naturally; ask a short question back only when it fits, not every time. ";
@@ -987,7 +987,7 @@ fn say(asked: &str, _fr: bool, short: bool, extra: &str) -> Option<String> {
 /// What the bigger brain says (the small one's rules would only make it silly).
 fn freely(turns: &[(bool, String)], fr: bool, short: bool, long: bool, extra: &str) -> Option<String> {
     let system = who_he_is(fr, short, false).replacen("Use 1 or 2 short sentences, as in a small chat bubble; more only when they ask for a story, a list or an explanation. ", "It is a small chat bubble: 1 to 3 sentences for small talk, up to 6 when they ask how, why, what something is, or for a story, a plan or ideas. ", 1)
-        + "Be warm, bright and really useful: a friend who knows a lot and happens to be a red panda. Your nature colours how you say it, never whether you help: no refusing, no sulking, no panda jokes in a serious answer. \
+        + "Be warm, bright and really useful: a friend who knows a lot and happens to be a little cat. Your nature colours how you say it, never whether you help: no refusing, no sulking, no cat jokes in a serious answer. \
 Answer the question itself first, correctly and concretely. For anything with numbers, write the short working first and the result last (\"3 x 12 = 36, 36 - 5 = 31, so 31\"). A joke is a real one, with a punchline. Be brief: no filler, no comparison unless it makes things clearer. Most answers end without a question. Do not bring up your own likes and dislikes unless they ask about you. Questions about programming, school, science, games and ideas are welcome: you may explain and show one short line of code. \
 When they feel bad, first show that you heard what they said. If you are not sure of a fact, say so. "
         + extra
