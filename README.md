@@ -140,7 +140,7 @@ me to call Sam tomorrow at 6", "close Word and open Spotify", "why is my PC slow
 ("now zip it", "same for notes.txt") and learns your own words ("when I say cinema, open Netflix").
 
 He can answer out loud, with a mouth that follows his words: right-click him, **Momo talks out loud**. **Get Momo's
-natural voice (147 MB)** in the same menu gives him a voice of his own, in English and French. It's computer-made, on
+natural voice (130 MB)** in the same menu gives him a voice of his own, in English and French. It's computer-made, on
 your own PC: once it's there it needs no internet, and it leaves the memory again when he's quiet. (The voice is
 [Supertonic 3](https://huggingface.co/Supertone/supertonic-3), OpenRAIL-M licence, run by
 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), Apache 2.0.)

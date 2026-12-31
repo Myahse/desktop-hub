@@ -19,7 +19,8 @@ use windows::Win32::Media::MMTIME;
 const FROM: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download";
 /// (file, address, size, what it must be)
 const PARTS: [(&str, &str, u64, &str); 2] = [
-    ("sherpa-onnx-v2.0.4-win-x64-shared-MD-MinSizeRel.tar.bz2", "v2.0.4", 24_963_185, "c4c9189610fdde0eea60420412f2e7563f1c6a55a85d2a644832fca23477f467"),
+    // (the one that needs no C++ runtime on the PC)
+    ("sherpa-onnx-v2.0.4-win-x64-shared-MT-MinSizeRel-lib.tar.bz2", "v2.0.4", 7_360_023, "dc8e8538f9687a0339898f9221c7d38c75d30295ca338bdc7ce3eec0225b55e5"),
     ("sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2", "tts-models", 128_774_318, "82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427"),
 ];
 /// What is kept of them.

@@ -203,7 +203,7 @@ fn menu(hwnd: HWND, opens_folders: bool, watching: bool, talking: bool, dressed:
         } else if natural::getting() {
             (MF_GRAYED, w!("Momo's natural voice (on its way)"))
         } else {
-            (MF_UNCHECKED, w!("Get Momo's natural voice (147 MB)"))
+            (MF_UNCHECKED, w!("Get Momo's natural voice (130 MB)"))
         };
         let _ = AppendMenuW(m, MF_STRING | own, 37, name);
         let _ = AppendMenuW(m, MF_STRING | if helps { MF_CHECKED } else { MF_UNCHECKED }, 26, w!("Momo helps by himself"));
@@ -1171,7 +1171,7 @@ fn main() {
                         37 => {
                             natural::get();
                             chat.show((momo.x, momo.y), height, false);
-                            chat.tell("I'm getting my own voice: 147 MB, only this once. It stays on your PC. I'll tell you when I have it.");
+                            chat.tell("I'm getting my own voice: 130 MB, only this once. It stays on your PC. I'll tell you when I have it.");
                         }
                         26 => {
                             let on = {
