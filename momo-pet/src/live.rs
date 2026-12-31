@@ -16,6 +16,10 @@ mod walk;
 mod fall;
 #[path = "live_app.rs"]
 mod app;
+#[path = "live_act.rs"]
+mod act;
+pub use act::{heave, Act, Wall, DANGLE, HIGH};
+use act::Hands;
 use app::Carried;
 use fall::Down;
 use walk::Walk;
@@ -181,6 +185,8 @@ pub struct Live {
     /// moved by the desktop: how, and how far his own height is above where he is drawn
     carried: Carried,
     lift: f32,
+    /// what his hands are at (live_act.rs)
+    hands: Hands,
     /// he stays between these
     pub floor: V2,
 }
@@ -238,6 +244,7 @@ impl Live {
             turns: false,
             carried: Carried::No,
             lift: 0.0,
+            hands: Hands::default(),
             floor: [-1e6, 1e6],
         }
     }
@@ -330,6 +337,9 @@ impl Live {
         }
         if self.down.is_some() {
             self.tumble(dt, ask);
+            return;
+        }
+        if self.jig(dt, ask) {
             return;
         }
         self.lie.to(0.0, 2.6, 1.0, dt);
@@ -925,17 +935,18 @@ impl Live {
         let carry = if stands { 0.10 } else { 0.055 + if strolls { 0.115 } else { 0.075 } * walks };
         let breath = (self.clock * 1.75).sin();
 
+        let more = self.hands.lean;
         let low = (-self.y).max(0.0);
         let bow = 0.055 * vf + 0.22 * brisk * brisk + 0.045 * af + 0.55 * low;
-        self.hips[0].to(bow.clamp(-0.35, 0.60) * 0.55, 2.6, 0.75, dt);
-        self.hips[1].to(load * carry - 0.03 * al - 0.02 * vl, 2.6, 0.7, dt);
-        self.hips[2].to(if strolls { -0.27 } else { -0.21 } * apart, 3.2, 0.8, dt);
+        self.hips[0].to(bow.clamp(-0.35, 0.60) * 0.55 + more.hips[0], 2.6, 0.75, dt);
+        self.hips[1].to(load * carry - 0.03 * al - 0.02 * vl + more.hips[1], 2.6, 0.7, dt);
+        self.hips[2].to(if strolls { -0.27 } else { -0.21 } * apart + more.hips[2], 3.2, 0.8, dt);
         let up = (self.vy * 0.03).clamp(-0.12, 0.12);
-        self.chest[0].to((bow + 0.05 * sc).clamp(-0.40, 0.75) + 0.012 * breath - up - 0.06 * bob, 2.1, 0.55, dt);
-        self.chest[1].to(-self.hips[1].x * if strolls { 0.95 } else { 0.75 } - 0.05 * al, 2.0, 0.55, dt);
+        self.chest[0].to((bow + 0.05 * sc).clamp(-0.40, 0.75) + 0.012 * breath - up - 0.06 * bob + more.chest[0], 2.1, 0.55, dt);
+        self.chest[1].to(-self.hips[1].x * if strolls { 0.95 } else { 0.75 } - 0.05 * al + more.chest[1], 2.0, 0.55, dt);
         let shows = -self.yaw.x.sin() * (vf * 1.2).clamp(0.0, 1.0) * (1.0 - 0.4 * brisk);
         self.open(dt, 0.50 - 0.10 * brisk);
-        self.chest[2].to(0.10 * shows + (0.22 + 0.10 * brisk) * apart, 2.8 + 0.8 * brisk, 0.65, dt);
+        self.chest[2].to(0.10 * shows + (0.22 + 0.10 * brisk) * apart + more.chest[2], 2.8 + 0.8 * brisk, 0.65, dt);
 
         // eyes jump there, the head comes after and dips on its way, the body last (tick)
         let rel = wrap(gaze[0] - self.yaw.x).clamp(-1.25, 1.25);
@@ -946,8 +957,8 @@ impl Live {
         // (never so far round that you see the back of his head)
         let turn = (round + rel * 0.80 * (1.0 - 0.45 * walks) + 0.42 * shows).clamp(-most, most) - round;
         self.head[2].to(turn.clamp(-1.1, 1.1) + no, if self.shake > 0.0 { 4.0 } else { 1.45 }, 0.72, dt);
-        self.head[0].to(-gaze[1] * if gaze[1] < 0.0 { 0.50 } else { 0.75 } + 0.07 * self.head[2].v.abs().min(3.0) + self.chest[0].x * 0.16 + 0.020 * breath - 0.10 * self.give.x, 1.9, 0.62, dt);
-        self.head[1].to(self.chest[1].x * 0.35 - 0.10 * far.clamp(-0.6, 0.6) * (1.0 - walks) - 0.05 * al + walks * (0.19 * load - 0.10 * shows), 1.7, 0.5, dt);
+        self.head[0].to(-gaze[1] * if gaze[1] < 0.0 { 0.50 } else { 0.75 } + 0.07 * self.head[2].v.abs().min(3.0) + self.chest[0].x * 0.16 + 0.020 * breath - 0.10 * self.give.x + more.head[0], 1.9, 0.62, dt);
+        self.head[1].to(self.chest[1].x * 0.35 - 0.10 * far.clamp(-0.6, 0.6) * (1.0 - walks) - 0.05 * al + walks * (0.19 * load - 0.10 * shows) + more.head[1], 1.7, 0.5, dt);
         for (e, g) in self.eyes.iter_mut().zip([far.clamp(-0.55, 0.55), (gaze[1] + self.head[0].x).clamp(-0.4, 0.4)]) {
             e.to(g, 7.0, 0.8, dt);
         }
@@ -967,6 +978,7 @@ impl Live {
             let late = if strolls { 0.16 * walks - (0.050 * self.arm[k][0].v).clamp(-0.35, 0.35) } else { 0.0 };
             self.arm[k][2].to(0.22 + 1.45 * brisk + 0.45 * (self.arm[k][0].x.max(0.0)) + 0.30 * sc + late, 2.6, 0.6, dt);
         }
+        self.hands(dt);
         self.light(dt, af, al, vf);
     }
 
@@ -1040,6 +1052,22 @@ impl Live {
             let [f, o, e] = self.arm[k].map(|a| a.x);
             out[ua] = Turn::of(&Joint { rot: [-f.clamp(-1.3, 2.3), 0.0, s * o.clamp(-0.15, 1.35)], ..Default::default() }, at(ua));
             out[fa] = Turn::of(&Joint { rot: [-e.clamp(0.0, 1.9), 0.0, -s * 0.15 * e], ..Default::default() }, at(fa));
+            // (his hand is somewhere: the elbow finds its way, from how the arm hangs)
+            let h = &self.hands.hand[k];
+            if h.much.x > 0.004 {
+                let q = h.much.x.clamp(0.0, 1.0);
+                let (up, wr) = (at(ua), at(rig.arm[k][2]));
+                let free = chest.then(&out[ua]);
+                let (from, elbow, hang) = (chest.at(up), free.at(at(fa)), free.then(&out[fa]).at(wr));
+                let goal = [h.at[0].x, h.at[1].x + FEET, h.at[2].x];
+                let to = add(hang, sub(goal, hang), q);
+                let bow = sub(elbow, add(from, sub(hang, from), 0.5));
+                let pole = add(bow.map(|x| x * (1.0 - q)), [s * lf[0] * 0.75, -0.75, s * lf[1] * 0.75 - 0.15], q);
+                let (n, got) = bend(from, to, len(sub(at(fa), up)), len(sub(wr, at(fa))), pole, 1.0 + 0.38 * q);
+                let (upper, fore) = (along(up, at(fa), from, n), along(at(fa), wr, n, got));
+                out[ua] = chest.back().then(&upper);
+                out[fa] = upper.back().then(&fore);
+            }
             let [th, sn, ft] = rig.leg[k];
             let (hip, knee, ankle) = (at(th), at(sn), at(ft));
             let (from, to) = (hips.at(hip), foot[k].at(ankle));

@@ -224,3 +224,66 @@ pub fn desk(out: &Path) {
         let _ = image::save_buffer(out.join(format!("{:04}.png", n - 1)), &px, w as u32, h as u32, image::ColorType::Rgb8);
     }
 }
+
+/// (live_tests.rs, hands_film) What he does with his hands, one after the other, on the same made-up desktop.
+#[cfg(test)]
+pub fn hands(out: &Path) {
+    use crate::pet::{Ground, Pet, Soul, Spot, World};
+    let _ = std::fs::create_dir_all(out);
+    let var = |n: &str, d: usize| std::env::var(n).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let (part, many) = (var("PART", 0), var("MANY", 1));
+    let (w, h, height, dt) = (1280usize, 560usize, 190.0f32, 1.0 / 60.0);
+    let tall = height * 0.86;
+    let anims = crate::anim::all(tall);
+    let mut p = Pet::new(&anims, height, 1.0, 330.0, 519.0, Soul { playful: 0.0, curious: 0.0, shy: 0.0, cuddly: 0.0, ..Default::default() });
+    p.seed(5);
+    let mut actor = Actor::new();
+    let floor = Ground::floor(520.0, 0.0, w as f32);
+    let win = Ground { y: 290.0, x0: 690.0, x1: 1090.0, id: 7, kind: Spot::Window, bottom: 470.0, wall_l: Some(690.0), wall_r: Some(1090.0) };
+    let mut was = (p.x, p.y);
+    let mut cursor = (1200.0f32, 60.0f32);
+    p.errand_start();
+    for f in 0..60 * 53usize {
+        let t = f as f32 * dt;
+        let at = |s: f32| f == (s * 60.0) as usize;
+        if at(2.0) { p.game_steps(&[("wave", 0.0)]); }
+        if at(5.6) { p.game_steps(&[("dance", 16.5)]); }
+        if at(22.5) { p.game_steps(&[("cheer", 0.0)]); }
+        if at(24.5) { p.game_steps(&[("knock", 0.0)]); }
+        if at(27.5) { p.carries = true; p.errand_go(0, 480.0); }
+        if at(31.0) { p.carries = false; p.game_steps(&[("throw", 0.0), ("catch", 1.0)]); }
+        let world = World {
+            floor, ledges: vec![win], caret: None, cursor, user_idle: 9.0, night: false, music: 1.0, beat: f % 29 == 0, music_at: None, video: false,
+            typing: 0.0, typing_in: None, sent: false, message: None, fg: None, fg_changed: false, page_changed: false, music_app: None, perch_new: false, perching: false,
+        };
+        if at(33.5) { assert!(p.shove(&world)); }
+        if at(39.0) { assert!(p.game_climb(&win, 0.0, &world)); }
+        if at(43.5) { p.errand_go(0, 400.0); }
+        if at(47.0) { cursor = (p.x + 40.0, p.y - 270.0); p.hang_on(cursor.0, cursor.1); }
+        if t > 49.0 && t < 50.5 { cursor.0 += 3.0; }
+        p.update(&anims, &world, dt);
+        let look = p.look(&anims, &world);
+        let a = &anims[look.anim];
+        let px = tall / (TOP - FEET);
+        let v = ((look.at.0 - was.0) / px / dt, (was.1 - look.at.1) / px / dt);
+        was = look.at;
+        let v = if v.0.abs() > 160.0 || v.1.abs() > 160.0 { (0.0, 0.0) } else { v };
+        actor.update(dt, &crate::acting::Now {
+            name: &a.name, t: look.t, secs: a.duration(), side: a.view == crate::anim::View::Side, facing: p.facing(), speed: v,
+            pointer: (30.0, 9.0), rested: 9.0, landed: p.landed, wall: look.wall, edge: look.edge.map(|e| FEET + e / px), live: p.live(), ..Default::default()
+        });
+        if f % 2 != 0 || f / 2 % many != part {
+            continue;
+        }
+        let mut c = Canvas::new(w, h);
+        actor.draw(&mut c, look.at, tall, p.is_held(), look.rot);
+        let mut px: Vec<u8> = c.px.iter().enumerate().flat_map(|(i, q)| {
+            let (x, y) = ((i % w) as f32, (i / w) as f32);
+            let bg = if y > floor.y { [44, 48, 62] } else if x > win.x0 && x < win.x1 && y > win.y && y < win.bottom { if y < win.y + 24.0 { [70, 76, 98] } else { [226, 230, 238] } } else { [130, 142, 172] };
+            let rest = 255 - (q >> 24);
+            [16, 8, 0].iter().zip(bg).map(|(sh, bg)| ((q >> sh & 255) + bg * rest / 255).min(255) as u8).collect::<Vec<_>>()
+        }).collect();
+        for j in 0..14i32 { for i in 0..=j * 2 / 3 { let k = ((cursor.1 as i32 + j).clamp(0, h as i32 - 1) as usize * w + (cursor.0 as i32 + i).clamp(0, w as i32 - 1) as usize) * 3; px[k..k + 3].fill(255); } }
+        let _ = image::save_buffer(out.join(format!("{:05}.png", f / 2)), &px, w as u32, h as u32, image::ColorType::Rgb8);
+    }
+}

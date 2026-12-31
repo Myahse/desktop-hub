@@ -962,7 +962,7 @@ fn main() {
         let mut game: Option<seek::Game> = None;
         let mut next_game: Option<(seek::Want, Instant)> = None;
         // his friend (friend.rs)
-        let mut friend = friend::Friend::new(friend::Size { height, tall, zoom, cw, ch, feet: feet_in_canvas });
+        let mut friend = friend::Friend::new(friend::Size { height, tall, zoom, cw, ch, feet: feet_in_canvas }, hwnd);
         let mut goals = ninja::trained().goals;
         let mut give: Option<(Vec<PathBuf>, Option<crafts::Craft>)> = None;
         // a folder Momo opened himself: (when asked, window in front before) then (window, its title)

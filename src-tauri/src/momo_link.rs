@@ -78,6 +78,20 @@ pub fn widgets(rects: &[[i32; 4]]) {
     send_json(serde_json::json!({ "event": "widgets", "rects": rects }));
 }
 
+/// Where the desktop's icons are, and what each opens (for its picture), so Momo and his friend can
+/// play with one. It never leaves this computer.
+pub fn icons(rects: &[[i32; 4]], what: &[(String, String)]) {
+    type Sent = (Vec<[i32; 4]>, Vec<(String, String)>, Instant);
+    static LAST: Mutex<Option<Sent>> = Mutex::new(None);
+    let Ok(mut last) = LAST.lock() else { return };
+    if last.as_ref().is_some_and(|(r, w, at)| r.as_slice() == rects && w.as_slice() == what && at.elapsed() < Duration::from_secs(30)) {
+        return;
+    }
+    *last = Some((rects.to_vec(), what.to_vec(), Instant::now()));
+    let text = serde_json::to_string(what).unwrap_or_default();
+    send_json(serde_json::json!({ "event": "icons", "rects": rects, "text": text, "id": std::process::id() }));
+}
+
 /// Where Desktop Hub's search field is while it is open (screen pixels), so Momo can come and
 /// sit on it; `None` when it closes.
 pub fn search_field(rect: Option<[i32; 4]>) {

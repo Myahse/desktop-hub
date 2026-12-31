@@ -285,6 +285,15 @@ impl Fx {
         }
     }
 
+    /// A little burst anywhere on the screen, away from him: small stars that fly off.
+    pub fn pop(&mut self, at: (f32, f32)) {
+        for i in 0..4 {
+            let a = (0.4 + i as f32 * 1.55).sin_cos();
+            let r = 70.0 * self.unit / 2.0;
+            self.throw(["star", "spark"][i % 2], at, (at.0 + a.1 * r, at.1 + a.0 * r), 0.42, 14.0, true, &[]);
+        }
+    }
+
     /// One of the little pictures flies.
     pub fn throw(&mut self, name: &str, from: (f32, f32), to: (f32, f32), secs: f32, arc: f32, spin: bool, end: &'static [&'static str]) {
         if let Some(f) = self.art.get(name).map(twin) {
@@ -568,7 +577,7 @@ fn words(text: &str, unit: f32) -> Option<Frame> {
 // ------------------------------------------------------------------ things that fly
 
 /// A see-through window with one picture in it, crossing the screen. Clicks go through it.
-struct Flyer {
+pub struct Flyer {
     hwnd: HWND,
     dc: HDC,
     dib: HBITMAP,
@@ -615,6 +624,24 @@ impl Flyer {
         }
     }
 
+    /// One that goes where it is put.
+    pub fn still(pic: Frame) -> Option<Flyer> {
+        Flyer::new(pic, (0.0, 0.0), (0.0, 0.0), 1.0, 0.0, false, &[]).map(|mut f| {
+            f.t = 9.0;
+            f
+        })
+    }
+
+    pub fn put(&mut self, at: (f32, f32), rot: f32) {
+        // (its first picture, or it moved)
+        let moved = (at.0 - self.to.0).abs().max((at.1 - self.to.1).abs()) > 0.4 || (rot - self.arc).abs() > 0.02;
+        if self.t < 1.0 && !moved {
+            return;
+        }
+        (self.t, self.to, self.arc) = (0.0, at, rot);
+        self.paint(at, rot);
+    }
+
     /// False when it has arrived.
     fn step(&mut self, dt: f32) -> bool {
         self.t += dt;
@@ -624,8 +651,13 @@ impl Flyer {
         }
         let x = self.from.0 + (self.to.0 - self.from.0) * q;
         let y = self.from.1 + (self.to.1 - self.from.1) * q - self.arc * 4.0 * q * (1.0 - q);
-        let mid = self.canvas.w as f32 * 0.5;
         let rot = if self.spin { self.t * 11.0 } else { 0.18 * (self.t * 6.0).sin() };
+        self.paint((x, y), rot);
+        true
+    }
+
+    fn paint(&mut self, (x, y): (f32, f32), rot: f32) {
+        let mid = self.canvas.w as f32 * 0.5;
         self.canvas.clear();
         self.canvas.draw(&self.pic, &Place { pivot: (self.pic.w as f32 * 0.5, self.pic.h as f32 * 0.5), at: (mid, mid), sx: 1.0, sy: 1.0, rot, nearest: false });
         unsafe {
@@ -635,7 +667,6 @@ impl Flyer {
             let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
             let _ = UpdateLayeredWindow(self.hwnd, None, Some(&pos), Some(&size), Some(self.dc), Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA);
         }
-        true
     }
 }
 

@@ -90,6 +90,26 @@ pub fn open_gallery() {
     post(imp::WM_APP_EDIT);
 }
 
+/// The icon Momo and his friend play with: not drawn meanwhile (a click where it belongs still opens it).
+static LENT: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
+/// (never longer than this, whatever becomes of them)
+const LENT_FOR: std::time::Duration = std::time::Duration::from_secs(100);
+
+pub fn lend(id: &str, on: bool) {
+    if let Ok(mut l) = LENT.lock() {
+        *l = (on && !id.is_empty()).then(|| (id.to_string(), std::time::Instant::now()));
+    }
+    wake();
+}
+
+fn lent() -> Option<String> {
+    let mut l = LENT.lock().ok()?;
+    if l.as_ref().is_some_and(|(_, at)| at.elapsed() > LENT_FOR) {
+        *l = None;
+    }
+    l.as_ref().map(|(id, _)| id.clone())
+}
+
 /// The layout was changed elsewhere: read it again.
 pub fn reload() {
     RELOAD_ASK.store(true, Ordering::SeqCst);
@@ -338,6 +358,8 @@ mod imp {
         /// The lyrics on the desktop: there, and light.
         words: Option<bool>,
         launching: Option<(String, Instant)>,
+        /// the icon Momo has
+        away: Option<String>,
         /// Apps just dropped from the taskbar, gliding from the drop point into their
         /// cell: id → (start cell origin x, y, when).
         arriving: HashMap<String, (f32, f32, Instant)>,
@@ -426,6 +448,7 @@ mod imp {
                 app_drag: None,
                 last_click: None,
                 launching: None,
+                away: None,
                 words: None,
                 arriving: HashMap::new(),
             };
@@ -841,6 +864,14 @@ mod imp {
                 })
                 .collect();
             crate::momo_link::widgets(&on_screen);
+            let (tiles, what): (Vec<_>, Vec<_>) = self.dapps.iter().filter_map(|a| {
+                let (cx, cy) = self.app_cell_pos(a.col, a.row);
+                let (l, t) = (cx + (APP_CELL_W - APP_TILE) / 2.0, cy + 6.0);
+                let px = |x: f32| (x * scale).round() as i32;
+                let r = [self.mon.left + px(l), self.mon.top + px(t), self.mon.left + px(l + APP_TILE), self.mon.top + px(t + APP_TILE)];
+                a.launch.clone().map(|w| (r, (a.id.clone(), w)))
+            }).unzip();
+            crate::momo_link::icons(&tiles, &what);
             let mut parts: Vec<D2D_RECT_F> = if full {
                 vec![screen]
             } else {
@@ -1227,6 +1258,11 @@ mod imp {
             self.snow_drawn = snow::changed(On::Apps);
             snow::only_apps(&list.iter().map(|a| a.id.as_str()).collect::<Vec<_>>());
             for a in &list {
+                if self.away.as_deref() == Some(a.id.as_str()) {
+                    let (hx, hy) = self.app_cell_pos(a.col, a.row);
+                    self.hits.push((rect(hx + 4.0, hy, APP_CELL_W - 8.0, APP_CELL_H - 4.0), Target::App(a.id.clone())));
+                    continue;
+                }
                 let (mut cx, mut cy) = self.app_cell_pos(a.col, a.row);
                 if let Some((id, x, y, true)) = &self.app_drag {
                     if *id == a.id {
@@ -1823,6 +1859,15 @@ mod imp {
             if d.words != words {
                 d.words = words;
                 d.bent.clear();
+                d.dirty = true;
+            }
+            let away = super::lent();
+            if d.away != away {
+                // (back in its place, with a little hop)
+                if let (Some(id), None) = (d.away.take(), &away) {
+                    d.launching = Some((id, Instant::now()));
+                }
+                d.away = away;
                 d.dirty = true;
             }
             let due = d.dirty

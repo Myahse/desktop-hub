@@ -21,6 +21,11 @@ pub fn handle(app: &AppHandle, v: &Value) {
             crate::native_hub::open_code(app);
             Ok(("code", String::new()))
         }
+        // he plays with this desktop icon, or has put it back
+        "icon" => {
+            crate::native_desk::lend(&s("name"), on);
+            Ok(("icon", String::new()))
+        }
         "tell" => tell(app, &s("what"), &s("name")),
         _ => Err(("unknown", String::new())),
     };

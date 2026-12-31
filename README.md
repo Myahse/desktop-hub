@@ -107,7 +107,9 @@ windows, naps when you're away, dances to your music, runs over when a message c
 hides in folder windows, and lets you pick him up and throw him. He's his own little app
 (`momo-pet/`, installed next to Desktop Hub), and Desktop Hub tells him what's going on.
 He has a smaller friend in mint green, Kiko: they play tag and hide and seek, dance, read and practise together
-("send your friend home" when you want just Momo).
+("send your friend home" when you want just Momo). Momo looks after him: he runs over when Kiko falls, takes him on
+his head and gives him a hand up onto a window. They also play with a desktop icon: it goes back to its place, and
+nothing is moved, opened or deleted.
 
 **Let him out**
 

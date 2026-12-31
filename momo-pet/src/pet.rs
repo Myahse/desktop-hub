@@ -19,7 +19,7 @@
 
 use crate::anim::{Anim, View};
 use crate::figure::{FEET, TOP};
-use crate::live::{Ask, Live};
+use crate::live::{heave, Act, Ask, Live, Wall, DANGLE, HIGH};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
@@ -195,6 +195,10 @@ enum Mode {
     Climb { id: isize, side: f32, latched: bool },
     /// tucked in behind a window (a folder), peeking out now and then
     Hide { id: isize, until: f32 },
+    /// hanging by one hand from your pointer
+    Hang { until: f32 },
+    /// on somebody's head: he is taken along
+    Ride,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -234,6 +238,14 @@ struct Goal {
 struct Step {
     anim: &'static str,
     secs: Option<f32>,
+}
+
+/// how he leans, hanging by one hand
+const TILT: f32 = -0.50;
+
+fn smooth(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
 }
 
 fn once(anim: &'static str) -> Step {
@@ -380,6 +392,26 @@ pub struct Pet {
     sees: ((f32, f32), f32),
     shoved: f32,
     pointer_was: f32,
+    /// screen pixels to one of his own sizes (figure.rs)
+    px: f32,
+    /// what his hand goes to, until then
+    aim: ((f32, f32), f32),
+    /// he has something in his arms
+    pub carries: bool,
+    /// climbing: how far up already, how near the wall he is, how far over the top (and from how deep), and is he
+    /// to wait there for a hand
+    climbed: f32,
+    close: f32,
+    over: f32,
+    deep: f32,
+    pub waits_for_hand: bool,
+    waited: f32,
+    /// he jumps for the pointer; when he last did
+    grabs: bool,
+    last_hang: f32,
+    hang_was: f32,
+    /// the wall he pushes against
+    wall_at: (f32, f32),
 }
 
 impl Pet {
@@ -466,6 +498,19 @@ impl Pet {
             sees: ((0.0, 0.0), 0.0),
             shoved: -9.0,
             pointer_was: x,
+            px: (height * 0.86 / (TOP - FEET)).max(1.0),
+            aim: ((0.0, 0.0), 0.0),
+            carries: false,
+            climbed: 0.0,
+            close: 0.0,
+            over: 0.0,
+            deep: 0.0,
+            waits_for_hand: false,
+            waited: 0.0,
+            grabs: false,
+            last_hang: -120.0,
+            hang_was: x,
+            wall_at: (0.0, 0.0),
         };
         p.set_anim("air");
         p
@@ -515,7 +560,7 @@ impl Pet {
     }
 
     pub fn on_ground(&self) -> bool {
-        self.on.is_some() && !matches!(self.mode, Mode::Held | Mode::Fall | Mode::Climb { .. })
+        self.on.is_some() && !matches!(self.mode, Mode::Held | Mode::Fall | Mode::Climb { .. } | Mode::Hang { .. } | Mode::Ride)
     }
 
     fn hiding(&self) -> bool {
@@ -617,6 +662,7 @@ impl Pet {
                         self.mode = Mode::Climb { id, side, latched: false };
                         self.on = None;
                         self.vy = 0.0;
+                        (self.climbed, self.close, self.over, self.waited) = (0.0, 0.0, 0.0, 0.0);
                         self.facing = side;
                         self.set_anim("crouch");
                         self.t = 0.0;
@@ -1031,6 +1077,30 @@ impl Pet {
                 let secs = 2.0 + self.rand() * 3.0;
                 self.plan(vec![for_("watch", secs)]);
             }
+            return;
+        }
+
+        // your pointer rests up there, and nobody uses it: he jumps, and hangs from it
+        let up = (self.y - cy) / self.px;
+        if (2.5..45.0).contains(&w.user_idle)
+            && !w.video
+            && (3.4..11.0).contains(&up)
+            && (cx - self.x).abs() < 420.0 * k
+            && g.has(cx)
+            && self.clock - self.last_hang > 200.0
+            && self.chance(0.12 + 0.4 * self.soul.playful)
+        {
+            self.last_hang = self.clock;
+            self.hang_on(cx, cy);
+            return;
+        }
+        // you look at the screen and do nothing: he knocks on the glass
+        if (6.0..60.0).contains(&w.user_idle) && !w.video && self.chance(0.02 + 0.05 * self.soul.cuddly) {
+            self.plan(vec![once("knock"), once("wave")]);
+            return;
+        }
+        // a window in his way: he tries to push it
+        if self.chance(0.03 + 0.07 * self.soul.playful) && self.shove(w) {
             return;
         }
 
@@ -1708,6 +1778,174 @@ impl Pet {
         self.come_out();
     }
 
+    // ------------------------------------------------------------ with his hands (live_act.rs)
+
+    fn act(&self) -> Act {
+        if self.mode != Mode::Seq {
+            return Act::No;
+        }
+        match self.anim_name() {
+            "wave" => Act::Wave,
+            "cheer" => Act::Cheer,
+            "dance" => Act::Dance,
+            "pat" => Act::Pat,
+            "give" => Act::Give,
+            "carry" => Act::Carry,
+            "catch" => Act::Catch,
+            "throw" => Act::Throw,
+            "shove" => Act::Shove,
+            "knock" => Act::Knock,
+            "embrace" => Act::Hug,
+            _ => Act::No,
+        }
+    }
+
+    /// What his hand goes to, for a moment.
+    pub fn hand_to(&mut self, x: f32, y: f32) {
+        self.aim = ((x, y), self.clock + 0.3);
+    }
+
+    /// The top of his head on the screen.
+    pub fn head_at(&self) -> (f32, f32) {
+        let t = if self.lives { self.live.top() } else { [0.0, if matches!(self.anim_name(), "sit" | "cry" | "read") { 3.3 } else { 3.72 }] };
+        (self.x + t[0] * self.px, self.y - t[1] * self.px)
+    }
+
+    /// Between his hands: what he carries is there.
+    pub fn holds_at(&self) -> (f32, f32) {
+        let t = if self.lives { self.live.holds() } else { [0.0, 1.3] };
+        (self.x + t[0] * self.px, self.y - t[1] * self.px)
+    }
+
+    /// He fell, and isn't up again.
+    pub fn fell(&self) -> bool {
+        self.lives && self.live.is_down()
+    }
+
+    /// Up a side of the window (`by`: +1 its left one, -1 its right one, 0 the nearest), from the ground it
+    /// reaches down to. False: he can't.
+    pub fn game_climb(&mut self, t: &Ground, by: f32, w: &World) -> bool {
+        let Some(g) = self.on.filter(|_| self.on_ground() && !self.hiding()) else { return false };
+        self.goal = Some(Goal { id: t.id, x: self.x, why: Why::Errand, tries: 8, since: self.clock });
+        let t = w.ground(t.id, self.x).unwrap_or(*t);
+        // (only by its side, however low it is)
+        let side = [(t.wall_l, 1.0), (t.wall_r, -1.0)].into_iter().filter_map(|(x, s)| x.map(|x| (x - s * 3.0, s))).filter(|s| g.has(s.0) && (by == 0.0 || by == s.1) && g.y - t.bottom <= 2.6 * self.body).min_by(|a, b| (a.0 - self.x).abs().total_cmp(&(b.0 - self.x).abs()));
+        let Some((foot, side)) = side else {
+            self.goal = None;
+            return false;
+        };
+        self.climb = Some((t.id, side));
+        self.go_then(foot, "climb");
+        true
+    }
+
+    /// Both hands on the edge, waiting for somebody's.
+    pub fn at_the_edge(&self) -> bool {
+        matches!(self.mode, Mode::Climb { latched: true, .. }) && (self.waited > 0.0 || self.over > 0.0)
+    }
+
+    pub fn climbs(&self) -> bool {
+        matches!(self.mode, Mode::Climb { .. })
+    }
+
+    /// He jumps up there (somebody's head).
+    pub fn game_jump(&mut self, x: f32, y: f32) {
+        if self.on_ground() {
+            self.goal = None;
+            self.jump_to(x, y);
+        }
+    }
+
+    /// On his way down onto something.
+    pub fn drops(&self) -> bool {
+        self.mode == Mode::Fall && self.vy > 0.0
+    }
+
+    /// He sits on it and goes where it goes; every picture.
+    pub fn ride(&mut self, x: f32, y: f32) {
+        if self.mode != Mode::Ride {
+            self.queue.clear();
+            self.goal = None;
+            self.on = None;
+            self.asleep = false;
+            self.mode = Mode::Ride;
+            self.set_anim("sit");
+            self.t = 0.0;
+        }
+        (self.x, self.y) = (x, y);
+    }
+
+    pub fn rides(&self) -> bool {
+        self.mode == Mode::Ride
+    }
+
+    pub fn ride_end(&mut self, way: f32) {
+        if self.mode == Mode::Ride {
+            self.facing = way;
+            self.start_fall(way * 260.0 * self.k, -520.0 * self.k, FallKind::Leap);
+        }
+    }
+
+    /// He jumps for the pointer.
+    pub fn hang_on(&mut self, x: f32, y: f32) {
+        if !self.on_ground() {
+            return;
+        }
+        let (tx, ty) = (x - DANGLE[0] * self.px, y + DANGLE[1] * self.px);
+        if self.y - ty < 0.1 * self.px {
+            return;
+        }
+        self.jump_to(tx, ty);
+        self.grabs = true;
+        // (not too far to the side: a hop from right under it)
+        if (tx - self.x).abs() > 300.0 * self.k {
+            let g = self.on.unwrap();
+            self.grabs = false;
+            self.walk(tx.clamp(g.x0 + 20.0 * self.k, g.x1.max(g.x0 + 21.0 * self.k) - 20.0 * self.k), false, false);
+        }
+    }
+
+    pub fn hangs(&self) -> bool {
+        matches!(self.mode, Mode::Hang { .. })
+    }
+
+    fn update_hang(&mut self, w: &World, dt: f32, until: f32) {
+        let k = self.k;
+        let (cx, cy) = w.cursor;
+        // he swings after it, like anything that hangs
+        self.swing.vel += ((cx - self.hang_was) / (230.0 * k)).clamp(-0.5, 0.5);
+        self.hang_was = cx;
+        self.swing.step(0.04 * (self.clock * 2.6).sin(), 30.0, 1.1, dt);
+        self.swing.v = self.swing.v.clamp(-1.0, 1.0);
+        let (s, c) = (self.swing.v + TILT).sin_cos();
+        let (hx, hy) = (DANGLE[0] * self.px, -DANGLE[1] * self.px);
+        self.x = cx - (hx * c - hy * s);
+        self.y = cy + 7.0 * k - (hx * s + hy * c);
+        // (you want it back: he lets go at once, and flies if you were quick)
+        let until = if w.user_idle < 0.3 { until.min(self.clock + 0.9) } else { until };
+        self.mode = Mode::Hang { until };
+        let quick = self.cursor_speed > 1500.0 * k;
+        if quick || self.clock > until || self.y > w.floor.y {
+            let vx = if quick { (cx - self.cursor_prev.0 + self.swing.vel * -120.0 * k).clamp(-500.0 * k, 500.0 * k) } else { 0.0 };
+            self.y = self.y.min(w.floor.y - 1.0);
+            self.start_fall(vx, if quick { -260.0 * k } else { 0.0 }, FallKind::Air);
+        }
+    }
+
+    /// Off to the side of a window that stands in his way down here, to push it. False: there is none.
+    pub fn shove(&mut self, w: &World) -> bool {
+        let Some(g) = self.on else { return false };
+        let px = self.px;
+        let at = w.ledges.iter().filter(|l| l.id > 0 && l.y < g.y - 2.4 * px && l.bottom > g.y - 1.2 * px).flat_map(|l| [(l.wall_l, 1.0), (l.wall_r, -1.0)]).filter_map(|(x, s)| x.map(|x| (x, s, x - s * 1.12 * px)));
+        let Some((wall, _, x)) = at.filter(|a| a.2 > g.x0 + px && a.2 < g.x1 - px).min_by(|a, b| (a.2 - self.x).abs().total_cmp(&(b.2 - self.x).abs())).filter(|a| (a.2 - self.x).abs() < 700.0 * self.k) else { return false };
+        let y = g.y - 1.5 * px;
+        self.go_then(x, "shove");
+        let then = if self.chance(0.5) { "shrug" } else { "facepalm" };
+        self.queue.extend([once(then)]);
+        self.wall_at = (wall, y);
+        true
+    }
+
     /// The game is over for him, but he has something else to do already.
     pub fn game_off(&mut self) {
         self.game = false;
@@ -1736,6 +1974,11 @@ impl Pet {
 
     pub fn caught(&self) -> bool {
         self.caught
+    }
+
+    /// how far his body is over the edge already, 0 to 1
+    fn across(&self) -> f32 {
+        smooth((self.over - 0.42) / 0.38)
     }
 
     fn come_out(&mut self) {
@@ -1786,6 +2029,7 @@ impl Pet {
 
     pub fn pick_up(&mut self, anims: &[Anim], cursor: (f32, f32)) {
         self.asleep = false;
+        self.grabs = false;
         self.queue.clear();
         self.goal = None;
         self.reading = false;
@@ -1902,6 +2146,7 @@ impl Pet {
         self.t += dt;
         let k = self.k;
         let u = self.unit;
+        self.px = (anims[self.anim].grab.1.abs() * self.scale / (TOP - FEET)).max(1.0);
 
         // how fast the pointer moves (smoothed)
         let (cx, cy) = w.cursor;
@@ -2069,6 +2314,8 @@ impl Pet {
             Mode::Walk { target, run, chase } => self.update_walk(anims, w, dt, target, run, chase),
             Mode::Climb { id, side, latched } => self.update_climb(anims, w, dt, id, side, latched),
             Mode::Hide { id, until } => self.update_hide(w, dt, id, until),
+            Mode::Hang { until } => self.update_hang(w, dt, until),
+            Mode::Ride => {}
             Mode::Seq => {
                 self.swing.step(0.0, 60.0, 9.0, dt);
                 // "watch" = look at the pointer, on whichever side it is
@@ -2105,15 +2352,16 @@ impl Pet {
     /// Does his body move by balance now? (Sitting, dancing, climbing and the like are played.)
     fn living(&self, music: f32) -> bool {
         match self.mode {
-            Mode::Walk { .. } | Mode::Crouch { .. } | Mode::Climb { latched: false, .. } => true,
+            Mode::Walk { .. } | Mode::Crouch { .. } | Mode::Climb { .. } | Mode::Hang { .. } => true,
             Mode::Fall => matches!(self.fall, FallKind::Air | FallKind::Leap),
-            Mode::Held | Mode::Hide { .. } | Mode::Climb { .. } => false,
+            Mode::Held | Mode::Hide { .. } | Mode::Ride => false,
             Mode::Seq => match self.anim_name() {
                 _ if self.lives && self.live.is_down() => true,
                 "walk" => self.scene,
+                "wave" | "cheer" | "dance" | "pat" | "give" | "carry" | "catch" | "throw" | "shove" | "knock" | "embrace" => true,
                 "rise" | "settle" | "land" | "land_hard" | "bump" | "trip" | "teeter" => true,
                 // (to music and when he talks he moves with it)
-                "idle" | "blink" | "watch_l" | "watch_r" | "look_around" => !self.talks && (music < 0.3 || self.asleep),
+                "idle" | "blink" | "watch_l" | "watch_r" | "look_around" => self.carries || !self.talks && (music < 0.3 || self.asleep),
                 _ => false,
             },
         }
@@ -2136,8 +2384,7 @@ impl Pet {
             self.told = usize::MAX;
             return;
         }
-        // screen pixels to one of his own sizes
-        let px = (anims[self.anim].grab.1.abs() * self.scale / (TOP - FEET)).max(1.0);
+        let px = self.px;
         let x = self.x / px;
         if !was {
             self.live.stand(x);
@@ -2157,6 +2404,13 @@ impl Pet {
         match self.mode {
             Mode::Walk { target, run, chase } => ask = Ask { to: Some(if chase { cx } else { target } / px), run, look: None },
             Mode::Crouch { .. } => self.live.crouch(),
+            Mode::Climb { id, side, latched: true } => {
+                let edge = w.ground(id, self.x).map_or(0.0, |t| self.y - t.y);
+                let off = (side * 2.0 + side * self.body * 0.24 * self.close) * (1.0 - self.across()) - side * 26.0 * self.k * self.across();
+                let hangs = self.waited > 0.0 && self.over == 0.0;
+                self.live.wall(Wall { side, off: off / px, edge: edge / px, up: self.climbed, over: self.over, hangs });
+            }
+            Mode::Hang { .. } => self.live.hang(self.swing.v),
             Mode::Climb { .. } if self.anim_name() == "crouch" => self.live.crouch(),
             Mode::Climb { side, .. } => self.live.fly([0.0, -self.vy / px], side),
             Mode::Fall => self.live.fly([self.vx / px, -self.vy / px], if self.vx.abs() > 60.0 * self.k { self.vx.signum() } else { 0.0 }),
@@ -2204,6 +2458,13 @@ impl Pet {
             self.live.push([way * (0.7 + 0.7 * (self.cursor_speed / (9000.0 * self.k)).min(1.0)), 0.0], 1.0);
         }
         self.pointer_was = cx;
+        let act = if self.carries && matches!(self.mode, Mode::Walk { .. } | Mode::Seq) && !matches!(self.anim_name(), "throw") { Act::Carry } else { self.act() };
+        if act == Act::Shove {
+            self.aim = (self.wall_at, self.clock + 0.1);
+            self.sees = (self.wall_at, self.clock + 0.3);
+        }
+        let aim = if self.clock < self.aim.1 { Some(self.aim.0) } else { (act == Act::Wave && self.clock < self.sees.1).then_some(self.sees.0) };
+        self.live.does(act, self.t, aim.map(|a| at(a.0, a.1)), w.beat && w.music > 0.3, dt);
         self.live.update(dt, &ask);
         if self.on.is_some() {
             self.x = self.live.at[0] * px;
@@ -2313,12 +2574,32 @@ impl Pet {
             }
             return;
         }
+        self.close += (1.0 - self.close) * (1.0 - (-dt / 0.07).exp());
         // up an app to the box you type in: a quick scramble, so he gets there while you type
         let hurry = if id == -1 { 3.5 } else { 1.0 };
-        let speed = anims[self.anim].speed.max(30.0 * k) * 1.4 * hurry;
-        self.y -= speed * dt;
-        if self.y <= t.y {
-            // over the top
+        let left = (self.y - t.y) / self.px;
+        if self.over == 0.0 {
+            if left > HIGH * 0.96 {
+                // (an arm pulls, he goes up, and rests an instant: not like a lift)
+                let speed = anims[self.anim].speed.max(30.0 * k) * 1.25 * hurry * heave(self.climbed);
+                self.y -= speed * dt;
+                self.climbed += speed * dt / self.px;
+                return;
+            }
+            // both hands on the edge. Somebody up there gives him a hand?
+            if self.waits_for_hand && self.waited < 7.0 {
+                self.waited += dt;
+                return;
+            }
+            self.deep = left;
+        }
+        // over the top: he sags, pulls, folds over the edge, and gets his feet under him
+        self.over += dt * hurry / 1.25;
+        self.y = t.y + self.deep * self.px * (1.0 - smooth((self.over - 0.10) / 0.50));
+        self.x = wx - side * 2.0 + side * (2.0 + 26.0 * k) * self.across();
+        if self.over >= 1.0 {
+            self.over = 0.0;
+            self.waits_for_hand = false;
             self.y = t.y;
             self.x = (wx + side * 26.0 * k).clamp(t.x0 + 4.0, t.x1 - 4.0);
             self.on = Some(t);
@@ -2401,6 +2682,17 @@ impl Pet {
         let k = self.k;
         self.vy += Self::G * k * dt;
         self.vx *= (1.0 - 0.3 * dt).max(0.0);
+        if self.grabs {
+            // got it?
+            let (hx, hy) = (self.x + DANGLE[0] * self.px, self.y - DANGLE[1] * self.px);
+            if (hx - w.cursor.0).hypot(hy - w.cursor.1) < self.body * 0.42 {
+                (self.grabs, self.last_hang, self.hang_was) = (false, self.clock, w.cursor.0);
+                self.queue.clear();
+                self.swing = Spring { v: -TILT * 0.7, vel: (self.vx / (300.0 * k)).clamp(-3.0, 3.0) };
+                self.mode = Mode::Hang { until: self.clock + 4.0 + 3.0 * self.soul.playful };
+                return;
+            }
+        }
         let ny = self.y + self.vy * dt;
         let mut nx = self.x + self.vx * dt;
         self.fall_top = self.fall_top.min(self.y);
@@ -2436,6 +2728,7 @@ impl Pet {
             return;
         };
         self.pass_through = None;
+        self.grabs = false;
         self.landed = true;
         self.y = g.y;
         self.x = self.x.clamp(g.x0, g.x1.max(g.x0));
@@ -2468,20 +2761,24 @@ impl Pet {
         // (things he holds are on his right, except going left)
         let mirror = a.view == View::Side && self.facing > 0.0;
         let held = self.mode == Mode::Held;
-        let rot = if held || self.mode == Mode::Fall { self.swing.v } else { 0.0 };
+        let rot = match self.mode {
+            Mode::Hang { .. } => self.swing.v + TILT,
+            _ if held || self.mode == Mode::Fall => self.swing.v,
+            _ => 0.0,
+        };
         // climbing: next to the wall, his hands on it
         let wall = match self.mode {
             Mode::Climb { side, latched: true, .. } => Some(side),
             _ => None,
         };
-        let away = wall.map_or(0.0, |s| -s * self.body * 0.24);
+        let away = wall.map_or(0.0, |s| -s * self.body * 0.24 * self.close * (1.0 - self.across()));
         let (pivot, at) = if held { (a.grab, self.grab_at) } else { (a.anchor, (self.x + away, self.y + self.sink)) };
         let gy = match self.on {
             Some(g) => g.y,
             None => w.all().filter(|g| g.has(self.x) && g.y >= self.y - 1.0).map(|g| g.y).fold(w.floor.y, f32::min),
         };
         let height = (gy - self.y).max(0.0);
-        let hidden = self.sink > 0.5 || matches!(self.mode, Mode::Climb { .. });
+        let hidden = self.sink > 0.5 || matches!(self.mode, Mode::Climb { .. } | Mode::Ride);
         Look {
             anim: self.anim,
             t: self.t,

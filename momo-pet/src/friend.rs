@@ -26,6 +26,9 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+#[path = "friend_play.rs"]
+pub mod play;
+
 // ---------------------------------------------------------------- who he is
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -145,6 +148,30 @@ pub fn asked(text: &str, fr: bool) -> Option<String> {
         play(Some(What::Dance));
         return t(format!("{name}, let's dance!"), format!("{name}, on danse !"));
     }
+    if is(&["play ball", "play ball with your friend", "play catch", "play catch with your friend", "throw the ball", "jouez au ballon", "joue au ballon", "jouez a la balle", "joue au ballon avec your friend", "joue a la balle avec your friend"]) {
+        play(Some(What::Ball));
+        return t(format!("{name}, catch!"), format!("{name}, attrape !"));
+    }
+    if is(&["hug your friend", "give your friend a hug", "cuddle your friend", "fais un calin a your friend", "calin a your friend"]) {
+        play(Some(What::Hug));
+        return t(format!("Come here, {name}!"), format!("Viens là, {name} !"));
+    }
+    if is(&["take care of your friend", "look after your friend", "pat your friend", "comfort your friend", "occupe toi de your friend", "prends soin de your friend", "console your friend"]) {
+        play(Some(What::Pat));
+        return t(format!("Always. {name} is my little one."), format!("Toujours. {name}, c'est mon petit."));
+    }
+    if is(&["carry your friend", "take your friend on your head", "give your friend a ride", "porte your friend", "promene your friend"]) {
+        play(Some(What::Ride));
+        return t(format!("Hop on, {name}!"), format!("Monte, {name} !"));
+    }
+    if is(&["climb with your friend", "climb together", "help your friend up", "grimpe avec your friend", "grimpez ensemble", "aide your friend a grimper"]) {
+        play(Some(What::Up));
+        return t(format!("Up we go, {name}!"), format!("On grimpe, {name} !"));
+    }
+    if is(&["play with the icons", "play with an icon", "play with my icons", "play with the desktop", "joue avec les icones", "jouez avec les icones", "joue avec mes icones", "joue avec le bureau"]) {
+        play(Some(What::Icon));
+        return t("We only borrow one, it goes right back!".into(), "On en emprunte une, on la remet tout de suite !".into());
+    }
     if is(&["learn with your friend", "learn together", "study together", "practise together", "practice together", "practise with your friend", "practice with your friend", "apprends avec your friend", "apprenez ensemble", "entrainez vous", "entrainez vous ensemble"]) {
         if !home() {
             want(Want::Here(true));
@@ -169,6 +196,24 @@ pub enum What {
     Learn,
     Tag,
     Hide,
+    // (friend_play.rs)
+    /// he has fallen, and Momo comes
+    Help,
+    Pat,
+    Hug,
+    /// on Momo's head
+    Ride,
+    /// up a window, the last bit with a hand
+    Up,
+    Ball,
+    /// an icon off the desktop, tossed about and put back
+    Icon,
+}
+
+impl What {
+    fn is_play(self) -> bool {
+        matches!(self, What::Help | What::Pat | What::Hug | What::Ride | What::Up | What::Ball | What::Icon)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -192,6 +237,9 @@ enum Stage {
 pub enum Shows {
     Sign(usize, String, f32),
     Stars(usize),
+    Hearts(usize),
+    /// something came loose or clicked into place there
+    Pop((f32, f32)),
     /// Momo told him about this
     Told(String),
     /// a game is over, and he won it
@@ -214,6 +262,7 @@ pub struct Duo {
     /// who comes from the left
     left: usize,
     rng: u32,
+    pub play: play::Play,
 }
 
 /// what the two of them see of the day
@@ -228,7 +277,7 @@ pub struct Mood {
 
 impl Duo {
     pub fn new(seed: u32) -> Duo {
-        Duo { stage: Stage::Apart, since: 0.0, next: 9.0, last: What::Guitar, ask: None, n: 0, tag: String::new(), been: vec![], breath: 5.0, left: 0, rng: seed | 1 }
+        Duo { stage: Stage::Apart, since: 0.0, next: 9.0, last: What::Guitar, ask: None, n: 0, tag: String::new(), been: vec![], breath: 5.0, left: 0, rng: seed | 1, play: play::Play::new() }
     }
 
     pub fn on(&self) -> bool {
@@ -259,6 +308,7 @@ impl Duo {
         momo.game_off();
         friend.game_end();
         friend.game_off();
+        self.play.end(momo, friend);
         self.next = 45.0 + 75.0 * self.luck();
         self.to(Stage::Apart);
     }
@@ -273,6 +323,15 @@ impl Duo {
         let mut out = vec![];
         if !m.may || momo.is_held() || friend.is_held() {
             self.stop(momo, friend, m.may && !momo.is_held());
+            self.play.needs_help(friend, dt);
+            return out;
+        }
+        // he fell on his nose: whatever else, Momo comes
+        if self.play.needs_help(friend, dt) && !self.on() && momo.can_play() && !m.learning {
+            momo.game_start();
+            friend.game_start();
+            self.last = What::Help;
+            self.play_begin(What::Help, momo, friend, w, body, m, &mut out);
             return out;
         }
         let say = |en: &str, f: &str| if m.fr { f.to_string() } else { en.to_string() };
@@ -307,13 +366,14 @@ impl Duo {
                 } else if w.music > 0.3 && !w.video {
                     What::Dance
                 } else {
-                    let all = if told { &[What::Tag, What::Hide][..] } else { &[What::Hello, What::Read, What::Guitar, What::Tell, What::Tell, What::Tag, What::Tag, What::Hide][..] };
+                    let all = if told { &[What::Tag, What::Hide, What::Ball, What::Ride, What::Up, What::Icon][..] } else { &[What::Hello, What::Read, What::Guitar, What::Tell, What::Tag, What::Tag, What::Hide, What::Pat, What::Hug, What::Ride, What::Ride, What::Up, What::Up, What::Ball, What::Ball, What::Icon, What::Icon][..] };
                     let mut a = all[(self.luck() * all.len() as f32) as usize % all.len()];
-                    if a == self.last {
+                    if a == self.last || !self.possible(a, w, body, momo.x) {
                         a = all[(self.luck() * all.len() as f32) as usize % all.len()];
                     }
                     a
                 };
+                let what = if self.possible(what, w, body, momo.x) { what } else { What::Ball };
                 self.ask = None;
                 self.last = what;
                 momo.game_start();
@@ -327,7 +387,7 @@ impl Duo {
                 if self.n == 0 && self.since > 1.2 && both {
                     self.n = 1;
                     // on what they both stand on, or down on the taskbar
-                    let same = momo.on_what() == friend.on_what() && momo.on_what().is_some_and(|i| i > 0) && !matches!(what, What::Tag | What::Hide);
+                    let same = momo.on_what() == friend.on_what() && momo.on_what().is_some_and(|i| i > 0) && !matches!(what, What::Tag | What::Hide | What::Icon | What::Up);
                     let g = momo.on_what().filter(|_| same).and_then(|i| w.ground(i, momo.x)).filter(|g| g.x1 - g.x0 > body * 3.0).unwrap_or(floor);
                     let half = body * 0.5;
                     let mid = ((momo.x + friend.x) / 2.0).clamp(g.x0 + body * 1.3, (g.x1 - body * 1.3).max(g.x0 + body * 1.3));
@@ -337,9 +397,18 @@ impl Duo {
                 }
                 let there = self.n == 1 && both && !momo.on_his_way() && !friend.on_his_way();
                 if there && (momo.x - friend.x).abs() < body * 2.2 && (momo.y - friend.y).abs() < body * 0.5 {
-                    self.begin(what, momo, friend, m, &mut out);
+                    if what.is_play() {
+                        self.play_begin(what, momo, friend, w, body, m, &mut out);
+                    } else {
+                        self.begin(what, momo, friend, m, &mut out);
+                    }
                 } else if self.since > 25.0 {
                     self.stop(momo, friend, true); // (no way to each other)
+                }
+            }
+            Stage::Act(what) if what.is_play() => {
+                if self.play_on(what, momo, friend, w, body, m, dt, &mut out) {
+                    self.stop(momo, friend, true);
                 }
             }
             Stage::Act(what) => {
@@ -536,6 +605,8 @@ impl Duo {
                 out.push(Shows::Sign(first, say("I count!", "Je compte !"), 2.0));
                 self.stage = Stage::Count { seeker: first };
             }
+            // (friend_play.rs)
+            What::Help | What::Pat | What::Hug | What::Ride | What::Up | What::Ball | What::Icon => {}
         }
     }
 }
@@ -771,15 +842,19 @@ pub struct Friend {
     duo: Duo,
     size: Size,
     saved: Instant,
+    /// what they play with, in a window of its own
+    prop: Option<(bool, fx::Flyer)>,
+    looked: Instant,
+    momo: HWND,
 }
 
 impl Friend {
-    pub fn new(size: Size) -> Friend {
+    pub fn new(size: Size, momo: HWND) -> Friend {
         let home = load();
         *NAME.lock().unwrap_or_else(|e| e.into_inner()) = home.name.clone();
         HERE.store(home.here, Ordering::Relaxed);
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u32);
-        Friend { home, body: None, duo: Duo::new(seed), size, saved: Instant::now() }
+        Friend { home, body: None, duo: Duo::new(seed), size, saved: Instant::now(), prop: None, looked: Instant::now(), momo }
     }
 
     /// They are at something together.
@@ -791,6 +866,15 @@ impl Friend {
     pub fn stop(&mut self, momo: &mut Pet) {
         if let Some(b) = &mut self.body {
             self.duo.stop(momo, &mut b.pet, true);
+        }
+        self.icons();
+        self.prop = None;
+    }
+
+    /// Desktop Hub stops drawing the icon they have, and draws it again.
+    fn icons(&mut self) {
+        for (id, on) in self.duo.play.lifts.drain(..) {
+            crate::ws::to_hub(serde_json::json!({ "do": "icon", "name": id, "on": on }));
         }
     }
 
@@ -804,7 +888,7 @@ impl Friend {
     unsafe fn menu(&self, hwnd: HWND) -> u32 {
         let Ok(m) = CreatePopupMenu() else { return 0 };
         let wide = |s: String| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-        let items = [(1, format!("{} and Momo: play tag", self.home.name)), (2, "Play hide and seek together".into()), (3, "Dance together".into()), (4, "Practise together".into()), (5, "Another look".into()), (6, "Go home for now".to_string())];
+        let items = [(1, format!("{} and Momo: play tag", self.home.name)), (2, "Play hide and seek together".into()), (3, "Dance together".into()), (4, "Practise together".into()), (7, "Play ball".into()), (8, "Ride on Momo's head".into()), (9, "Climb a window together".into()), (10, "Play with a desktop icon".into()), (5, "Another look".into()), (6, "Go home for now".to_string())];
         for (i, t) in items {
             let t = wide(t);
             let _ = AppendMenuW(m, MF_STRING, i, PCWSTR(t.as_ptr()));
@@ -908,6 +992,12 @@ impl Friend {
             let x = (momo.x + 2.0 * s.height).clamp(w.floor.x0 + s.height, w.floor.x1 - s.height);
             b.pet.come(x, w.floor.y - s.height * 5.0);
         }
+        // (is an icon free to play with?)
+        if !self.duo.on() && self.looked.elapsed() > Duration::from_secs(4) {
+            self.looked = Instant::now();
+            let luck = self.duo.luck();
+            self.duo.play.spare = play::free_icon(luck);
+        }
         for shows in self.duo.tick(momo, &mut b.pet, &his, s.height, m, dt) {
             match shows {
                 Shows::Sign(0, t, secs) => momo_fx.sign(&t, secs),
@@ -916,6 +1006,12 @@ impl Friend {
                     let (f, p) = if i == 0 { (&mut *momo_fx, &*momo) } else { (&mut b.fx, &b.pet) };
                     f.burst(&["star", "spark"], (p.x, p.y - s.height * 0.7), 9);
                 }
+                Shows::Hearts(i) => {
+                    let (f, p) = if i == 0 { (&mut *momo_fx, &*momo) } else { (&mut b.fx, &b.pet) };
+                    let at = p.head_at();
+                    f.burst(&["heart"], (at.0, at.1 + 6.0), 6);
+                }
+                Shows::Pop(at) => momo_fx.pop(at),
                 Shows::Told(t) => {
                     if !self.home.knows.contains(&t) {
                         self.home.knows.push(t);
@@ -929,13 +1025,38 @@ impl Friend {
                 }
             }
         }
+        // up on Momo's head he is right behind him: his face stays free
+        if b.pet.rides() && b.top_at.elapsed() > Duration::from_millis(150) {
+            b.top_at = Instant::now();
+            unsafe {
+                let _ = SetWindowPos(b.hwnd, Some(self.momo), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
         unsafe { b.draw(anims, &his, s, dressed, dt) };
         let hwnd = b.hwnd;
+        // the ball, or the icon
+        match self.duo.play.prop {
+            Some(p) => {
+                if self.prop.as_ref().is_none_or(|q| q.0 != p.icon) {
+                    let pic = if p.icon { self.duo.play.taken().and_then(play::picture) } else { Some(play::ball((s.height * 0.23) as usize)) };
+                    self.prop = pic.and_then(fx::Flyer::still).map(|f| (p.icon, f));
+                }
+                if let Some((_, f)) = &mut self.prop {
+                    f.put(p.at, p.rot);
+                }
+            }
+            None => self.prop = None,
+        }
+        self.icons();
         if menu {
             match unsafe { self.menu(hwnd) } {
                 1 => want(Want::Play(Some(What::Tag))),
                 2 => want(Want::Play(Some(What::Hide))),
                 3 => want(Want::Play(Some(What::Dance))),
+                7 => want(Want::Play(Some(What::Ball))),
+                8 => want(Want::Play(Some(What::Ride))),
+                9 => want(Want::Play(Some(What::Up))),
+                10 => want(Want::Play(Some(What::Icon))),
                 4 => crate::school::train(true),
                 5 => want(Want::Look),
                 6 => want(Want::Here(false)),

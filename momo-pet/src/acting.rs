@@ -1948,6 +1948,11 @@ impl Actor {
         }).fold(0.0, f32::max)
     }
 
+    #[cfg(test)]
+    pub fn rig(&self) -> &Rig {
+        &self.rig
+    }
+
     /// Drawn as he moves by balance (live.rs).
     pub fn balanced(&mut self, l: &crate::live::Live, canvas: &mut Canvas, at: (f32, f32), tall: f32) {
         let mut body = std::mem::take(&mut self.body);

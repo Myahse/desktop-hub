@@ -38,7 +38,9 @@ fn springs_hold() {
 /// and after a spin or a flip he doesn't wind back
 #[test]
 fn moves_flow() {
-    let all = anim::all(100.0);
+    // (what he does with his hands is never recorded: live_act.rs)
+    let hands = ["pat", "give", "carry", "catch", "throw", "shove", "knock", "embrace"];
+    let all: Vec<_> = anim::all(100.0).into_iter().filter(|m| !hands.contains(&m.name.as_str())).collect();
     let mut a = acting::Actor::new();
     let mut c = Canvas::new(260, 260);
     let mut k = 7usize;

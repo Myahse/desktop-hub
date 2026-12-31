@@ -438,3 +438,63 @@ fn halfway_he_keeps_his_shape() {
     println!("at most {long:.2} times as long, {low:.2} under the floor, {ends:.3} off at the end");
     assert!(long < 1.36 && low > -0.12 && ends < 0.01);
 }
+
+/// (HANDS=dir) Each thing he does with his hands, as pictures: `PART` of `MANY`.
+#[test]
+#[ignore]
+fn hands_film() {
+    let Ok(out) = std::env::var("HANDS") else { return };
+    crate::live_film::hands(std::path::Path::new(&out));
+}
+
+/// Hanging from the pointer, up a window and pushing at one: each ends with him on his feet, and a quick
+/// pointer shakes him off at once.
+#[test]
+fn what_he_grabs_he_lets_go() {
+    use crate::pet::{Ground, Pet, Soul, Spot, World};
+    let anims = crate::anim::all(150.0);
+    let dt = 1.0 / 60.0;
+    let win = Ground { y: 600.0, x0: 900.0, x1: 1500.0, id: 7, kind: Spot::Window, bottom: 960.0, wall_l: Some(900.0), wall_r: Some(1500.0) };
+    let mut hung = 0;
+    for n in 0..24u64 {
+        let mut p = Pet::new(&anims, 170.0, 1.0, 500.0 + 12.0 * n as f32, 999.0, Soul { opens_folders: false, ..Soul::roll(n + 3) });
+        p.seed(n * 7 + 1);
+        let mut cursor = (560.0f32, 760.0f32);
+        let (mut off, mut was) = (0.0f32, false);
+        for i in 0..60 * 24 {
+            if i == 180 {
+                p.errand_start();
+                match n % 3 {
+                    0 => p.hang_on(p.x + 40.0, p.y - 260.0),
+                    1 => assert!(p.game_climb(&win, 0.0, &World { ledges: vec![win], ..world(cursor) })),
+                    _ => assert!(p.shove(&World { ledges: vec![win], ..world(cursor) })),
+                }
+                if n % 3 == 0 {
+                    cursor = (p.x + 40.0, p.y - 260.0);
+                }
+            }
+            if p.hangs() {
+                hung += u32::from(!was);
+                off += dt;
+                if n % 2 == 1 && off > 1.0 {
+                    cursor.0 += 60.0; // (you take it away)
+                }
+            }
+            assert!(!(was && !p.hangs()) || off < 9.0);
+            assert!(n % 2 == 0 || off < 2.2, "{n}: he hangs on");
+            was = p.hangs();
+            p.update(&anims, &World { ledges: vec![win], ..world(cursor) }, dt);
+            assert!(p.x.is_finite() && p.y.is_finite() && p.y < 1001.0, "{n}: {} {}", p.x, p.y);
+        }
+        assert!(p.can_play() && !p.hangs() && !p.climbs() && p.waits(), "{n}: {}", p.status());
+        assert!(n % 3 != 1 || p.on_what() == Some(7), "{n}: not up there");
+    }
+    assert!(hung >= 7, "{hung}");
+
+    fn world(cursor: (f32, f32)) -> World {
+        World {
+            floor: Ground::floor(1000.0, 0.0, 1900.0), ledges: vec![], caret: None, cursor, user_idle: 5.0, night: false, music: 0.0, beat: false, music_at: None, video: false,
+            typing: 0.0, typing_in: None, sent: false, message: None, fg: None, fg_changed: false, page_changed: false, music_app: None, perch_new: false, perching: false,
+        }
+    }
+}

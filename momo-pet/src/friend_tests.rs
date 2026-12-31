@@ -24,7 +24,7 @@ fn two(anims: &[Anim], n: u64) -> (Pet, Pet, Duo) {
 #[test]
 fn knows_every_move() {
     let anims = crate::anim::all(130.0);
-    for n in ["wave", "giggle", "bow", "happy", "spin", "dance", "twist", "robot", "cheer", "sit_down", "read", "stand_up", "think", "guitar", "bop", "clap", "point", "nod", "surprised", "count", "seek", "shrug", "laugh", "type", "idle"] {
+    for n in ["wave", "giggle", "bow", "happy", "spin", "dance", "twist", "robot", "cheer", "sit_down", "read", "stand_up", "think", "guitar", "bop", "clap", "point", "nod", "surprised", "count", "seek", "cry", "pat", "give", "carry", "catch", "throw", "embrace", "shrug", "laugh", "type", "idle"] {
         assert!(anims.iter().any(|a| a.name == n), "{n}");
     }
 }
@@ -34,11 +34,12 @@ fn knows_every_move() {
 fn whatever_they_do_it_ends() {
     let anims = crate::anim::all(130.0);
     let dt = 1.0 / 60.0;
-    for what in [What::Hello, What::Dance, What::Read, What::Guitar, What::Tell, What::Tag, What::Hide] {
-        let (mut done, mut caught, mut found, mut most, mut longest, mut won) = (0, 0, 0, 0.0f32, 0.0f32, 0);
+    for what in [What::Hello, What::Dance, What::Read, What::Guitar, What::Tell, What::Tag, What::Hide, What::Pat, What::Hug, What::Ride, What::Up, What::Ball, What::Icon] {
+        let (mut done, mut caught, mut found, mut most, mut longest, mut won, mut hearts) = (0, 0, 0, 0.0f32, 0.0f32, 0, 0);
         for n in 0..8 {
             let (mut a, mut b, mut d) = two(&anims, n);
             let (mut began, mut acted, mut on) = (false, false, 0.0f32);
+            d.play.spare = Some(play::Icon { id: "x".into(), at: (120.0, 90.0), half: 38.0 });
             d.ask(Some(what));
             for i in 0..60 * 230 {
                 let w = world(i as f32 * dt);
@@ -50,6 +51,7 @@ fn whatever_they_do_it_ends() {
                         Shows::Sign(_, t, _) if t.contains("Got you") => caught += 1,
                         Shows::Sign(_, t, _) if t.contains("Found you") => found += 1,
                         Shows::Won(_) => won += 1,
+                        Shows::Hearts(_) => hearts += 1,
                         _ => {}
                     }
                 }
@@ -63,6 +65,9 @@ fn whatever_they_do_it_ends() {
                 began |= d.on();
                 acted |= !matches!(d.stage, Stage::Apart | Stage::Meet(_));
                 on += if d.on() { dt } else { 0.0 };
+                if d.last != what && began {
+                    panic!("{what:?} {n}: not possible");
+                }
                 if began && !d.on() {
                     break;
                 }
@@ -76,8 +81,11 @@ fn whatever_they_do_it_ends() {
                 b.update(&anims, &w, dt);
             }
             assert!(!a.hidden() && !b.hidden(), "{what:?} {n}: still hiding");
+            assert!(!a.carries && !b.carries && !b.rides() && !b.climbs() && d.play.prop.is_none(), "{what:?} {n}: not given back");
+            let l = &d.play.lifts;
+            assert!(l.len() % 2 == 0 && l.iter().skip(1).step_by(2).all(|l| !l.1), "{what:?} {n}: icon {l:?}");
         }
-        println!("{what:?}: {done} of 8 came about, at most {longest:.0} s; caught {caught}, found {found}, won {won}; {most:.1} px at most in one step");
+        println!("{what:?}: {done} of 8 came about, at most {longest:.0} s; caught {caught}, found {found}, won {won}, hearts {hearts}; {most:.1} px at most in one step");
         assert!(done >= 7);
         assert!(what != What::Tag || caught >= 12);
         assert!(what != What::Hide || found >= 4 && won >= 7);
@@ -157,16 +165,35 @@ fn film() {
     d.next = 9999.0;
     let mut who = [(Actor::new(), Fx::new(2.0), 1.0f32, (0.0f32, 0.0f32)), (Actor::new(), Fx::new(2.0), look.scale(), (0.0, 0.0))];
     who[1].0.wear(look);
-    let list = [What::Hello, What::Hide, What::Tag, What::Tell, What::Dance];
+    let all = [What::Hello, What::Hide, What::Tag, What::Tell, What::Dance, What::Pat, What::Hug, What::Ride, What::Up, What::Ball, What::Icon, What::Help];
+    // (LIST=help,ride: only these)
+    let list: Vec<What> = std::env::var("LIST").map_or(all.to_vec(), |l| l.split(',').filter_map(|n| all.iter().find(|w| format!("{w:?}").to_lowercase() == n).copied()).collect());
+    let home = play::Icon { id: "x".into(), at: (110.0, 120.0), half: 31.0 };
+    let mut taken = false;
+    let ball = play::ball((height * 0.23) as usize);
+    let made = {
+        let mut f = crate::anim::Frame { w: 40, h: 40, px: vec![0; 1600] };
+        for (i, p) in f.px.iter_mut().enumerate() {
+            let (x, y) = ((i % 40) as f32 - 19.5, (i / 40) as f32 - 19.5);
+            let r = x.hypot(y);
+            *p = if r < 18.0 { if x > -5.0 && x < 9.0 && y.abs() < (9.0 - x) * 0.7 { 0xffffffff } else { 0xff2f7df6 } } else { 0 };
+        }
+        play::tile(&f, 62)
+    };
     let (mut i, mut rest) = (0, 0.0f32);
     for f in 0..60 * 180usize {
         let g = |y: f32, x0: f32, x1: f32, id| Ground { y, x0, x1, id, kind: Spot::Window, bottom: y + 190.0, wall_l: Some(x0), wall_r: Some(x1) };
         let mut wd = world(1.0);
         (wd.floor, wd.ledges, wd.cursor) = (Ground::floor(520.0, 0.0, w as f32), vec![g(290.0, 700.0, 1130.0, 7)], (640.0, 60.0));
-        rest = if d.on() { 0.0 } else { rest + dt };
+        rest = if d.on() || b.fell() || !b.on_ground() { 0.0 } else { rest + dt };
         if rest > 2.5 {
             let Some(x) = list.get(i) else { break };
-            d.ask(Some(*x));
+            d.play.spare = Some(home.clone());
+            if *x == What::Help {
+                b.come(520.0, -900.0);
+            } else {
+                d.ask(Some(*x));
+            }
             (i, rest) = (i + 1, 0.0);
         }
         a.update(&anims, &wd, dt);
@@ -178,15 +205,22 @@ fn film() {
                     let p = [(a.x, a.y - 110.0), (b.x, b.y - 90.0)][k];
                     who[k].1.burst(&["star", "spark"], p, 9);
                 }
+                Shows::Hearts(k) => {
+                    let p = [a.head_at(), b.head_at()][k];
+                    who[k].1.burst(&["heart"], (p.0, p.1 + 6.0), 6);
+                }
                 _ => {}
             }
+        }
+        for (_, on) in d.play.lifts.drain(..) {
+            taken = on;
         }
         let mut c = Canvas::new(w, h);
         let shown = f % 2 == 0 && f / 2 % many == part;
         // (behind the window or the taskbar: drawn first, then what hides them)
         let paint = |c: &mut Canvas, x0: f32, y0: f32, x1: f32, y1: f32, col: u32| (y0 as usize..(y1 as usize).min(h)).for_each(|y| c.px[y * w + x0 as usize..y * w + (x1 as usize).min(w)].fill(col));
         for front in [false, true] {
-            for (k, p) in [&a, &b].into_iter().enumerate() {
+            for (k, p) in if b.rides() { [(1, &b), (0, &a)] } else { [(0, &a), (1, &b)] } {
                 let hides = p.behind().is_some() || p.below().is_some();
                 let look = p.look(&anims, &wd);
                 let m = &anims[look.anim];
@@ -212,6 +246,13 @@ fn film() {
             }
         }
         if shown {
+            let mut put = |f: &crate::anim::Frame, at, rot| c.draw(f, &crate::draw::Place { pivot: (f.w as f32 * 0.5, f.h as f32 * 0.5), at, sx: 1.0, sy: 1.0, rot, nearest: false });
+            if !taken {
+                put(&made, home.at, 0.0);
+            }
+            if let Some(p) = d.play.prop {
+                put(if p.icon { &made } else { &ball }, p.at, p.rot);
+            }
             let px: Vec<u8> = c.px.iter().flat_map(|q| [16, 8, 0].iter().zip([130, 142, 172]).map(|(sh, bg)| ((q >> sh & 255) + bg * (255 - (q >> 24)) / 255).min(255) as u8).collect::<Vec<_>>()).collect();
             let _ = image::save_buffer(std::path::Path::new(&out).join(format!("{:05}.png", f / 2)), &px, w as u32, h as u32, image::ColorType::Rgb8);
         }
