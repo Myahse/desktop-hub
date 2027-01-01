@@ -46,8 +46,10 @@ shrinking into their icon.
   password managers' copies skipped).
 - **See-through windows** (Ctrl+Alt+T): make the app in front 90, 80 or 70 % see-through;
   each app keeps its choice.
-- **Earbuds and Bluetooth**: batteries (AirPods included), low-battery alerts, switch the
+- **Earbuds and Bluetooth**: batteries (AirPods and PlayStation controllers included), low-battery alerts, switch the
   sound between outputs, connect and disconnect from the quick settings.
+- **Screen snip** (Ctrl+Alt+X): draw a box or click a window, and Momo holds it: copy, save, pin it
+  to the screen, cut out, enhance, read its text or translate it.
 - **Screen recording** with the PC's sound, from the island or Spotlight.
 - **Packs of widgets**: anime and manga (AniList, new episodes and chapters), design
   (palette from the screen, contrast, a ruler), gaming (every launcher's library, play time,

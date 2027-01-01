@@ -36,7 +36,7 @@ static LAST_PID: Mutex<Option<(u32, String)>> = Mutex::new(None);
 const NOT_GAMES: &[&str] = &[
     "brave", "chrome", "msedge", "firefox", "opera", "vivaldi", "arc", "explorer", "vlc", "mpc-hc", "mpc-hc64",
     "potplayer", "potplayermini64", "wmplayer", "video.ui", "microsoft.media.player", "spotify", "netflix",
-    "applicationframehost", "powerpnt", "winword", "excel", "code", "cursor", "devenv", "desktop-hub",
+    "applicationframehost", "powerpnt", "winword", "excel", "code", "cursor", "devenv", "desktop-hub", "momo-pet",
     "searchhost", "startmenuexperiencehost", "shellexperiencehost", "lockapp", "textinputhost", "obs64",
     "discord", "telegram", "whatsapp", "zoom", "teams", "ms-teams", "photos", "steamwebhelper", "steam",
     "epicgameslauncher", "playnite.desktopapp", "playnite.fullscreenapp", "studio64", "figma", "photoshop",
@@ -257,12 +257,11 @@ pub(crate) fn process_alive(pid: u32) -> bool {
 /// (its process id, its path, its window title).
 #[cfg(windows)]
 fn fullscreen_program() -> Option<(u32, String, String)> {
-    use windows::Win32::Foundation::{CloseHandle, RECT};
+    use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
     use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, IsZoomed, GWL_STYLE,
-        WS_CAPTION,
+        GetForegroundWindow, GetWindowLongW, GetWindowTextW, IsZoomed, GWL_STYLE, WS_CAPTION,
     };
     unsafe {
         let fg = GetForegroundWindow();
@@ -287,7 +286,8 @@ fn fullscreen_program() -> Option<(u32, String, String)> {
             return None;
         }
         let m = info.rcMonitor;
-        if !(wr.left <= m.left && wr.top <= m.top && wr.right >= m.right && wr.bottom >= m.bottom) {
+        let fills = wr.left <= m.left && wr.top <= m.top && wr.right >= m.right && wr.bottom >= m.bottom;
+        if !fills && !(between_bars(&wr, &m) && has_bars(fg, &m)) {
             return None;
         }
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
@@ -307,5 +307,62 @@ fn fullscreen_program() -> Option<(u32, String, String)> {
         let mut title = [0u16; 256];
         let n = GetWindowTextW(fg, &mut title) as usize;
         Some((pid, exe, String::from_utf16_lossy(&title[..n])))
+    }
+}
+
+#[cfg(windows)]
+use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+#[cfg(windows)]
+use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible};
+
+/// A picture between two black bars: in the middle, as wide or as high as the screen, and most of it.
+#[cfg(windows)]
+fn between_bars(w: &RECT, m: &RECT) -> bool {
+    let (ww, wh, mw, mh) = (w.right - w.left, w.bottom - w.top, m.right - m.left, m.bottom - m.top);
+    let inside = w.left >= m.left && w.top >= m.top && w.right <= m.right && w.bottom <= m.bottom;
+    let middle = ((w.left - m.left) - (m.right - w.right)).abs() <= 4 && ((w.top - m.top) - (m.bottom - w.bottom)).abs() <= 4;
+    inside && middle && (ww == mw && wh * 10 >= mh * 6 || wh == mh && ww * 10 >= mw * 6)
+}
+
+/// Another window of the same program fills the screen behind it: the black bars around a game whose
+/// picture has another shape than the screen (GTA VI does it like that).
+#[cfg(windows)]
+unsafe fn has_bars(front: HWND, m: &RECT) -> bool {
+    struct Find {
+        front: HWND,
+        pid: u32,
+        m: RECT,
+        found: bool,
+    }
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> windows::core::BOOL {
+        let f = &mut *(l.0 as *mut Find);
+        let (mut pid, mut r) = (0u32, RECT::default());
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        if pid == f.pid && h != f.front && IsWindowVisible(h).as_bool() && GetWindowRect(h, &mut r).is_ok() {
+            f.found = r.left <= f.m.left && r.top <= f.m.top && r.right >= f.m.right && r.bottom >= f.m.bottom;
+        }
+        windows::core::BOOL(!f.found as i32)
+    }
+    let mut f = Find { front, pid: 0, m: *m, found: false };
+    GetWindowThreadProcessId(front, Some(&mut f.pid));
+    let _ = EnumWindows(Some(each), LPARAM(&mut f as *mut _ as isize));
+    f.found
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// GTA VI on a 16:10 screen: 2560 x 1440 in the middle of 2560 x 1600.
+    #[test]
+    fn a_game_between_black_bars() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let m = r(0, 0, 2560, 1600);
+        assert!(between_bars(&r(0, 80, 2560, 1520), &m));
+        assert!(between_bars(&r(320, 0, 2240, 1600), &m));
+        assert!(between_bars(&r(2560, 80, 5120, 1520), &r(2560, 0, 5120, 1600)));
+        for w in [r(0, 0, 2560, 1440), r(400, 200, 2160, 1400), r(0, 700, 2560, 900), r(-11, -11, 2571, 1611)] {
+            assert!(!between_bars(&w, &m), "{w:?}");
+        }
     }
 }

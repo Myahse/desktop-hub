@@ -37,6 +37,8 @@ pub enum Said {
     Tricks(Vec<&'static str>),
     /// his bubble goes away for a moment: he takes a picture of the screen
     Smile,
+    /// you cut a piece out of the screen for him, and what he does with it
+    Snip(Option<crate::crafts::Craft>),
 }
 
 static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
@@ -385,6 +387,13 @@ fn one(asked: &str, island: bool) -> Step {
         say(Said::Study(a));
         return Step::Talk;
     }
+    // a piece of the screen
+    if let Some(c) = crate::snip::asked(asked) {
+        crate::order::understood(asked, None);
+        say(Said::Reply(if fr { "Montre-moi !" } else { "Show me!" }.into(), island));
+        say(Said::Snip(c));
+        return Step::Talk;
+    }
     // better words for what you write, what matters in what you read
     if let Some(w) = crate::letter::asked(asked) {
         // (a text in a picture you gave him is his paws' work)
@@ -508,6 +517,8 @@ fn one(asked: &str, island: bool) -> Step {
         // in the middle of a talk he goes on with it
         "howareyou" if r.sure > 0.8 && asked.split_whitespace().count() <= 5 && crate::banter::how_he_feels(fr).is_some() => (crate::banter::how_he_feels(fr).unwrap_or_default().into(), None),
         "howareyou" | "love" | "bored" if crate::banter::going() => give_up(),
+        // ("I'm so stupid", "my boss is an idiot": that isn't about him)
+        "insult" if !talk::at_him(asked) => give_up(),
         "insult" => {
             crate::banter::feels("cross");
             talk::chat("insult", asked, fr).unwrap_or_else(&give_up)

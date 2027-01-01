@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 use windows::core::implement;
-use windows::Win32::Foundation::{HWND, POINTL};
+use windows::Win32::Foundation::{HWND, POINTL, RECT};
 use windows::Win32::System::Com::{IDataObject, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
@@ -151,11 +151,25 @@ pub struct Paws {
     made: Made,
     fr: bool,
     size: u32,
+    /// a piece of the screen: where it was, and whether its background is gone already
+    snip: Option<RECT>,
+    was_cut: bool,
+    /// to be pinned there (main.rs does it)
+    pub pin: Option<(PathBuf, RECT)>,
 }
 
 impl Paws {
+    /// A piece of the screen (snip.rs).
+    pub fn snipped(file: PathBuf, at: RECT, craft: Option<Craft>, here: &mut Here) -> Paws {
+        Paws::take(vec![file], craft, Some(at), here)
+    }
+
     /// `craft`: what you already said he should do with it.
     pub fn new(files: Vec<PathBuf>, craft: Option<Craft>, here: &mut Here) -> Paws {
+        Paws::take(files, craft, None, here)
+    }
+
+    fn take(files: Vec<PathBuf>, craft: Option<Craft>, snip: Option<RECT>, here: &mut Here) -> Paws {
         let size = (here.height * 0.46) as u32;
         let (tx, rx) = channel();
         let few: Vec<PathBuf> = files.iter().take(3).cloned().collect();
@@ -166,22 +180,36 @@ impl Paws {
         });
         here.fx.stop();
         here.momo.errand_start();
-        let mut p = Paws { files, icons: vec![], icon_rx: Some(rx), step: Step::Ask, since: Instant::now(), glass: None, old: None, craft: Craft::Zip, work: None, made: Made::default(), fr: here.fr, size };
+        let mut p = Paws { files, icons: vec![], icon_rx: Some(rx), step: Step::Ask, since: Instant::now(), glass: None, old: None, craft: Craft::Zip, work: None, made: Made::default(), fr: here.fr, size, snip, was_cut: false, pin: None };
         match craft {
+            Some(Craft::Pin) => p.pin_it(here),
             Some(c) => p.start(c),
-            None => {
-                let mut all: Vec<Choice> = crafts::offers(&p.files)
-                    .into_iter()
-                    .map(|c| {
-                        let (icon, label) = crafts::label(c, &p.files, p.fr);
-                        Choice { id: id(c), icon, label }
-                    })
-                    .collect();
-                all.push(Choice { id: "x", icon: '\u{E711}', label: if p.fr { "Rien" } else { "Nothing" }.into() });
-                p.glass = Glass::ring(all, (here.spot.feet.0, here.spot.feet.1 - here.height * 0.5));
-            }
+            None => p.ask(here),
         }
         p
+    }
+
+    /// The ring opens around him.
+    fn ask(&mut self, here: &Here) {
+        let offers = if self.snip.is_some() { crafts::snip_offers(self.was_cut) } else { crafts::offers(&self.files) };
+        let mut all: Vec<Choice> = offers
+            .into_iter()
+            .map(|c| {
+                let (icon, label) = crafts::label(c, &self.files, self.fr);
+                Choice { id: id(c), icon, label }
+            })
+            .collect();
+        all.push(Choice { id: "x", icon: '\u{E711}', label: if self.fr { "Rien" } else { "Nothing" }.into() });
+        self.glass = Glass::ring(all, (here.spot.feet.0, here.spot.feet.1 - here.height * 0.5));
+        self.step = Step::Ask;
+        self.since = Instant::now();
+    }
+
+    /// It goes up on the screen, and his paws are free again.
+    fn pin_it(&mut self, here: &mut Here) {
+        self.pin = self.files.first().cloned().zip(self.snip);
+        here.momo.errand_end(true);
+        self.step = Step::Over;
     }
 
     fn start(&mut self, c: Craft) {
@@ -198,7 +226,7 @@ impl Paws {
             });
             // (before and after, side by side)
             let mut both = vec![];
-            if let ([a], [b], true) = (&files[..], &m.files[..], crafts::kind(&files) == crafts::Kind::Picture && c != Craft::Zip) {
+            if let ([a], [b], true) = (&files[..], &m.files[..], crafts::kind(&files) == crafts::Kind::Picture && !matches!(c, Craft::Zip | Craft::Save)) {
                 if let (Some(x), Some(y)) = (crafts::thumb(a, 520), crafts::thumb(b, 520)) {
                     both = vec![(x, crafts::heavy(m.before, fr)), (y, crafts::heavy(m.after, fr))];
                 }
@@ -275,9 +303,13 @@ impl Paws {
                             self.step = Step::Over;
                             return Some(crate::tasks::tidy_this(&self.files[0], self.fr));
                         }
+                        if c == Craft::Pin {
+                            self.pin_it(here);
+                            return None;
+                        }
                         self.start(c);
                     }
-                    None if self.since.elapsed() > Duration::from_secs(45) => {
+                    None if self.since.elapsed() > Duration::from_secs(if self.snip.is_some() { 120 } else { 45 }) => {
                         self.away();
                         here.momo.errand_end(true);
                         self.step = Step::Over;
@@ -293,9 +325,10 @@ impl Paws {
                     self.card(parts, here);
                 }
                 if here.momo.errand_did() {
-                    here.momo.errand_do(if self.craft == Craft::Read { &["read"] } else { &["play"] });
+                    here.momo.errand_do(if matches!(self.craft, Craft::Read | Craft::Translate) { &["read"] } else { &["play"] });
                 }
                 if clicked.as_deref() == Some("stop") {
+                    crate::writer::STOP.store(true, std::sync::atomic::Ordering::SeqCst);
                     crafts::STOP.store(true, std::sync::atomic::Ordering::SeqCst);
             // (zipping is done by his hands)
             crate::hands::STOP.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -318,6 +351,22 @@ impl Paws {
                 }
             }
             Step::Show(t) => {
+                // (a piece of the screen stays in his paws for the next thing)
+                let next = clicked.as_deref().filter(|_| self.snip.is_some()).and_then(|c| match c {
+                    "more" => Some(None),
+                    "keep" => Some(Some(Craft::Save)),
+                    "take" => Some(Some(Craft::Copy)),
+                    _ => None,
+                });
+                if let Some(c) = next {
+                    self.away();
+                    here.momo.errand_start();
+                    match c {
+                        Some(c) => self.start(c),
+                        None => self.ask(here),
+                    }
+                    return None;
+                }
                 let left = match clicked.as_deref() {
                     Some("show") => {
                         if let Some(p) = self.made.files.first() {
@@ -343,7 +392,7 @@ impl Paws {
                         true
                     }
                     Some(_) => true,
-                    None => t.elapsed() > Duration::from_secs(if self.made.words.is_some() { 120 } else { 25 }),
+                    None => t.elapsed() > Duration::from_secs(if self.made.words.is_some() { 120 } else if self.snip.is_some() { 60 } else { 25 }),
                 };
                 if left {
                     self.away();
@@ -374,7 +423,25 @@ impl Paws {
             parts.push(Part::Note(m.text.clone()));
             buttons = vec![("ok", t("Okay", "D'accord"), true)];
         }
-        if !m.files.is_empty() {
+        let changed = self.snip.is_some() && matches!(self.craft, Craft::CutOut | Craft::Enhance) && m.ok && !m.files.is_empty();
+        if changed {
+            // the new one is what he holds from now on
+            self.was_cut |= self.craft == Craft::CutOut;
+            self.files = m.files.clone();
+            if let Some(Part::Note(n)) = parts.last_mut() {
+                *n = t("Tada! What shall I do with it?", "Tada ! J'en fais quoi ?");
+            }
+            buttons = vec![("more", t("More", "Plus"), false), ("keep", t("Save", "Enregistrer"), false), ("take", t("Copy", "Copier"), true)];
+        } else if self.snip.is_some() {
+            if !m.files.is_empty() {
+                crate::tasks::made_all(m.files.clone());
+                buttons = vec![("ok", t("Close", "Fermer"), false), ("more", t("More", "Plus"), false), ("show", t("Show it", "Montrer"), true)];
+            } else if m.words.is_some() {
+                buttons.insert(1, ("more", t("More", "Plus"), false));
+            } else {
+                buttons.insert(0, ("more", t("More", "Plus"), false));
+            }
+        } else if !m.files.is_empty() {
             crate::tasks::made_all(m.files.clone());
             buttons = vec![("ok", t("Close", "Fermer"), false), ("undo", t("Undo", "Annuler"), false), ("show", t("Show it", "Montrer"), true)];
         }
@@ -404,12 +471,14 @@ impl Paws {
         let ground = (at.0 + body * 0.62, at.1);
         let (p, grow, flat) = match self.step {
             Step::Ask => (paws, ease(secs / 0.25), 0.0),
+            // (nothing to work on: it stays where it is)
+            Step::Work if matches!(self.craft, Craft::Copy | Craft::Save) => (paws, 1.0, 0.0),
             Step::Work => {
                 let k = ease(secs / 0.35);
                 let hop = (k * std::f32::consts::PI).sin() * body * 0.2;
-                ((paws.0 + (ground.0 - paws.0) * k, paws.1 + (ground.1 - paws.1) * k - hop), 1.0, if k >= 1.0 && self.craft != Craft::Read { 0.4 * (secs * 9.0).sin().max(0.0) } else { 0.0 })
+                ((paws.0 + (ground.0 - paws.0) * k, paws.1 + (ground.1 - paws.1) * k - hop), 1.0, if k >= 1.0 && !matches!(self.craft, Craft::Read | Craft::Translate) { 0.4 * (secs * 9.0).sin().max(0.0) } else { 0.0 })
             }
-            Step::Show(_) if self.made.ok && !self.made.files.is_empty() => (paws, 1.0, 0.0),
+            Step::Show(_) if self.snip.is_some() || self.made.ok && !self.made.files.is_empty() => (paws, 1.0, 0.0),
             _ => return,
         };
         for (i, f) in self.icons.iter().enumerate().rev() {
@@ -433,10 +502,14 @@ fn id(c: Craft) -> &'static str {
         Craft::Zip => "zip",
         Craft::Unzip => "unzip",
         Craft::Tidy => "tidy",
+        Craft::Copy => "copy",
+        Craft::Save => "save",
+        Craft::Pin => "pin",
+        Craft::Translate => "translate",
     }
 }
 
 fn craft(s: &str) -> Option<Craft> {
     use Craft::*;
-    [Smaller, Fit, CutOut, Enhance, Read, Convert, Zip, Unzip, Tidy].into_iter().find(|c| id(*c) == s)
+    [Smaller, Fit, CutOut, Enhance, Read, Convert, Zip, Unzip, Tidy, Copy, Save, Pin, Translate].into_iter().find(|c| id(*c) == s)
 }

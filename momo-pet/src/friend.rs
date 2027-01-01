@@ -1062,6 +1062,17 @@ impl Friend {
         bottom - self.lift
     }
 
+    /// Off the screen at once, toys and all, and everything back in its place (a game starts, or he is sent home).
+    pub fn leave(&mut self, momo: &mut Pet) {
+        if self.body.is_some() {
+            self.save();
+            self.stop(momo);
+            self.body = None;
+        }
+        self.bar_back();
+        self.icons();
+    }
+
     /// The taskbar may hide again.
     fn bar_back(&mut self) {
         if self.out.take().is_some() {
@@ -1245,13 +1256,7 @@ impl Friend {
             self.duo.tread(0, momo, w);
         }
         if away || !self.home.here {
-            if self.body.is_some() {
-                self.save();
-                self.stop(momo);
-                self.body = None;
-            }
-            self.bar_back();
-            self.icons();
+            self.leave(momo);
             return;
         }
         let s = self.size;

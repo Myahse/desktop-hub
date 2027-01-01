@@ -612,8 +612,9 @@ impl Popover {
                 gfx.device(dc, d.look(), &d.name, false, r.left, r.top + (super::OUT_ROW - 4.0 - 28.0) / 2.0, 28.0, 1.0);
                 let mut right = r.right - 8.0;
                 if let Some(b) = d.battery {
-                    Self::text(gfx, dc, &format!("{b}%"), rect(right - 40.0, r.top, 40.0, super::OUT_ROW - 4.0), 11.5, 600, false, if b <= 20 { (255, 105, 97, 1.0) } else { fade(th.text, 0.8) });
-                    right -= 44.0;
+                    let (words, w) = if d.charging { (format!("{b}% ⚡"), 54.0) } else { (format!("{b}%"), 40.0) };
+                    Self::text(gfx, dc, &words, rect(right - w, r.top, w, super::OUT_ROW - 4.0), 11.5, 600, false, if b <= 20 { (255, 105, 97, 1.0) } else { fade(th.text, 0.8) });
+                    right -= w + 4.0;
                 }
                 Self::text(gfx, dc, &d.name, rect(r.left + 34.0, r.top, right - r.left - 38.0, super::OUT_ROW - 4.0), 12.5, 500, false, th.text);
                 // mice, keyboards…: Windows connects them; its page is a click away

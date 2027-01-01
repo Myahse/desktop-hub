@@ -201,6 +201,11 @@ impl Glass {
         Glass::new(Face::Card(parts), at)
     }
 
+    /// Only to be read: the mouse goes through it to what is behind.
+    pub fn let_through(&self) {
+        unsafe { SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) | WS_EX_TRANSPARENT.0 as isize) };
+    }
+
     /// The ring of choices; `at`: its middle.
     pub fn ring(all: Vec<Choice>, at: (f32, f32)) -> Option<Glass> {
         Glass::new(Face::Ring(all), at)
@@ -244,7 +249,6 @@ impl Glass {
         }
     }
 
-    #[cfg(test)]
     pub fn window(&self) -> HWND {
         self.hwnd
     }
@@ -1119,7 +1123,7 @@ fn rounded(x: f32, y: f32, r: [f32; 4], round: f32) -> f32 {
     (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - round
 }
 
-unsafe fn surface(w: i32, h: i32) -> Option<(HDC, HBITMAP, HGDIOBJ, *mut u32)> {
+pub(crate) unsafe fn surface(w: i32, h: i32) -> Option<(HDC, HBITMAP, HGDIOBJ, *mut u32)> {
     let info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
     let dc = CreateCompatibleDC(None);
     let mut bits = std::ptr::null_mut();

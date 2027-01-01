@@ -263,7 +263,7 @@ pub(super) fn start_feeds(app: &AppHandle) -> tauri::EventId {
             std::thread::sleep(Duration::from_secs(12));
             for (name, battery, kind) in [("Test AirPods Pro", None, "audio"), ("Test SpaceBuds 2", Some(80), "audio"), ("Test DualSense", Some(60), "input"), ("Test Xbox Controller", Some(25), "input"), ("Test BoomPop Pro", Some(90), "audio")] {
                 let pods = name.contains("AirPods").then_some(Pods { left: Some(80), right: Some(70), case: Some(50), charging: (false, false, true), model: "AirPods Pro" });
-                device_card(BtDevice { name: name.into(), battery, kind, pods, look: crate::device_art::look(name, ""), apple: None });
+                device_card(BtDevice { name: name.into(), battery, charging: name.contains("DualSense"), kind, pods, look: crate::device_art::look(name, ""), apple: None });
                 std::thread::sleep(Duration::from_secs(10));
             }
         });
@@ -311,7 +311,7 @@ pub(super) fn start_feeds(app: &AppHandle) -> tauri::EventId {
             for d in crate::bluetooth::devices() {
                 let Some(level) = d.level() else { continue };
                 let probe = std::env::var("LUCENT_PROBE_BT").is_ok_and(|v| v == "1");
-                let step = if level <= 10 { 10 } else if level <= 20 || (probe && level <= 95) { 20 } else { 0 };
+                let step = if d.charging { 0 } else if level <= 10 { 10 } else if level <= 20 || (probe && level <= 95) { 20 } else { 0 };
                 let was = warned.get(&d.name).copied().unwrap_or(100);
                 if step == 0 {
                     warned.remove(&d.name);
@@ -2643,7 +2643,7 @@ impl Bar {
                     level(self, b, "", v, p.charging.2);
                 }
             }
-            (None, Some(v)) => level(self, a, "", v, false),
+            (None, Some(v)) => level(self, a, "", v, d.charging),
             _ => text(&mut self.gfx, dc, "Connected", rect(18.0, y - 10.0, tw - 36.0, 20.0), 12.0, 600, true, rgba(143, 212, 168, 1.0)),
         }
     }
@@ -2926,6 +2926,11 @@ impl Bar {
         if same {
             if game.is_some() {
                 self.game = game;
+                // (told again now and then: Momo may have been started in the middle of it)
+                if self.game_told.is_none_or(|t| t.elapsed().as_secs() >= 10) {
+                    self.game_told = Some(Instant::now());
+                    crate::momo_link::send("game_start");
+                }
             }
             return;
         }
@@ -2933,6 +2938,7 @@ impl Bar {
         if game.is_some() {
             crate::game_mode::enter(&self.app);
             crate::gamer::boost(&self.app);
+            self.game_told = Some(Instant::now());
             crate::momo_link::send("game_start"); // Momo tucks himself away while you play
         } else {
             crate::momo_link::send("game_over");

@@ -120,7 +120,12 @@ fn parts(l: &school::Look, (reads, practises, alone): (bool, bool, bool), end: O
         v.push(Part::Switch("alone", t("Mini Ninjas while you work", "Mini Ninjas pendant ton travail"), alone));
     }
     let busy = l.told;
-    v.push(Part::Buttons(vec![("close", t("Close", "Fermer"), false), ("bro", "Broforce".into(), false), if busy { ("stop", t("Stop", "Arrêter"), true) } else { ("train", t("Train now", "S'entraîner"), true) }]));
+    let mut b = vec![("close", t("Close", "Fermer"), false)];
+    if crate::broforce::HERE {
+        b.push(("bro", "Broforce".into(), false));
+    }
+    b.push(if busy { ("stop", t("Stop", "Arrêter"), true) } else { ("train", t("Train now", "S'entraîner"), true) });
+    v.push(Part::Buttons(b));
     v
 }
 

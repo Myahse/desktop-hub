@@ -1,6 +1,6 @@
 [package]
 name = "desktop-hub"
-version = "0.3.43"
+version = "0.3.46"
 description = "Desktop Hub Widget — news, notes, music, morning brief, topic watch"
 authors = ["you"]
 edition = "2021"
@@ -98,6 +98,8 @@ windows = { version = "0.61", features = [
     "Win32_System_Registry",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Properties",
+    "Win32_Devices_HumanInterfaceDevice",
+    "Win32_System_IO",
     "Win32_Devices_FunctionDiscovery",
     "Win32_UI_Shell_PropertiesSystem",
     "Media_Ocr",

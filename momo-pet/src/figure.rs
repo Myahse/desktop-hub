@@ -268,9 +268,12 @@ impl Part {
     /// `cell`: points closer together than this become one (smaller than can be seen, at his size).
     fn fetch(&mut self, paint: &Paint, cell: f32) {
         let mut b = Bytes(&FILE[self.from..]);
+        // (glasses were made for a rounder face: they sit on his screen, and stay there when he bends down)
+        let near = if matches!(&*self.name, "+shades" | "+glasses") { 0.24 } else { 0.0 };
         self.v = (0..self.many.0)
             .map(|_| {
-                let p = [0; 3].map(|_: i32| i16::from_le_bytes(b.take()) as f32 / 8192.0);
+                let mut p = [0; 3].map(|_: i32| i16::from_le_bytes(b.take()) as f32 / 8192.0);
+                p[2] -= near;
                 let n = [0; 3].map(|_: i32| b.u8() as i8 as f32 / 127.0);
                 let c = [0; 4].map(|_: i32| b.u8());
                 Place { p, n, c: c.map(|x| x as f32 / 255.0), own: [c[0], c[1], c[2]], shine: b.u8() as f32 / 255.0, kind: b.u8(), b: b.take(), w: b.take::<4>().map(|w| w as f32 / 255.0) }

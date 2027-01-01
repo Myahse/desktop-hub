@@ -121,12 +121,7 @@ const BARS: u8 = 11;
 fn film_of(name: &str) -> Option<&'static str> {
     Some(match name {
         "walk" => "walk",
-        "wave" => "wave",
         "spin" => "jump",
-        "dance" => "dance",
-        "headbang" => "rock",
-        "angry" => "mad",
-        "love" => "love",
         "doze" => "sleepy",
         "mantle" => "mantle",
         _ => return None,
@@ -1568,7 +1563,18 @@ impl Actor {
         let mut out = std::mem::take(&mut self.body);
         if let Some(l) = n.live {
             l.pose(&self.rig, &mut out);
-            self.shape = [if l.face() as usize == 0 && self.mouth.done() { ARC } else { [OPEN, DOT, SQUINT, SPIRAL][l.face() as usize] }; 2];
+            let own = match n.name {
+                "love" => HEART,
+                "angry" => ANGRY,
+                "headbang" => SQUINT,
+                _ if self.mouth.done() => ARC,
+                _ => OPEN,
+            };
+            self.shape = [[own, DOT, SQUINT, SPIRAL, LINE][l.face() as usize]; 2];
+            if self.shape[0] == HEART {
+                let beat = 1.0 + 0.16 * (-(t * 1.5).fract() * 5.0).exp();
+                self.rig.eyes([(0.0, 0.0); 2], [(beat, beat); 2], 0.0, &mut out);
+            }
             self.wink = 1.0;
         } else if let Some((c, turned)) = film {
             let round = n.name == "walk";
@@ -1957,7 +1963,7 @@ impl Actor {
         let mut body = std::mem::take(&mut self.body);
         l.pose(&self.rig, &mut body);
         self.body = body;
-        let shape = SHAPE[[OPEN, DOT, SQUINT, SPIRAL][l.face() as usize] as usize];
+        let shape = SHAPE[[OPEN, DOT, SQUINT, SPIRAL, LINE][l.face() as usize] as usize];
         self.with.clear();
         self.with.extend(shape);
         self.draw(canvas, at, tall, false, 0.0);

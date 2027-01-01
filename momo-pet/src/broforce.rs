@@ -17,6 +17,12 @@ static STOP: AtomicBool = AtomicBool::new(false);
 static TRAINS: AtomicBool = AtomicBool::new(false);
 
 const GAME: &str = "Broforce_beta.exe";
+/// Whether his two files are in this build (Cargo.toml says why not).
+pub const HERE: bool = cfg!(feature = "broforce");
+const NAMES: [&str; 2] = ["version.dll", "MomoBro.dll"];
+#[cfg(not(feature = "broforce"))]
+static HELPERS: [(&str, &[u8]); 0] = [];
+#[cfg(feature = "broforce")]
 static HELPERS: [(&str, &[u8]); 2] = [("version.dll", include_bytes!("../broforce/version.dll")), ("MomoBro.dll", include_bytes!("../broforce/MomoBro.dll"))];
 
 pub fn stop() {
@@ -77,8 +83,8 @@ fn keep_progress(from: &Path, to: &Path) -> bool {
 }
 
 fn take_out(dir: &Path) -> bool {
-    HELPERS.iter().all(|h| match std::fs::read(dir.join(h.0)) {
-        Ok(b) if his(h.0, &b) => std::fs::remove_file(dir.join(h.0)).is_ok(),
+    NAMES.iter().all(|h| match std::fs::read(dir.join(h)) {
+        Ok(b) if his(h, &b) => std::fs::remove_file(dir.join(h)).is_ok(),
         _ => true,
     })
 }
@@ -209,6 +215,7 @@ pub fn asked(text: &str, fr: bool) -> Option<String> {
             stop();
             Some(t("Okay, your turn!", "D'accord, à toi !"))
         }
+        Ask::Play if !HERE => Some(t("I can't play Broforce at the moment: Windows Defender mistakes my helper for it for a virus. I'll be back in it once that is cleared up. Zuma or Mini Ninjas instead?", "Je ne peux pas jouer à Broforce en ce moment : Windows Defender prend mon assistant pour un virus, par erreur. J'y retournerai quand ce sera réglé. Zuma ou Mini Ninjas à la place ?")),
         Ask::Play if ON.load(Ordering::SeqCst) => Some(t("I'm on it! Say \"stop\" when you want to play.", "J'y suis ! Dis « stop » quand tu veux jouer.")),
         Ask::Play => {
             let Some(dir) = folder() else {
@@ -357,6 +364,15 @@ mod tests {
         }
     }
 
+    #[cfg(not(feature = "broforce"))]
+    #[test]
+    fn says_why_he_cannot_play() {
+        for s in ["play broforce", "train in Broforce"] {
+            assert!(asked(s, false).unwrap().contains("Defender"), "{s}");
+        }
+        assert!(!plays());
+    }
+
     #[test]
     fn reads_what_his_player_writes() {
         assert_eq!(told("trains 1 41 180 5 on WM_City 1(mouse):1"), Some((true, 1, 5)));
@@ -369,6 +385,7 @@ mod tests {
         assert_eq!(read_seen(&s[..s.len() - 30]), None);
     }
 
+    #[cfg(feature = "broforce")]
     #[test]
     fn puts_two_files_and_takes_them_out() {
         let d = std::env::temp_dir().join(format!("momo-bro-{}", std::process::id()));

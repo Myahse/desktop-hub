@@ -52,12 +52,14 @@ mod rules;
 mod will;
 mod seek;
 mod sight;
+mod snip;
 mod tricks;
 mod wardrobe;
 mod order;
 mod page;
 mod paste;
 mod paws;
+mod pins;
 mod pc;
 mod pet;
 mod room;
@@ -188,6 +190,7 @@ fn menu(hwnd: HWND, opens_folders: bool, watching: bool, talking: bool, dressed:
         let Ok(m) = CreatePopupMenu() else { return 0 };
         let _ = AppendMenuW(m, MF_STRING, 20, w!("Talk to Momo..."));
         let _ = AppendMenuW(m, MF_STRING, 25, w!("Check my PC"));
+        let _ = AppendMenuW(m, MF_STRING, 38, w!("Snip the screen"));
         let _ = AppendMenuW(m, MF_STRING, 28, w!("Fix my writing"));
         let _ = AppendMenuW(m, MF_STRING, 29, w!("What matters on this page?"));
         let _ = AppendMenuW(m, MF_STRING, 27, if studying { w!("Stop studying") } else { w!("Study mode...") });
@@ -819,6 +822,9 @@ fn selftest() {
                         talk.push(("assistant".into(), t));
                     }
                     brain::Said::Letter(w) => r += &format!("DOES {w:?} | "),
+                    brain::Said::Scene(s) => r += &format!("PLAYS {s} | "),
+                    brain::Said::Tricks(v) => r += &format!("PLAYS {v:?} | "),
+                    brain::Said::Snip(c) => r += &format!("SNIPS {c:?} | "),
                     brain::Said::Paws(f, c) => r += &format!("DOES {c:?} {f:?} | "),
                     brain::Said::Job(j, _) => {
                         r += &format!("GOES {:?} {:?} -> {:?} {:?} | ", j.act, j.what, j.to, j.name);
@@ -956,6 +962,14 @@ fn main() {
         let mut errand: Option<(errand::Errand, bool)> = None;
         // a file in his paws
         let mut held: Option<paws::Paws> = None;
+        // a piece of the screen: when you asked (and what for), while you draw the box, what you pinned
+        let mut want_snip: Option<(Instant, Option<crafts::Craft>)> = None;
+        let mut tidied = Instant::now();
+        let mut snipping: Option<(snip::Snip, Option<crafts::Craft>)> = None;
+        let mut pins = pins::Pins::new();
+        if std::env::var_os("MOMO_SECOND").is_none() {
+            snip::clean();
+        }
         // a text he looks at, and the window you were in before you talked to him
         let mut letter: Option<letter::Letter> = None;
         let mut want_letter: Option<(letter::Want, bool)> = None;
@@ -1102,6 +1116,14 @@ fn main() {
 
             // mouse: press = pick up once it moves a little; a click without moving = a poke
             for inp in INPUT.with(|q| std::mem::take(&mut *q.borrow_mut())) {
+                if let Some((s, _)) = &mut snipping {
+                    match inp {
+                        Input::Down => s.press(),
+                        Input::Up => s.lift(),
+                        Input::Menu => snipping = None,
+                    }
+                    continue;
+                }
                 match inp {
                     Input::Down => down_at = Some((now, cur)),
                     Input::Up => {
@@ -1204,6 +1226,7 @@ fn main() {
                             chat.show((momo.x, momo.y), height, true);
                             momo.command("chat", None);
                         }
+                        38 => want_snip = Some((Instant::now(), None)),
                         28 => want_letter = Some((letter::Want::Better(writer::Way::Fix), false)),
                         29 => want_letter = Some((letter::Want::Facts(String::new()), false)),
                         27 => match &mut study {
@@ -1302,6 +1325,7 @@ fn main() {
                             spoke = None;
                         }
                     }
+                    "snip" => want_snip = Some((Instant::now(), None)),
                     // Desktop Hub's look at the PC, every minute: is there something to say?
                     "pc" => {
                         let calm = !chat.open && !chat.waiting && !s.video && s.typing < 0.3 && away::secs() < 90.0 && errand.is_none() && held.is_none() && study.is_none() && letter.is_none() && !momo.is_held() && !tasks::waiting() && !helps::waiting();
@@ -1385,6 +1409,18 @@ fn main() {
                         e.hurry(); // (your files don't wait for the game to end)
                     }
                     chat.vanish();
+                    // (from here on nothing moves until the game ends: whatever still shows would stay there)
+                    if momo.is_held() {
+                        momo.release();
+                    }
+                    friend.leave(&mut momo);
+                    if let Some(mut g) = game.take() {
+                        g.end(&mut momo); // (and the camera with it)
+                    }
+                    next_game = None;
+                    doodle = None;
+                    want_doodle = None;
+                    fx.clear();
                     let _ = ShowWindow(hwnd, SW_HIDE);
                 } else {
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -1524,15 +1560,65 @@ fn main() {
                     held = Some(paws::Paws::new(v, c, &mut here!()));
                 }
             }
+            // a piece of the screen for him
+            if let Some((t0, _)) = &want_snip {
+                if gaming || snipping.is_some() {
+                    want_snip = None;
+                } else if errand.is_some() || momo.is_held() {
+                    want_snip = None;
+                    chat.show((momo.x, momo.y), height, false);
+                    chat.tell(if tasks::in_french(chat.last_said()) { "Un instant, j'ai les pattes pleines !" } else { "One moment, my paws are full!" });
+                } else if t0.elapsed() > Duration::from_millis(450) {
+                    // (his menu and his bubble have faded away by now)
+                    let c = want_snip.take().and_then(|w| w.1);
+                    if let Some(mut p) = held.take() {
+                        p.close(&mut momo);
+                    }
+                    if let Some(l) = &mut letter {
+                        l.close(&mut here!());
+                    }
+                    chat.vanish();
+                    snipping = snip::Snip::new(tasks::in_french(chat.last_said())).map(|s| (s, c));
+                } else if chat.open && t0.elapsed() > Duration::from_millis(200) {
+                    chat.hide();
+                }
+            }
+            if let Some((s, c)) = &mut snipping {
+                let (w, t) = (height * 0.45, height * 1.1);
+                let body = RECT { left: (momo.x - w) as i32, top: (momo.y - t) as i32, right: (momo.x + w) as i32, bottom: momo.y as i32 };
+                match s.tick(hwnd, body) {
+                    _ if gaming => snipping = None,
+                    Some(snip::End::Took(p, at)) => {
+                        held = Some(paws::Paws::snipped(p, at, *c, &mut here!()));
+                        snipping = None;
+                    }
+                    Some(snip::End::Never) => snipping = None,
+                    None => {}
+                }
+            }
+            // (nobody holds a snip: none stays behind, also one that was written late)
+            if held.is_none() && snipping.is_none() && tidied.elapsed() > Duration::from_secs(5) {
+                tidied = Instant::now();
+                snip::clean();
+            }
+            if let Some(t) = pins.tick(gaming, tasks::in_french(chat.last_said())) {
+                chat.show((momo.x, momo.y), height, false);
+                chat.tell(&t);
+            }
             if let Some(p) = &mut held {
+                if let Some((p, at)) = p.pin.take() {
+                    pins.add(&p, at);
+                }
                 if gaming {
                     p.close(&mut momo);
                 } else if let Some(t) = p.tick(&mut here!()) {
                     chat.show((momo.x, momo.y), height, false);
                     chat.tell(&t);
                 }
-                if p.over() {
+                // (pinned only now: first it goes up, then the file goes)
+                if p.over() && p.pin.is_none() {
                     held = None;
+                    snip::clean();
                 }
             }
             // the text you are writing or reading
@@ -1714,6 +1800,7 @@ fn main() {
                     // (his clock sees to it)
                     brain::Said::Study(study::Ask::Break) => {}
                     brain::Said::Letter(w) => want_letter = Some((w, false)),
+                    brain::Said::Snip(c) => want_snip = Some((Instant::now(), c)),
                     brain::Said::Paws(files, c) => give = Some((files, Some(c))),
                     brain::Said::Job(job, island) => {
                         if let Some(mut p) = held.take() {
@@ -2203,6 +2290,7 @@ fn main() {
         if let Some((mut e, _)) = errand.take() {
             e.leave();
         }
+        snip::clean();
         save_soul(&momo.soul);
         friend.save();
         let _ = DestroyWindow(hwnd);

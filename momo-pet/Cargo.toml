@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2021"
 description = "Momo, the cat in the white hoodie, living on the Windows desktop"
 
+[features]
+# His helper for Broforce. Off since 0.3.46: Windows Defender takes broforce/version.dll for malware (by mistake).
+# Back on ("default = [...]") once Microsoft has cleared it.
+broforce = []
+
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde = { version = "1", features = ["derive"] }

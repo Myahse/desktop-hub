@@ -5,7 +5,7 @@
 use tauri::{AppHandle, Manager};
 
 /// (id, label, the combinations it can have; the first is the default)
-pub const ACTIONS: [(&str, &str, &[&str]); 11] = [
+pub const ACTIONS: [(&str, &str, &[&str]); 12] = [
     ("clipboard", "Clipboard history", &["Ctrl+Alt+V", "Ctrl+Shift+V", "Ctrl+Alt+H"]),
     ("seethrough", "See-through window", &["Ctrl+Alt+T", "Ctrl+Alt+9", "Ctrl+Alt+F6"]),
     ("notifications", "Notification center", &["Ctrl+Alt+N", "Ctrl+Shift+N", "Ctrl+Alt+B"]),
@@ -17,6 +17,7 @@ pub const ACTIONS: [(&str, &str, &[&str]); 11] = [
     ("momo", "Ask Momo", &["Ctrl+Alt+A", "Ctrl+Shift+M", "Ctrl+Alt+Enter", "Ctrl+Alt+M"]),
     ("ruler", "Screen ruler", &["Ctrl+Alt+P", "Ctrl+Shift+P", "Ctrl+Alt+F7"]),
     ("overlay", "Game overlay on / off", &["Ctrl+Shift+O", "Ctrl+Alt+O", "Ctrl+Alt+F11"]),
+    ("snip", "Momo's screen snip", &["Ctrl+Alt+X", "Ctrl+Shift+F9", "Ctrl+Alt+F5"]),
 ];
 
 /// Shortcuts another app already holds (Windows refused them), by id.

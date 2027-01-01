@@ -302,6 +302,7 @@ impl Live {
                 Part::Sit | Part::Over => 2,
                 Part::Up => 0,
             },
+            None if self.fed_up() => 4,
             None if self.shake > 0.25 => 2,
             None => u8::from(self.scared() > 0.45),
         }

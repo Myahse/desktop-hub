@@ -2,6 +2,7 @@
 //!
 //! * Headsets, earbuds, controllers, mice and keyboards that report a battery to Windows
 //!   give it through their device node (the same number the Settings app shows).
+//! * PlayStation controllers tell it in their own signal (pads.rs).
 //! * AirPods (and Beats) don't: their left, right and case batteries are in the short
 //!   Bluetooth signals they send out. Those are read only while AirPods or Beats are
 //!   connected to this PC, and only from the strongest nearby signal, so somebody else's
@@ -50,6 +51,8 @@ pub struct BtDevice {
     pub name: String,
     /// 0–100 when the device reports it.
     pub battery: Option<u8>,
+    /// it is being charged (only PlayStation controllers say so; earbuds: see `pods`)
+    pub charging: bool,
     /// "audio", "input", "phone" or "other".
     pub kind: &'static str,
     pub pods: Option<Pods>,
@@ -150,16 +153,20 @@ pub fn refresh_now() {
     WAKE.store(true, Ordering::SeqCst);
 }
 
+/// The Bluetooth address at the end of a device's id ("...-aa:bb:cc:dd:ee:ff"), twelve small hex digits.
+#[cfg(windows)]
+fn address(id: &str) -> Option<String> {
+    let a: String = id.rsplit('-').next()?.chars().filter(|c| c.is_ascii_hexdigit()).collect::<String>().to_lowercase();
+    (a.len() == 12).then_some(a)
+}
+
 /// Who made a paired device and its model number (Windows keeps them), from its id's end
 /// ("...-aa:bb:cc:dd:ee:ff"): right even when it was given another name.
 #[cfg(windows)]
 fn made_by(id: &str) -> Option<(u16, u16)> {
     use windows::core::{w, HSTRING};
     use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
-    let addr: String = id.rsplit('-').next()?.chars().filter(|c| c.is_ascii_hexdigit()).collect::<String>().to_lowercase();
-    if addr.len() != 12 {
-        return None;
-    }
+    let addr = address(id)?;
     let path = HSTRING::from(format!("SYSTEM\\CurrentControlSet\\Services\\BTHPORT\\Parameters\\Devices\\{addr}"));
     let read = |name| {
         let (mut v, mut len) = (0u32, 4u32);
@@ -206,6 +213,17 @@ fn read() -> Vec<BtDevice> {
         let want = key(name);
         batteries.iter().find(|(k, _)| k.len() >= 3 && want.len() >= 3 && (k.contains(&want) || want.contains(k))).map(|(_, b)| *b)
     };
+    let sony = crate::pads::sony();
+    // (by its address; when it doesn't say it, the only one of that model)
+    let listed = std::cell::RefCell::new(Vec::new());
+    let pad = |id: Option<String>, made: Option<(u16, u16)>| {
+        let here = || sony.iter();
+        let addr = id.and_then(|id| address(&id));
+        here().find(|p| !p.address.is_empty() && Some(&p.address) == addr.as_ref()).or_else(|| {
+            let mut same = here().filter(|p| p.address.is_empty() && made == Some((0x054C, p.model)));
+            same.next().filter(|_| same.next().is_none())
+        }).inspect(|p| listed.borrow_mut().push(*p))
+    };
     let guess = |name: &str| {
         let l = name.to_lowercase();
         if ["buds", "pods", "headphone", "headset", "earbud", "beats", "speaker", "wh-", "wf-", "jbl", "bose", "soundcore", "audio"].iter().any(|w| l.contains(w)) {
@@ -227,6 +245,7 @@ fn read() -> Vec<BtDevice> {
                     continue;
                 }
                 let made = di.Id().ok().and_then(|id| made_by(&id.to_string()));
+                let pad = pad(di.Id().ok().map(|id| id.to_string()), made);
                 let class = di.Id().and_then(|id| BluetoothDevice::FromIdAsync(&id)).and_then(|op| op.get()).and_then(|d| d.ClassOfDevice());
                 let major = class.as_ref().map_err(|e| e.clone()).and_then(|c| c.MajorClass());
                 let sort = match (&major, class.as_ref().ok().and_then(|c| c.MinorClass().ok()).unwrap_or_default()) {
@@ -251,7 +270,7 @@ fn read() -> Vec<BtDevice> {
                         _ => guess(&name),
                     })
                     .unwrap_or_else(|_| guess(&name));
-                out.push(BtDevice { battery: battery(&name), kind, pods: None, look: by_number(made).unwrap_or_else(|| look(&name, sort)), apple: apple_model(made), name });
+                out.push(BtDevice { battery: pad.and_then(|p| p.battery).or_else(|| battery(&name)), charging: pad.is_some_and(|p| p.charging), kind, pods: None, look: by_number(made).unwrap_or_else(|| look(&name, sort)), apple: apple_model(made), name });
             }
         }
     }
@@ -280,20 +299,25 @@ fn read() -> Vec<BtDevice> {
                         _ => "",
                     });
                 let kind = if sort.is_empty() { guess(&name) } else if matches!(sort, "watch") { "other" } else if sort == "phone" { "phone" } else { "input" };
-                out.push(BtDevice { battery: battery(&name), kind, pods: None, look: by_number(made).unwrap_or_else(|| look(&name, sort)), apple: apple_model(made), name });
+                out.push(BtDevice { battery: battery(&name), charging: false, kind, pods: None, look: by_number(made).unwrap_or_else(|| look(&name, sort)), apple: apple_model(made), name });
             }
         }
+    }
+    // PlayStation controllers on a cable (one that is on Bluetooth too is in the list already)
+    for p in sony.iter().filter(|p| p.wired && !listed.borrow().iter().any(|l| std::ptr::eq(*l, *p))) {
+        let look = by_number(Some((0x054C, p.model))).unwrap_or(Look::Pad);
+        out.push(BtDevice { name: p.name.into(), battery: p.battery, charging: p.charging, kind: "input", pods: None, look, apple: None });
     }
     // Xbox controllers (their battery comes through XInput, not Bluetooth)
     // (those on Bluetooth are in the list already)
     let listed = out.iter().filter(|d| d.look == Look::Xbox).count();
     for (name, battery, _wired) in crate::gamer::controllers().into_iter().skip(listed) {
-        out.push(BtDevice { name, battery, kind: "input", pods: None, look: Look::Xbox, apple: None });
+        out.push(BtDevice { name, battery, charging: false, kind: "input", pods: None, look: Look::Xbox, apple: None });
     }
     // LUCENT_PROBE_DEVICES=1 (testing): made-up ones
     if std::env::var_os("LUCENT_PROBE_DEVICES").is_some() {
         for (name, battery) in [("Test DualSense", Some(60)), ("Test Xbox Controller", Some(15)), ("Test Mouse", None), ("Test Keyboard", Some(90))] {
-            out.push(BtDevice { name: name.into(), battery, kind: "input", pods: None, look: look(name, ""), apple: None });
+            out.push(BtDevice { name: name.into(), battery, charging: name.contains("DualSense"), kind: "input", pods: None, look: look(name, ""), apple: None });
         }
     }
     // earbuds and headsets first
@@ -455,4 +479,16 @@ fn parse_pods(v: &[u8]) -> Option<Pods> {
     };
     // nothing readable: not a battery message
     (p.left.is_some() || p.right.is_some() || p.case.is_some()).then_some(p)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    /// The controllers connected now, as the app lists them: `cargo test pads_in_the_list -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn pads_in_the_list() {
+        for d in super::read().iter().filter(|d| d.look.is_pad()) {
+            println!("{:?} battery {:?} charging {}", d.look, d.battery, d.charging);
+        }
+    }
 }

@@ -447,6 +447,93 @@ fn hands_film() {
     crate::live_film::hands(std::path::Path::new(&out));
 }
 
+/// Fond of you, cross, banging his head: no foot slides under him, no two times are the same, and he ends
+/// on his feet, also when he is called away, bumped into or picked up in the middle of it.
+#[test]
+fn feelings_come_and_go() {
+    for act in [Act::Love, Act::Angry, Act::Bang] {
+        let mut ends = Vec::new();
+        for n in 0..16u32 {
+            let mut l = Live::new(0.0, 11 + n * 5);
+            let (mut slid, mut left) = (0.0f32, 0.0f32);
+            let cut = [f32::MAX, 1.3, 2.9, 4.1][n as usize % 4];
+            for i in 0..60 * 12 {
+                let t = i as f32 * DT - 0.5;
+                let on = t >= 0.0 && t < cut.min(7.4);
+                l.does(if on { act } else { Act::No }, t.max(0.0), None, i % 29 == 0, DT);
+                let (was, high) = (l.foot.map(|f| f.at), l.foot.map(|f| f.high));
+                if n % 8 == 5 && i == 108 {
+                    l.push([0.9, 0.0], 1.0);
+                }
+                l.update(DT, &Ask { to: (n % 4 == 2 && t > cut).then_some(3.0), run: false, look: None });
+                for k in 0..2 {
+                    if on && n % 4 == 0 && l.foot[k].high < 0.015 && high[k] < 0.015 {
+                        slid = slid.max((l.foot[k].at[0] - was[k][0]).hypot(l.foot[k].at[1] - was[k][1]));
+                    }
+                }
+                if n % 4 == 0 && (t - 5.0).abs() < 0.01 {
+                    left = l.chest[2].x + l.hips[1].x * 3.0 + l.head[1].x;
+                }
+                assert!(l.at[0].is_finite() && l.y > -0.65 && l.y < 0.35, "{act:?} {n} {t:.2}: y {:.2}", l.y);
+            }
+            assert!(l.on == On::Both && !l.is_down() && l.v[0].abs() < 0.4, "{act:?} {n}: {}", l.say());
+            assert!(slid < 0.02, "{act:?} {n}: a foot slid {slid:.3}");
+            if n % 4 == 0 {
+                ends.push(left);
+            }
+        }
+        assert!((0..ends.len()).all(|i| (0..i).all(|j| (ends[i] - ends[j]).abs() > 1e-3)), "{act:?} always the same: {ends:?}");
+    }
+}
+
+/// In your hand: his legs come after, he folds his arms in the end, and lands on his feet.
+#[test]
+fn held_he_swings() {
+    let rig = Rig::of(&Figure::load());
+    let mut out = vec![Turn::NONE; rig.at.len()];
+    for seed in 0..6 {
+        let mut l = Live::new(0.0, 3 + seed);
+        for _ in 0..30 {
+            l.update(DT, &Ask::default());
+        }
+        l.held([0.0; 2]);
+        l.update(DT, &Ask::default());
+        assert!(l.scared() > 0.45);
+        let mut worst = 0.0f32;
+        for i in 0..60 * 9 {
+            let t = i as f32 * DT;
+            let v = if t < 3.0 { [(t * 6.0).sin() * 70.0, (t * 9.0).cos() * 60.0] } else { [0.0; 2] };
+            l.held(v);
+            l.update(DT, &Ask::default());
+            l.pose(&rig, &mut out);
+            for p in rig.leg {
+                let f = out[rig.hips].then(&out[p[0]]).then(&out[p[1]]).then(&out[p[2]]).at(rig.at[p[2]]);
+                worst = worst.max((f[0] - rig.at[p[2]][0]).abs());
+                assert!(f[1] < rig.at[p[2]][1] + 1.2 && f[1] > rig.at[p[2]][1] - 0.4, "{seed} {t:.2} {f:?}");
+            }
+        }
+        assert!(worst > 0.25 && worst < 1.3, "his legs swung {worst:.2}");
+        assert_eq!(l.face(), 4);
+        for _ in 0..20 {
+            l.fly([2.0, -8.0], 0.0);
+            l.update(DT, &Ask::default());
+        }
+        l.touch(false);
+        for _ in 0..180 {
+            l.update(DT, &Ask::default());
+        }
+        assert!(l.on == On::Both && !l.is_down() && l.y.abs() < 0.15 && l.foot.iter().all(|f| f.high < 0.02), "{seed}: {}", l.say());
+    }
+}
+
+/// (FEEL=dir) Fond, cross, banging his head, held: `PART` of `MANY`.
+#[test]
+#[ignore]
+fn feel_film() {
+    let Ok(out) = std::env::var("FEEL") else { return };
+    crate::live_film::feel(std::path::Path::new(&out));
+}
+
 /// (TALK=dir) He tells you something: `PART` of `MANY`.
 #[test]
 #[ignore]

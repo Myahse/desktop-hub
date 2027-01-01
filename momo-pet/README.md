@@ -161,7 +161,13 @@ no internet. "I'm going, go learn" sends him off a minute after you leave, for u
   choices opens. Pictures, sound, video, PDF and text recognition are Windows' own; the cut-out uses
   u2netp (Apache-2.0, `src/cutout.onnx`, inside the program) through Windows ML. Results are new files. A folder can also be
   tidied: he says what he would do and asks first (`tidy_this` in `src/tasks.rs`).
-- **Broforce** (`src/broforce.rs`, `broforce/`): "play Broforce" with your own Broforce, offline only. Two small files of
+- **A piece of the screen** (`src/snip.rs`, pinned ones in `pins.rs`): say "snip", right-click > *Snip the screen*, or
+  Ctrl+Alt+X in Desktop Hub. The screen stands still, you draw a box or click a window, and he holds what was in it:
+  copy, save (with your screenshots), pin it in front of everything, cut out, enhance, read or translate its text
+  ("translate this part of the screen" does it at once). Nothing leaves the PC; the picture waits in a temporary folder
+  and is deleted when he lets go of it, unless you save it.
+- **Broforce** (`src/broforce.rs`, `broforce/`; switched off since 0.3.46, `broforce` in `Cargo.toml`, because Windows Defender takes
+  `version.dll` for malware by mistake): "play Broforce" with your own Broforce, offline only. Two small files of
   his go next to the game: `version.dll` (`starter.c`) lets him in, `MomoBro.dll` (`MomoBro.cs`) sits in the seat the
   game keeps for a computer player and answers which buttons are down. No file of the game is changed; "remove your
   Broforce helper" takes both away. Press a key in the game or say "stop" to take over. Before the first time he copies your
@@ -180,7 +186,8 @@ no internet. "I'm going, go learn" sends him off a minute after you leave, for u
   your moves".
 - **His balance** (`src/live.rs`, `live_walk.rs`, `live_fall.rs`, `live_app.rs`): standing, walking, running, jumping,
   stumbling and falling over are not recorded: his body is worked out picture by picture, with springs, footsteps and his
-  weight, so no two steps are the same. Pull a window from under him or throw him and he catches himself, or falls and gets up.
+  weight, so no two steps are the same. The same goes for what he does with all of him (`live_feel.rs`): shy of you and blowing you a kiss, stamping his feet when he is cross,
+  banging his head to the beat, and hanging in your hand (his legs swing after him; held still for long enough, he folds his arms). Pull a window from under him or throw him and he catches himself, or falls and gets up.
 - **His friend**: Kiko, a smaller one in mint green, lives on the same desktop (`src/friend.rs`). They greet, dance, read, play the guitar, tell each other what Momo read about, play tag, and hide and seek with each other. When you are away they play Momo's practice games side by side, so he gets through more of them. "Bring your friend", "send your friend home", "call your friend Pixel", "play tag", "learn together", or right-click either of them. Both keep to 30 pictures a second and share one look around the desktop.
 - **He looks after him, and the desktop is their playground** (`src/friend_play.rs`, hands in `src/live_act.rs`): when Kiko falls hard Momo runs over, pats him, gives him a hand and hugs him. He takes him on his head, climbs a window first and pulls him over the edge, and plays ball with him. If a desktop icon lies free, he knocks it down with the ball, they toss it about and throw it back into place: Desktop Hub only stops drawing it for that long (`icons` event, `{"do":"icon"}`), a click where it belongs still opens it, and nothing is moved or deleted. Alone, Momo hangs by one hand from your resting pointer (he lets go when you move it), pushes at windows (they don't move) and knocks on the glass. "Play ball", "hug your friend", "carry your friend", "climb together", "play with the icons", or right-click Kiko.
 - **How he moves** (`src/acting.rs`): a move keeps the swing of the one before it, hips first, head and hands last; ears, hair

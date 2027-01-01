@@ -30,6 +30,7 @@ const ALL: &[(&str, &[&str])] = &[
     ("wiggle", &["wiggle", "remue"]),
     ("balloon", &["balloon", "ballon"]),
     ("shrug", &["shrug", "hausse les epaules"]),
+    ("angry", &["angry", "mad", "get angry", "get mad", "be angry", "be mad", "act angry", "look angry", "angry face", "stamp your feet", "fache toi", "sois fache", "enerve toi", "mets toi en colere", "tape du pied"]),
 ];
 
 pub const SHOW: [&str; 7] = ["flip", "karate", "cartwheel", "robot", "spin", "hero", "bow"];
@@ -50,7 +51,7 @@ pub fn asked(text: &str) -> Option<Vec<&'static str>> {
     let what = told.unwrap_or(rest);
     let what = [" please", " for me", " momo", " s il te plait", " pour moi"].iter().fold(what, |w, s| w.strip_suffix(s).unwrap_or(w));
     // (the battery is the laptop's; an exercise may be a lesson)
-    if told.is_none() && matches!(what, "batterie" | "ballon" | "exercise" | "gym" | "robot" | "fly" | "twist" | "hero pose" | "balloon" | "ris" | "roue") {
+    if told.is_none() && matches!(what, "batterie" | "ballon" | "exercise" | "gym" | "robot" | "fly" | "twist" | "hero pose" | "balloon" | "ris" | "roue" | "angry" | "mad") {
         return None;
     }
     ALL.iter().find(|a| a.1.contains(&what)).map(|a| vec![a.0])
@@ -64,6 +65,7 @@ pub fn says(v: &[&str], fr: bool) -> String {
         ["kiss"] => ("Mwah!", "Smack !"),
         ["cry"] => ("Bouhou\u{2026} was that good?", "Bouhou\u{2026} c'était bien ?"),
         ["cheer"] => ("Go go go! You can do it!", "Allez, allez, tu vas y arriver !"),
+        ["angry"] => ("Grrr! \u{1F43E}", "Grrr ! \u{1F43E}"),
         _ => ("Watch this!", "Regarde ça !"),
     };
     if fr { f } else { en }.into()
@@ -80,7 +82,15 @@ mod tests {
         assert_eq!(asked("fais une roulade"), Some(vec!["roll"]));
         assert_eq!(asked("hug me"), Some(vec!["hug"]));
         assert_eq!(asked("show me your moves"), Some(SHOW.to_vec()));
-        for t in ["batterie", "how is the battery", "flip the picture", "do my homework", "open spin rewriter", "fly to paris tomorrow", "robot", "do the update"] {
+        for t in ["Get angry!", "momo be mad", "can you get angry please", "Fâche-toi !", "mets-toi en colère"] {
+            assert_eq!(asked(t), Some(vec!["angry"]), "{t}");
+        }
+        // an insult gets the same (talk.rs names the scene)
+        for fr in [false, true] {
+            let s = crate::talk::chat("insult", "you are stupid", fr).unwrap().1.unwrap();
+            assert_eq!(crate::fx::scene(s).unwrap().steps[0].0, "angry");
+        }
+        for t in ["batterie", "how is the battery", "flip the picture", "do my homework", "open spin rewriter", "fly to paris tomorrow", "robot", "do the update", "angry", "mad", "don't be angry", "i am angry", "are you mad?"] {
             assert_eq!(asked(t), None, "{t}");
         }
         let names: Vec<String> = crate::anim::all(100.0).iter().map(|a| a.name.to_string()).collect();

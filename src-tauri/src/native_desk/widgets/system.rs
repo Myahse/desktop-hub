@@ -1897,12 +1897,13 @@ impl Widget for Bluetooth {
                 crate::bluetooth::BtDevice {
                     name: "AirPods Pro".into(),
                     battery: None,
+                    charging: false,
                     kind: "audio",
                     pods: Some(crate::bluetooth::Pods { left: Some(80), right: Some(70), case: Some(50), charging: (false, false, true), model: "AirPods Pro" }),
                     look: crate::device_art::Look::PodsPro,
                     apple: None,
                 },
-                crate::bluetooth::BtDevice { name: "MX Master 3".into(), battery: Some(60), kind: "input", pods: None, look: crate::device_art::Look::Mouse, apple: None },
+                crate::bluetooth::BtDevice { name: "MX Master 3".into(), battery: Some(60), charging: false, kind: "input", pods: None, look: crate::device_art::Look::Mouse, apple: None },
             ]
         } else {
             crate::bluetooth::start();
@@ -1931,12 +1932,14 @@ impl Widget for Bluetooth {
                     }
                 }
                 None => {
-                    let right = if d.battery.is_some() { 76.0 } else { 0.0 };
+                    // (room for the ⚡ while it charges)
+                    let more = if d.charging { 14.0 } else { 0.0 };
+                    let right = if d.battery.is_some() { 76.0 + more } else { 0.0 };
                     cx.text(&d.name, r(34.0, y, cx.w - 34.0 - right, 30.0), 12.0, 600, Al::Left, WHITE);
                     if let Some(b) = d.battery {
                         let col = if b <= 20 { (255, 105, 97, 1.0) } else { (48, 209, 88, 1.0) };
-                        cx.bar(r(cx.w - 72.0, y + 12.0, 38.0, 6.0), b as f32 / 100.0, col, (255, 255, 255, 0.18));
-                        cx.text(&format!("{b}%"), r(cx.w - 32.0, y, 32.0, 30.0), 11.0, 600, Al::Right, WHITE);
+                        cx.bar(r(cx.w - 72.0 - more, y + 12.0, 38.0, 6.0), b as f32 / 100.0, col, (255, 255, 255, 0.18));
+                        cx.text(&format!("{b}%{}", if d.charging { " ⚡" } else { "" }), r(cx.w - 32.0 - more, y, 32.0 + more, 30.0), 11.0, 600, Al::Right, WHITE);
                     }
                 }
             }

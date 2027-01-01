@@ -37,10 +37,16 @@ pub enum Act {
     Talk,
     /// listens to you
     Attend,
+    /// shy of you, and blows you a kiss (from here on: live_feel.rs)
+    Love,
+    /// stamps his feet, his hands on his hips
+    Angry,
+    /// bangs his head to the music
+    Bang,
 }
 
 /// where a hand should be: about him, up from the ground (x, up, towards you), and how firmly
-type Goal = Option<([f32; 3], f32)>;
+pub(super) type Goal = Option<([f32; 3], f32)>;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Hand {
@@ -63,7 +69,7 @@ pub(super) struct Lean {
 pub(super) struct Hands {
     pub hand: [Hand; 2],
     pub lean: Lean,
-    act: Act,
+    pub act: Act,
     aim: Option<V2>,
     t: f32,
     did: u8,
@@ -117,7 +123,7 @@ pub const HIGH: f32 = 2.5;
 /// hanging by one hand: where that hand is, from between his feet
 pub const DANGLE: V2 = [0.98, 2.72];
 
-fn on(t: f32, a: f32, b: f32) -> f32 {
+pub(super) fn on(t: f32, a: f32, b: f32) -> f32 {
     ease((t - a) / (b - a))
 }
 
@@ -138,7 +144,7 @@ impl Live {
         }
         (h.act, h.t, h.aim) = (act, t, aim);
         h.since += dt;
-        if beat && act == Act::Dance {
+        if beat && matches!(act, Act::Dance | Act::Bang) {
             // (falls in with it, and learns how fast it is)
             if (0.33..0.8).contains(&h.since) {
                 h.pace += (1.0 / h.since - h.pace) * 0.3;
@@ -387,7 +393,7 @@ impl Live {
                 lean.head[1] = 0.11 * way * (2.0 * q - 1.0);
                 lean.chest = [0.05, 0.02 * way, 0.0];
             }
-            Act::Dance => return [None; 2], // (jig)
+            Act::Dance | Act::Love | Act::Angry | Act::Bang => return [None; 2], // (jig, feels)
         }
         self.hands.lean = lean;
         to
@@ -395,11 +401,11 @@ impl Live {
 
     /// His hands on their way (after his arms have swung, live.rs).
     pub(super) fn hands(&mut self, dt: f32) {
-        let to = if self.hands.act == Act::Dance || !matches!(self.carried, Carried::No | Carried::Low) || self.down.is_some() { [None; 2] } else { self.goals() };
+        let to = if self.hands.act == Act::Dance || super::feel::whole(self.hands.act) || !matches!(self.carried, Carried::No | Carried::Low) || self.down.is_some() { [None; 2] } else { self.goals() };
         if self.hands.act == Act::No {
             self.hands.lean = Lean::default();
         }
-        if !matches!(self.carried, Carried::Wall(_) | Carried::Hang(_)) && self.hands.much < 0.02 {
+        if !matches!(self.carried, Carried::Wall(_) | Carried::Hang(_) | Carried::Held(_)) && self.hands.much < 0.02 && self.feel.much < 0.02 {
             self.reach_for(dt, to);
         }
     }
@@ -664,8 +670,24 @@ impl Live {
     }
 }
 
+impl Hands {
+    pub(super) fn dances(&self) -> bool {
+        self.much > 0.0
+    }
+    pub(super) fn beat(&self) -> f32 {
+        self.beat
+    }
+    /// On with the music, as fast as he has heard it is.
+    pub(super) fn keep_time(&mut self, dt: f32) {
+        if self.pace == 0.0 {
+            self.pace = 2.0;
+        }
+        self.beat += self.pace.clamp(1.3, 2.7) * dt;
+    }
+}
+
 impl Lean {
-    fn times(self, k: f32) -> Lean {
+    pub(super) fn times(self, k: f32) -> Lean {
         Lean { low: self.low * k, hips: self.hips.map(|x| x * k), chest: self.chest.map(|x| x * k), head: self.head.map(|x| x * k) }
     }
 }

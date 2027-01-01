@@ -18,6 +18,8 @@ pub(super) enum Carried {
     /// on a wall, or hanging from something (live_act.rs)
     Wall(super::act::Wall),
     Hang(f32),
+    /// in your hand, moved this fast (live_feel.rs)
+    Held(V2),
 }
 
 impl Live {
@@ -69,7 +71,7 @@ impl Live {
 
     /// Down again. `hard`: too hard to stay on his feet.
     pub fn touch(&mut self, hard: bool) {
-        if matches!(self.carried, Carried::Wall(_) | Carried::Hang(_)) {
+        if matches!(self.carried, Carried::Wall(_) | Carried::Hang(_) | Carried::Held(_)) {
             self.off_wall();
             return;
         }
@@ -98,6 +100,7 @@ impl Live {
             Carried::No => return false,
             Carried::Wall(w) => self.cling(dt, w, ask),
             Carried::Hang(s) => self.dangles(dt, s, ask),
+            Carried::Held(v) => self.swings(dt, v, ask),
             Carried::Low => {
                 let gaze = self.gaze(ask);
                 self.v = self.v.map(|v| v * (1.0 - 8.0 * dt));

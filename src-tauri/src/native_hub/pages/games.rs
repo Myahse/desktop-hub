@@ -28,7 +28,8 @@ struct State {
     session: Option<(String, Duration)>,
     week: Vec<(String, u64)>,
     played: Vec<Played>,
-    pads: Vec<(String, Option<u8>, bool)>,
+    /// name, battery, on a cable, charging
+    pads: Vec<(String, Option<u8>, bool, bool)>,
     friends: Option<Vec<Friend>>,
     free: Vec<Freebie>,
     ram: (u64, u64),
@@ -212,7 +213,11 @@ impl Games {
                     session: crate::gamer::session(),
                     week,
                     played: crate::recent::games(&app),
-                    pads: crate::gamer::controllers(),
+                    pads: crate::gamer::controllers()
+                        .into_iter()
+                        .map(|(n, b, w)| (n, b, w, false))
+                        .chain(crate::pads::sony().into_iter().map(|p| (p.name.to_string(), p.battery, p.wired, p.charging)))
+                        .collect(),
                     friends: crate::gamer::friends_set_up(&app).then(|| crate::gamer::friends(&app)),
                     free: crate::gamer::free_games(),
                     ram: crate::memory::now(),
@@ -799,16 +804,16 @@ impl Games {
         section(ui, x, y, w, "Controllers", None);
         y += 30.0;
         if s.pads.is_empty() {
-            ui.text("No Xbox controller connected.", rect(x, y, w, 20.0), 12.0, 500, th::MUTED);
+            ui.text("No controller connected.", rect(x, y, w, 20.0), 12.0, 500, th::MUTED);
             y += 26.0;
         }
-        for (name, battery, wired) in &s.pads {
+        for (name, battery, wired, charging) in &s.pads {
             let r = rect(x, y, w, 44.0);
             ui.card(r, 12.0, false);
             ui.icon("gamepad", x + 14.0, y + 12.0, 20.0, th::ACCENT);
             ui.text(name, rect(x + 46.0, y, w - 150.0, 44.0), 13.0, 600, th::TEXT);
             let state = match (battery, wired) {
-                (Some(b), _) => format!("Battery about {b}%"),
+                (Some(b), _) => format!("Battery about {b}%{}", if *charging { " ⚡" } else { "" }),
                 (_, true) => "Wired".into(),
                 _ => "Connected".into(),
             };

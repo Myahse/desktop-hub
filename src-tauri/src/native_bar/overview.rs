@@ -530,7 +530,7 @@ fn fullscreen_app() -> bool {
         let mut class = [0u16; 64];
         let n = GetClassNameW(fg, &mut class) as usize;
         let class = String::from_utf16_lossy(&class[..n]);
-        if matches!(class.as_str(), "Progman" | "WorkerW" | "LucentNativeDesk" | "DesktopHubOverview") {
+        if matches!(class.as_str(), "Progman" | "WorkerW" | "LucentNativeDesk" | "DesktopHubOverview" | "MomoSnip") {
             return false;
         }
         let mut r = RECT::default();

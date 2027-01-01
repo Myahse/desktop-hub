@@ -1811,6 +1811,9 @@ impl Pet {
             "knock" => Act::Knock,
             "haul" => Act::Haul,
             "embrace" => Act::Hug,
+            "love" => Act::Love,
+            "angry" => Act::Angry,
+            "headbang" => Act::Bang,
             "speak" => Act::Talk,
             "attend" | "idle" | "blink" | "watch_l" | "watch_r" | "look_around" if self.say.is_some() => Act::Talk,
             "attend" => Act::Attend,
@@ -2404,11 +2407,12 @@ impl Pet {
         match self.mode {
             Mode::Walk { .. } | Mode::Crouch { .. } | Mode::Climb { .. } | Mode::Hang { .. } => true,
             Mode::Fall => matches!(self.fall, FallKind::Air | FallKind::Leap),
-            Mode::Held | Mode::Hide { .. } | Mode::Ride => false,
+            Mode::Held => true,
+            Mode::Hide { .. } | Mode::Ride => false,
             Mode::Seq => match self.anim_name() {
                 _ if self.lives && self.live.is_down() => true,
                 "walk" => self.scene,
-                "wave" | "cheer" | "dance" | "pat" | "give" | "carry" | "catch" | "throw" | "shove" | "knock" | "embrace" | "haul" | "speak" | "attend" => true,
+                "wave" | "cheer" | "dance" | "pat" | "give" | "carry" | "catch" | "throw" | "shove" | "knock" | "embrace" | "haul" | "speak" | "attend" | "love" | "angry" | "headbang" => true,
                 "rise" | "settle" | "land" | "land_hard" | "bump" | "trip" | "teeter" => true,
                 // (to music and when he talks he moves with it)
                 "idle" | "blink" | "watch_l" | "watch_r" | "look_around" => self.carries || self.say.is_some() || music < 0.3 || self.asleep,
@@ -2461,6 +2465,13 @@ impl Pet {
                 self.live.wall(Wall { side, off: off / px, edge: edge / px, up: self.climbed, over: self.over, hangs });
             }
             Mode::Hang { .. } => self.live.hang(self.swing.v),
+            Mode::Held => {
+                let v = match (self.drag_hist.first(), self.drag_hist.last()) {
+                    (Some(a), Some(b)) => [(b.1 - a.1) / (b.0 - a.0).max(0.016) / px, (a.2 - b.2) / (b.0 - a.0).max(0.016) / px],
+                    _ => [0.0; 2],
+                };
+                self.live.held(v);
+            }
             Mode::Climb { .. } if self.anim_name() == "crouch" => self.live.crouch(),
             Mode::Climb { side, .. } => self.live.fly([0.0, -self.vy / px], side),
             Mode::Fall => self.live.fly([self.vx / px, -self.vy / px], if self.vx.abs() > 60.0 * self.k { self.vx.signum() } else { 0.0 }),
@@ -2489,10 +2500,15 @@ impl Pet {
         // what he looks at: something new, your pointer when it moves near him, or whatever he likes
         let at = |x: f32, y: f32| [x / px, (self.y - y) / px];
         let near = (cx - self.x).hypot(cy - self.y + self.body * 0.7) < 14.0 * px;
-        ask.look = if matches!(self.act(), Act::Talk | Act::Attend) {
+        ask.look = if matches!(self.act(), Act::Talk | Act::Attend) || self.mode == Mode::Held && self.t > 1.2 {
             // (at you, and off to the side for a moment now and then)
             let q = self.clock * 0.31;
             Some(if (q.fract()) < 0.86 { [x, 3.05] } else { [x + if q as i32 % 2 == 0 { 1.6 } else { -1.6 }, 3.7] })
+        } else if self.mode == Mode::Held {
+            // (first up at the hand that has him)
+            Some([x, 5.2])
+        } else if matches!(self.act(), Act::Love | Act::Angry) {
+            Some([x, 3.0])
         } else if self.clock < self.sees.1 {
             Some(at(self.sees.0 .0, self.sees.0 .1))
         } else if self.anim_name() == "look_around" {

@@ -361,3 +361,67 @@ pub fn hands(out: &Path) {
         let _ = image::save_buffer(out.join(format!("{:05}.png", f / 2)), &px, w as u32, h as u32, image::ColorType::Rgb8);
     }
 }
+
+/// (live_tests.rs, feel_film) Fond of you, cross, banging his head, and in your hand.
+#[cfg(test)]
+pub fn feel(out: &Path) {
+    use crate::pet::{Ground, Pet, Soul, World};
+    let _ = std::fs::create_dir_all(out);
+    let var = |n: &str, d: usize| std::env::var(n).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let (part, many) = (var("PART", 0), var("MANY", 1));
+    let (w, h, height, dt) = (1280usize, 560usize, 190.0f32, 1.0 / 60.0);
+    let tall = height * 0.86;
+    let anims = crate::anim::all(tall);
+    let mut p = Pet::new(&anims, height, 1.0, 330.0, 519.0, Soul { playful: 0.0, curious: 0.0, shy: 0.0, cuddly: 0.0, ..Default::default() });
+    p.seed(5);
+    let mut actor = Actor::new();
+    let floor = Ground::floor(520.0, 0.0, w as f32);
+    let mut was = (p.x, p.y);
+    let mut cursor = (1200.0f32, 60.0f32);
+    p.errand_start();
+    for f in 0..60 * 52usize {
+        let t = f as f32 * dt;
+        let at = |s: f32| f == (s * 60.0) as usize;
+        if at(1.0) { p.game_steps(&[("love", 0.0)]); }
+        if at(8.0) { p.game_steps(&[("angry", 0.0)]); }
+        if at(16.5) { p.game_steps(&[("headbang", 0.0)]); }
+        if at(25.5) { p.game_steps(&[("love", 0.0)]); }
+        // the hand: takes him up, waits, to and fro, waits long, and throws him gently
+        if at(33.0) { cursor = (p.x, p.y - tall); p.pick_up(&anims, cursor); }
+        if (33.0..48.0).contains(&t) {
+            let q = t - 33.0;
+            let s = |a: f32, b: f32| { let x = ((q - a) / (b - a)).clamp(0.0, 1.0); x * x * (3.0 - 2.0 * x) };
+            cursor = (330.0 + 520.0 * s(2.6, 3.4) - 420.0 * s(4.2, 4.9) + 300.0 * s(5.4, 6.2) - 160.0 * s(13.9, 14.9), 519.0 - tall - 170.0 * s(0.0, 0.8) + 60.0 * s(6.4, 6.7) - 60.0 * s(6.7, 7.0));
+            p.drag(&anims, cursor);
+        }
+        if at(48.0) { p.release(); cursor = (1200.0, 60.0); }
+        let world = World {
+            floor, ledges: vec![], caret: None, cursor, user_idle: 9.0, night: false, music: 1.0, beat: f % 29 == 0, music_at: None, video: false,
+            typing: 0.0, typing_in: None, sent: false, message: None, fg: None, fg_changed: false, page_changed: false, music_app: None, perch_new: false, perching: false,
+        };
+        p.update(&anims, &world, dt);
+        let look = p.look(&anims, &world);
+        let a = &anims[look.anim];
+        let px = tall / (TOP - FEET);
+        let v = ((look.at.0 - was.0) / px / dt, (was.1 - look.at.1) / px / dt);
+        was = look.at;
+        let v = if v.0.abs() > 160.0 || v.1.abs() > 160.0 { (0.0, 0.0) } else { v };
+        actor.update(dt, &crate::acting::Now {
+            name: &a.name, t: look.t, secs: a.duration(), side: a.view == crate::anim::View::Side, facing: p.facing(), speed: v,
+            pointer: (30.0, 9.0), rested: 9.0, landed: p.landed, wall: look.wall, edge: look.edge.map(|e| FEET + e / px), live: p.live(), ..Default::default()
+        });
+        if f % 2 != 0 || f / 2 % many != part {
+            continue;
+        }
+        let mut c = Canvas::new(w, h);
+        actor.draw(&mut c, look.at, tall, p.is_held(), look.rot);
+        let mut px: Vec<u8> = c.px.iter().enumerate().flat_map(|(i, q)| {
+            let y = (i / w) as f32;
+            let bg = if y > floor.y { [44, 48, 62] } else { [130, 142, 172] };
+            let rest = 255 - (q >> 24);
+            [16, 8, 0].iter().zip(bg).map(|(sh, bg)| ((q >> sh & 255) + bg * rest / 255).min(255) as u8).collect::<Vec<_>>()
+        }).collect();
+        for j in 0..14i32 { for i in 0..=j * 2 / 3 { let k = ((cursor.1 as i32 + j).clamp(0, h as i32 - 1) as usize * w + (cursor.0 as i32 + i).clamp(0, w as i32 - 1) as usize) * 3; px[k..k + 3].fill(255); } }
+        let _ = image::save_buffer(out.join(format!("{:05}.png", f / 2)), &px, w as u32, h as u32, image::ColorType::Rgb8);
+    }
+}

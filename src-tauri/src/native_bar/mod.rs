@@ -803,7 +803,7 @@ mod imp {
             let mut class = [0u16; 64];
             let n = GetClassNameW(fg, &mut class) as usize;
             let class = String::from_utf16_lossy(&class[..n]);
-            if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") {
+            if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "MomoSnip") {
                 return false;
             }
             if IsZoomed(fg).as_bool() {
@@ -1059,6 +1059,8 @@ mod imp {
         /// The game being played, and since when.
         game: Option<crate::game::GameInfo>,
         game_since: Option<Instant>,
+        /// when Momo was last told that one is on
+        game_told: Option<Instant>,
         ram_busy: bool,
         ram_note: Option<String>,
         layouts: Option<crate::keyboard::KeyboardLayouts>,
@@ -4092,6 +4094,15 @@ mod imp {
                                 crate::momo_link::send("call");
                             }
                         }
+                        Some("snip") => {
+                            // the screen stands still: you draw a box, he holds what was in it
+                            if crate::pet::is_running() {
+                                unsafe {
+                                    let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX);
+                                }
+                                crate::momo_link::send("snip");
+                            }
+                        }
                         Some("ruler") => crate::design::ruler(),
                         Some("overlay") => crate::gamer::toggle_overlay(),
                         Some("notifications") => self.open_notifications(),
@@ -4348,6 +4359,7 @@ mod imp {
                 bt_others: Vec::new(),
                 game: None,
                 game_since: None,
+                game_told: None,
                 ram_busy: false,
                 ram_note: None,
                 layouts: None,

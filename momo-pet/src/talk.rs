@@ -35,9 +35,20 @@ fn t(fr: bool, en: &[&str], f: &[&str]) -> String {
 }
 
 pub const CAN: [&str; 2] = [
-    "I can move, copy, rename, zip, unzip, find, open, tidy and bin your files; set timers, set, move, repeat or cancel reminders, and wake you up; remember things (\"my wifi code is...\") and tell you later; count the days to a date, tell the weather and the time in other cities, convert units; change the sound and the music; take a screenshot; close apps, put two windows side by side, switch Wi-Fi and Bluetooth, connect your earbuds, start a game, play a song or a playlist, search the web, send a WhatsApp message or an email once you say yes (\"tell Sam I'm late\", \"email Sam that I'm late\"), change the brightness or dark mode, empty the bin, and put the PC to sleep, restart it or turn it off; and check what slows it. Several things at once is fine: \"close Word and open Spotify\". Teach me your own words: \"when I say cinema, open Netflix\". Just say it your way: \"put my report on the desktop\", \"remind me to call Sam tomorrow at 6\".",
+    "I can move, copy, rename, zip, unzip, find, open, tidy and bin your files; set timers, set, move, repeat or cancel reminders, and wake you up; remember things (\"my wifi code is...\") and tell you later; count the days to a date, tell the weather and the time in other cities, convert units; change the sound and the music; take a screenshot, or a piece of the screen you draw a box around (\"snip\"); close apps, put two windows side by side, switch Wi-Fi and Bluetooth, connect your earbuds, start a game, play a song or a playlist, search the web, send a WhatsApp message or an email once you say yes (\"tell Sam I'm late\", \"email Sam that I'm late\"), change the brightness or dark mode, empty the bin, and put the PC to sleep, restart it or turn it off; and check what slows it. Several things at once is fine: \"close Word and open Spotify\". Teach me your own words: \"when I say cinema, open Netflix\". Just say it your way: \"put my report on the desktop\", \"remind me to call Sam tomorrow at 6\".",
     "Je peux déplacer, copier, renommer, zipper, dézipper, trouver, ouvrir, ranger et jeter tes fichiers ; mettre des minuteurs, mettre, décaler, répéter ou annuler des rappels, et te réveiller ; retenir des choses (« mon code wifi est... ») et te les redire ; compter les jours jusqu'à une date, dire la météo et l'heure d'autres villes, convertir des unités ; régler le son et la musique ; faire une capture d'écran ; fermer des applis, mettre deux fenêtres côte à côte, couper le Wi-Fi ou le Bluetooth, connecter tes écouteurs, lancer un jeu, jouer une chanson ou une playlist, chercher sur internet, envoyer un message WhatsApp ou un mail quand tu dis oui (« dis à Sam que je suis en retard », « envoie un mail à Sam pour dire que je suis en retard »), régler la luminosité ou le mode sombre, vider la corbeille, mettre le PC en veille, le redémarrer ou l'éteindre ; et voir ce qui le ralentit. Plusieurs choses à la fois, ça va : « ferme Word et ouvre Spotify ». Apprends-moi tes mots : « quand je dis cinéma, ouvre Netflix ». Dis-le à ta façon : « mets mon rapport sur le bureau », « rappelle-moi d'appeler Sam demain à 18h ».",
 ];
+
+/// Hard words, but for him? ("you're useless": yes; "I'm so stupid", "my boss is an idiot": no)
+pub fn at_him(text: &str) -> bool {
+    let low = format!(" {} ", crate::hands::plain(text));
+    let has = |v: &[&str]| v.iter().any(|w| low.contains(&format!(" {w} ")));
+    if has(&["i am", "i m", "im", "i feel", "i was", "je suis", "j suis", "chuis", "je me sens", "j etais"]) {
+        return false;
+    }
+    has(&["you", "your", "youre", "u", "ur", "momo", "tu", "t", "te", "toi", "ton", "ta", "tes", "vous"])
+        || !has(&["i", "my", "me", "he", "she", "they", "his", "her", "this", "it", "je", "j", "mon", "ma", "mes", "il", "elle", "ils", "elles", "ce", "cette", "c"])
+}
 
 /// The answer to small talk; the second is a little scene of his, if one fits.
 pub fn chat(want: &str, text: &str, fr: bool) -> Option<(String, Option<&'static str>)> {
@@ -677,6 +688,19 @@ mod tests {
         }
         for e in ["what time is it", "put my cv on the desktop", "open spotify", "hi momo", "don't lock my pc", "I'm sad"] {
             assert!(!french(e), "{e}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod at_him_tests {
+    #[test]
+    fn only_words_for_him_make_him_angry() {
+        for t in ["you are stupid", "You're useless!", "stupid cat", "idiot", "shut up", "I hate you", "momo is dumb", "tu es nul", "t'es bête", "ta gueule", "je te déteste"] {
+            assert!(super::at_him(t), "{t}");
+        }
+        for t in ["I'm so stupid", "i am an idiot", "my boss is an idiot", "he is useless", "this game is stupid", "je suis nul", "mon chef est un idiot", "c'est nul", "do you think I'm stupid?"] {
+            assert!(!super::at_him(t), "{t}");
         }
     }
 }

@@ -51,6 +51,30 @@ pub fn put_text(s: &str) -> bool {
     unsafe { EmptyClipboard().is_ok() && text(s) }
 }
 
+/// A picture: as it is for what knows PNG (see-through parts stay so), on white for the rest.
+pub fn put_picture(p: &crate::crafts::Pic, png: &[u8]) -> bool {
+    let head: [u32; 10] = [40, p.w, p.h, 1 | 32 << 16, 0, p.w * p.h * 4, 0, 0, 0, 0];
+    let mut dib: Vec<u8> = head.iter().flat_map(|v| v.to_le_bytes()).collect();
+    dib.reserve(p.px.len());
+    // (from the bottom row up)
+    for row in p.px.chunks_exact(p.w as usize * 4).rev() {
+        for c in row.chunks_exact(4) {
+            let a = c[3] as u32;
+            let on = |v: u8| ((v as u32 * a + 255 * (255 - a)) / 255) as u8;
+            dib.extend([on(c[0]), on(c[1]), on(c[2]), 255]);
+        }
+    }
+    let Some(_o) = Open::new() else { return false };
+    unsafe {
+        if EmptyClipboard().is_err() {
+            return false;
+        }
+        let f = RegisterClipboardFormatW(windows::core::w!("PNG"));
+        let one = f != 0 && set(f, png);
+        set(8, &dib) || one
+    }
+}
+
 /// What you had copied: every kind of it that is plain memory.
 pub struct Kept(Vec<(u32, Vec<u8>)>);
 

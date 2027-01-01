@@ -66,6 +66,7 @@ mod looks;
 mod seethrough;
 mod spotify_here;
 mod bluetooth;
+mod pads;
 mod calls;
 mod island_extras;
 pub mod outside;

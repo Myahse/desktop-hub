@@ -50,6 +50,11 @@ pub enum Craft {
     Unzip,
     /// (he asks first, then his errand does it: tasks.rs)
     Tidy,
+    /// for a piece of the screen (snip.rs)
+    Copy,
+    Save,
+    Pin,
+    Translate,
 }
 
 /// What came of it.
@@ -108,6 +113,12 @@ pub fn offers(v: &[PathBuf]) -> Vec<Craft> {
     }
 }
 
+/// What he offers for a piece of the screen.
+pub fn snip_offers(was_cut: bool) -> Vec<Craft> {
+    use Craft::*;
+    [Copy, Save, Pin, CutOut, Enhance, Read, Translate].into_iter().filter(|c| *c != CutOut || !was_cut).collect()
+}
+
 fn t(fr: bool, en: &str, f: &str) -> String {
     if fr { f } else { en }.to_string()
 }
@@ -126,6 +137,10 @@ pub fn label(c: Craft, v: &[PathBuf], fr: bool) -> (char, String) {
         Craft::Zip => ('\u{F012}', t(fr, "Zip", "Zipper")),
         Craft::Unzip => ('\u{E838}', t(fr, "Unzip", "Dézipper")),
         Craft::Tidy => ('\u{E8CB}', t(fr, "Tidy up", "Ranger")),
+        Craft::Copy => ('\u{E8C8}', t(fr, "Copy", "Copier")),
+        Craft::Save => ('\u{E74E}', t(fr, "Save", "Enregistrer")),
+        Craft::Pin => ('\u{E718}', t(fr, "Pin it", "Épingler")),
+        Craft::Translate => ('\u{F2B7}', t(fr, "Translate", "Traduire")),
     }
 }
 
@@ -141,6 +156,10 @@ pub fn doing(c: Craft, fr: bool) -> String {
         Craft::Zip => t(fr, "Zipping it", "Je le zippe"),
         Craft::Unzip => t(fr, "Unpacking it", "Je le déballe"),
         Craft::Tidy => t(fr, "Tidying up", "Je range"),
+        Craft::Copy => t(fr, "Copying it", "Je le copie"),
+        Craft::Save => t(fr, "Saving it", "Je l'enregistre"),
+        Craft::Pin => t(fr, "Pinning it", "Je l'épingle"),
+        Craft::Translate => t(fr, "Translating it", "Je le traduis"),
     }
 }
 
@@ -168,7 +187,8 @@ pub(crate) fn err(e: windows::core::Error) -> String {
 pub(crate) fn next_to(h: &Hands, p: &Path, what: &str, ext: &str) -> PathBuf {
     let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
     let name = format!("{stem} ({what}).{ext}");
-    let here = p.parent().filter(|d| h.may(d).is_ok() && !std::fs::metadata(d).is_ok_and(|m| m.permissions().readonly() && !d.is_dir()));
+    // (a piece of the screen waits with the others until you save it)
+    let here = p.parent().filter(|d| crate::snip::mine(p) || h.may(d).is_ok() && !std::fs::metadata(d).is_ok_and(|m| m.permissions().readonly() && !d.is_dir()));
     let dir = here.map(Path::to_path_buf).or_else(|| h.known("downloads")).unwrap_or_else(std::env::temp_dir);
     free(&dir.join(name))
 }
@@ -189,6 +209,15 @@ pub fn make(c: Craft, v: &[PathBuf], fr: bool, progress: &mut dyn FnMut(f32)) ->
     let mut same = 0;
     let dir = || v[0].parent().map(Path::to_path_buf).unwrap_or_default();
     match c {
+        Craft::Copy => {
+            let done = open(&v[0]).and_then(|s| load(&s, 16000)).and_then(|x| pack(&x, None).map(|b| (x, b))).is_ok_and(|(x, b)| crate::paste::put_picture(&x, &b));
+            return Made { ok: done, text: if done { t(fr, "Copied! Paste it where you like.", "Copié ! Colle-le où tu veux.") } else { t(fr, "Another app holds the clipboard. Try again!", "Une autre appli tient le presse-papiers. Réessaie !") }, ..Default::default() };
+        }
+        Craft::Save => match crate::snip::keep_as().ok_or(String::new()).and_then(|to| std::fs::copy(&v[0], &to).map(|_| to).map_err(|e| e.to_string())) {
+            Ok(to) => return Made { ok: true, text: t(fr, "Saved with your screenshots", "Enregistré avec tes captures d'écran"), files: vec![to], ..Default::default() },
+            Err(_) => return Made { text: t(fr, "I couldn't save it. Is your disk full?", "Je n'ai pas pu l'enregistrer. Ton disque est plein ?"), ..Default::default() },
+        },
+        Craft::Translate => return translate(&v[0], fr, progress),
         Craft::Zip => match h.zip(v, &dir(), None, progress) {
             Ok((p, _)) => files.push(p),
             Err(e) => wrong = Some(crate::tasks::why(&e, fr)),
@@ -523,6 +552,9 @@ fn read(p: &Path, pdf: bool, bar: &mut dyn FnMut(f32)) -> Res<String> {
     if !pdf {
         let mut x = load(&open(p).map_err(err)?, most).map_err(err)?;
         on_white(&mut x);
+        if crate::snip::mine(p) && x.w.max(x.h) * 2 <= most.min(2600) {
+            x = twice(&x);
+        }
         return Ok(words_in(x).unwrap_or_default());
     }
     use windows::Data::Pdf::*;
@@ -551,6 +583,52 @@ fn read(p: &Path, pdf: bool, bar: &mut dyn FnMut(f32)) -> Res<String> {
         }
     }
     Ok(out)
+}
+
+/// Letters on a screen are small: twice as big he reads them better.
+fn twice(p: &Pic) -> Pic {
+    let (w, h) = (p.w as usize, p.h as usize);
+    let mut px = vec![255u8; w * h * 16];
+    let ch: Vec<Vec<f32>> = (0..3).map(|k| p.px.chunks_exact(4).map(|c| c[k] as f32).collect()).collect();
+    for (i, c) in px.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (((i % (w * 2)) as f32 - 0.5) / 2.0, ((i / (w * 2)) as f32 - 0.5) / 2.0);
+        (0..3).for_each(|k| c[k] = stretch(&ch[k], w, h, x, y).round() as u8);
+    }
+    Pic { w: p.w * 2, h: p.h * 2, px }
+}
+
+/// The language it goes into: the other one of the two you use, else yours.
+fn into(text: &str, fr: bool) -> crate::writer::Way {
+    use crate::writer::Way;
+    const E: &[&str] = &["the", "and", "of", "is", "are", "you", "your", "with", "for", "this", "that", "was", "have", "it", "be", "not", "to", "in"];
+    let low = crate::hands::plain(text);
+    let w: Vec<&str> = low.split_whitespace().collect();
+    let english = w.iter().filter(|x| E.contains(x)).count();
+    if crate::talk::french(text) {
+        Way::English
+    } else if english > w.len() / 10 || fr {
+        Way::French
+    } else {
+        Way::English
+    }
+}
+
+fn translate(p: &Path, fr: bool, bar: &mut dyn FnMut(f32)) -> Made {
+    let no = |en: &str, f: &str| Made { text: t(fr, en, f), ..Default::default() };
+    if !crate::writer::ready() {
+        return no("To translate I need the brain I write with. Ask me to \"fix my writing\" once and I'll get it.", "Pour traduire, il me faut le cerveau avec lequel j'écris. Demande-moi une fois « corrige mon texte » et je vais le chercher.");
+    }
+    let words = match read(p, false, bar) {
+        Ok(s) if !s.trim().is_empty() => s,
+        _ => return no("I found no words in it.", "Je n'y ai trouvé aucun mot."),
+    };
+    bar(0.3);
+    let way = into(&words, fr);
+    match crate::writer::better(words.trim(), way) {
+        _ if STOP.load(Ordering::SeqCst) => no("Okay, I dropped it.", "D'accord, j'ai arrêté."),
+        Ok(s) => Made { ok: true, text: if way == crate::writer::Way::French { t(fr, "In French", "En français") } else { t(fr, "In English", "En anglais") }, words: Some(s.trim().to_string()), ..Default::default() },
+        Err(_) => no("I'm not sure enough about this one. Try a smaller piece!", "Je ne suis pas assez sûr de moi. Essaie un plus petit morceau !"),
+    }
 }
 
 // ------------------------------------------------------------------ films and sounds

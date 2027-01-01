@@ -132,7 +132,7 @@ pub const CONFETTI: &[&str] = &["conf_r", "conf_b", "conf_y", "conf_l", "star"];
 
 pub const SCENES: &[Scene] = &[
     // ---- you were rude
-    Scene { name: "sulk", steps: &[("surprised", 0.0), ("sit_down", 0.0), ("sit", 5.0), ("stand_up", 0.0)], prop: None, flow: None, end: &[] },
+    Scene { name: "sulk", steps: &[("angry", 0.0)], prop: None, flow: None, end: &[] },
     // ---- he draws on the desktop (the drawing: flight.rs)
     Scene { name: "doodle", steps: &[("think", 0.0), ("play", 0.0), ("play", 0.0), ("happy", 0.0)], prop: Some(("pencil", Move::Sweep)), flow: None, end: &["star"] },
     // ---- by himself, when nothing happens
@@ -249,6 +249,14 @@ impl Fx {
         self.now = None;
         self.hold = None;
         self.spray = None;
+    }
+
+    /// Nothing of his stays on the screen, nor what is still flying.
+    pub fn clear(&mut self) {
+        self.stop();
+        self.sign = None;
+        self.bits.clear();
+        self.flyers.clear();
     }
 
     /// A small sign above his head for a while.
@@ -688,6 +696,7 @@ mod tests {
     #[test]
     fn every_scene_has_its_pictures() {
         let have = |n: &str| ART.iter().any(|a| a.0 == n);
+        let moves = crate::anim::all(100.0);
         for s in SCENES {
             let grown: &[&str] = match s.prop {
                 Some((_, Move::Grow(g))) => g,
@@ -697,9 +706,8 @@ mod tests {
             for n in all {
                 assert!(have(n), "{}: {n}", s.name);
             }
-            let anims = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("art/anims");
             for (a, _) in s.steps {
-                assert!(anims.join(a).is_dir(), "{}: {a}", s.name);
+                assert!(moves.iter().any(|m| m.name == *a), "{}: {a}", s.name);
             }
         }
         for (n, a) in ART {

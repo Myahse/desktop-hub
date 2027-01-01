@@ -18,9 +18,12 @@ mod fall;
 mod app;
 #[path = "live_act.rs"]
 mod act;
+#[path = "live_feel.rs"]
+mod feel;
 pub use act::{heave, Act, Wall, DANGLE, HIGH};
 use act::Hands;
 use app::Carried;
+use feel::{Dangle, Feel};
 use fall::Down;
 use walk::Walk;
 
@@ -187,6 +190,9 @@ pub struct Live {
     lift: f32,
     /// what his hands are at (live_act.rs)
     hands: Hands,
+    /// what has hold of all of him (live_feel.rs), and how he hangs in your hand
+    feel: Feel,
+    dangle: Dangle,
     /// he stays between these
     pub floor: V2,
 }
@@ -245,6 +251,8 @@ impl Live {
             carried: Carried::No,
             lift: 0.0,
             hands: Hands::default(),
+            feel: Feel::default(),
+            dangle: Dangle::default(),
             floor: [-1e6, 1e6],
         }
     }
@@ -333,13 +341,15 @@ impl Live {
         self.fuss = (self.fuss - 0.12 * dt).max(0.0);
         self.shake = (self.shake - dt).max(0.0);
         if self.carry_on(dt, ask) {
+            self.feel = Feel::default();
             return;
         }
         if self.down.is_some() {
+            self.feel = Feel::default();
             self.tumble(dt, ask);
             return;
         }
-        if self.jig(dt, ask) {
+        if self.feels(dt, ask) || self.jig(dt, ask) {
             return;
         }
         self.lie.to(0.0, 2.6, 1.0, dt);
