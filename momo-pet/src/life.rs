@@ -132,7 +132,7 @@ impl Life {
             return None;
         }
         self.whim_at = Instant::now() + Duration::from_secs(14 + (r * 1000.0) as u64 % 22);
-        let mut all = vec!["sweep", "code", "fish", "garden", "bubbles", "fix", "explore", "photo", "magic", "kite", "rain", "doodle"];
+        let mut all = vec!["sweep", "code", "fish", "garden", "bubbles", "fix", "explore", "photo", "magic", "kite", "rain"];
         if night {
             all.extend(["stars", "stars"]);
         }

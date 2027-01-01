@@ -32,8 +32,46 @@ pub fn asked_notes() {
     about(About::Notes);
 }
 
+/// "My laptop is slow when I game, what should I check first?": what to do, in order (not only how the PC is).
+fn slow_games(text: &str, fr: bool) -> Option<String> {
+    let low = plain(text);
+    let has = |v: &[&str]| v.iter().any(|x| format!(" {low} ").contains(&format!(" {x} ")));
+    let slow = has(&["slow", "lag", "lags", "lagging", "laggy", "stutter", "stutters", "lent", "lente", "rame", "ralentit", "saccade"]);
+    let plays = has(&["i game", "gaming", "i play", "games", "in game", "in games", "je joue", "jeu", "jeux"]);
+    let pc = has(&["pc", "laptop", "computer", "ordi", "ordinateur", "it", "everything", "game", "games", "jeu", "jeux"]);
+    (slow && plays && pc).then(|| if fr { "D'abord le chargeur : sur batterie, un portable joue au ralenti. Ensuite, ferme ce qui tourne derrière (demande-moi « qu'est-ce qui utilise ma RAM ? »). Puis la chaleur : grilles libres, pas sur un lit. Après ça, baisse les ombres et la résolution dans le jeu, et mets à jour le pilote graphique." } else { "First the charger: on battery a laptop plays at half speed. Then close what runs behind the game (ask me \"what's using my RAM?\"). Then heat: vents free, not on a bed. After that, lower shadows and resolution in the game, and update the graphics driver." }.into())
+}
+
+/// "Which is bigger, 9.11 or 9.9?": two bare numbers, nothing else in it ("5 km or 3000 m" is not).
+fn bigger(text: &str, fr: bool) -> Option<String> {
+    const FINE: [&str; 27] = ["which", "what", "is", "s", "one", "number", "the", "bigger", "greater", "larger", "smaller", "or", "and", "between", "quel", "lequel", "est", "le", "plus", "grand", "petit", "ou", "et", "entre", "nombre", "c", "hey"];
+    let low = text.to_lowercase();
+    let words: Vec<&str> = low.split(|c: char| !(c.is_alphanumeric() || ".,-".contains(c))).map(|w| w.trim_end_matches(['.', ','])).filter(|w| !w.is_empty()).collect();
+    let (nums, rest): (Vec<&str>, Vec<&str>) = words.into_iter().partition(|w| w.chars().any(|c| c.is_ascii_digit()));
+    let less = rest.iter().any(|w| matches!(*w, "smaller" | "petit"));
+    let asks = less || rest.iter().any(|w| matches!(*w, "bigger" | "greater" | "larger" | "grand"));
+    let [a, b] = nums[..] else { return None };
+    if !asks || rest.iter().any(|w| !FINE.contains(w)) {
+        return None;
+    }
+    let (x, y) = (a.replace(',', ".").parse::<f64>().ok()?, b.replace(',', ".").parse::<f64>().ok()?);
+    if x == y {
+        return Some(if fr { "Ils sont égaux." } else { "They are the same." }.into());
+    }
+    let (w, o) = if (x > y) != less { (a, b) } else { (b, a) };
+    Some(match (fr, less) {
+        (true, false) => format!("{w} est plus grand que {o}."),
+        (true, true) => format!("{w} est plus petit que {o}."),
+        (false, false) => format!("{w} is bigger than {o}."),
+        (false, true) => format!("{w} is smaller than {o}."),
+    })
+}
+
 /// His own answer, or none: then it is an order, or talk.
 pub fn answer(text: &str, fr: bool) -> Option<String> {
+    if let Some(a) = bigger(text, fr).or_else(|| slow_games(text, fr)) {
+        return Some(a);
+    }
     let low = plain(text);
     let low = low.strip_prefix("hey momo ").or(low.strip_prefix("momo ")).unwrap_or(&low);
     dark(low, fr)
@@ -382,7 +420,29 @@ pub fn day_name(at: i64, fr: bool) -> String {
 }
 
 /// "What day is March 3?", "quel jour tombe Noël ?"
+/// "100 days from today", "dans 6 semaines": counted, never guessed.
+fn days_on(low: &str) -> Option<i64> {
+    let asks = ["what day", "which day", "what date", "what s the date", "what will the date", "quel jour", "quelle date"].iter().any(|s| low.contains(s));
+    let w: Vec<&str> = low.split(' ').collect();
+    let i = w.iter().position(|x| x.parse::<i64>().is_ok())?;
+    let n = w[i].parse::<i64>().ok().filter(|n| (1..=40_000).contains(n))?;
+    let each = match *w.get(i + 1)? {
+        "day" | "days" | "jour" | "jours" => 1,
+        "week" | "weeks" | "semaine" | "semaines" => 7,
+        _ => return None,
+    };
+    let rest = w[i + 2..].join(" ");
+    let back = rest == "ago" || i > 1 && w[..i].ends_with(&["y", "a"]);
+    let on = ["from today", "from now", "after today"].contains(&&*rest) || i > 0 && matches!(w[i - 1], "in" | "dans") && rest.is_empty();
+    (asks && (on || back)).then_some(if back { -n * each } else { n * each })
+}
+
 fn what_day(low: &str, fr: bool) -> Option<String> {
+    if let Some(n) = days_on(low) {
+        about(About::Until);
+        let s = day_name(notes::now() + n * 1440, fr);
+        return Some(format!("{}{}.", s[..1].to_uppercase(), &s[1..]));
+    }
     if matches!(low, "what day are we" | "which day are we" | "what day is this" | "on est quel jour deja") {
         return crate::talk::chat("date", low, fr).map(|x| x.0);
     }
@@ -645,6 +705,10 @@ fn chance(text: &str, low: &str, fr: bool) -> Option<String> {
     if start.is_none() && !short {
         return None;
     }
+    // (what to learn, buy or do is worth a thought, when he can think; a coin is for pizza or sushi)
+    if matches!(start, Some(&"should i ") | Some(&"shall i ") | Some(&"est ce que je ")) && crate::writer::strong() {
+        return None;
+    }
     let raw = text.trim().trim_end_matches(['?', '!', '.', ' ']);
     let skip = start.map_or(0, |s| s.split_whitespace().count());
     // (the words of `low` are those of the text, an apostrophe makes two)
@@ -821,6 +885,22 @@ mod tests {
     static ONE: Mutex<()> = Mutex::new(());
 
     #[test]
+    fn slow_while_gaming() {
+        assert!(super::slow_games("my laptop is slow when i game, what should i check first?", false).unwrap().contains("charger"));
+        assert!(super::slow_games("mon ordi rame quand je joue", true).unwrap().contains("chargeur"));
+        for no in ["why is my pc so slow", "play a slow song", "i play the guitar too slow"] {
+            assert!(super::slow_games(no, false).is_none(), "{no}");
+        }
+    }
+
+    #[test]
+    fn two_numbers() {
+        for (q, fr, a) in [("which is bigger, 9.11 or 9.9?", false, Some("9.9 is bigger than 9.11.")), ("What is smaller: -3 or 2?", false, Some("-3 is smaller than 2.")), ("quel est le plus grand, 1,5 ou 1,45 ?", true, Some("1,5 est plus grand que 1,45.")), ("which is bigger, 5 km or 3000 m?", false, None), ("find the bigger of my 2 pdf files", false, None), ("which is bigger, 1/2 or 1/3?", false, None)] {
+            assert_eq!(super::bigger(q, fr).as_deref(), a, "{q}");
+        }
+    }
+
+    #[test]
     fn units() {
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         for (s, want) in [
@@ -863,7 +943,13 @@ mod tests {
     fn choices_and_the_sky() {
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         for (s, a, b) in [("choose between pizza and sushi", "Pizza", "Sushi"), ("should I take tea or coffee?", "Take tea", "Coffee"), ("tea or coffee?", "Tea", "Coffee")] {
-            let r = chance(s, &plain(s), false).unwrap();
+            let r = chance(s, &plain(s), false);
+            // (with the big brain he thinks about "should I ...", he doesn't toss a coin)
+            if s.starts_with("should I") && crate::writer::strong() {
+                assert_eq!(r, None, "{s}");
+                continue;
+            }
+            let r = r.unwrap();
             assert!(r.starts_with(a) || r.starts_with(b), "{s}: {r}");
         }
         for no in ["open word or excel", "should i stay or not?", "is it cold outside?", "choose the blue one"] {

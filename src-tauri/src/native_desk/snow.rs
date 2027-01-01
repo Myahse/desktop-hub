@@ -4,7 +4,10 @@
 //! A flake that comes down on one of the desktop's app icons or on the taskbar stays there,
 //! so the snow builds up where it falls. The mouse sweeps it away.
 //!
-//! It costs next to nothing: four tiny pictures of flakes are drawn once, and each flake is
+//! The wind comes and goes in gusts, near flakes feel it more than far ones, and the mouse
+//! stirs the air as it goes by.
+//!
+//! It costs next to nothing: five tiny pictures of flakes are drawn once, and each flake is
 //! a small layer Windows' compositor moves around. Nothing is redrawn, and nothing runs at
 //! all while the desktop can't be seen, in a game, or on battery saver.
 
@@ -16,7 +19,7 @@ use std::time::Instant;
 use tauri::{AppHandle, Manager};
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
+use windows::Win32::Graphics::Direct2D::{ID2D1Brush, ID2D1DeviceContext};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_numerics::{Matrix3x2, Vector2};
@@ -25,7 +28,15 @@ use windows_numerics::{Matrix3x2, Vector2};
 const FRAME_MS: u32 = 30;
 /// Each kind of flake: its size and how fast it falls (DIPs, DIPs a second). Small ones
 /// look far away, so they are slower and fainter.
-const KINDS: [(f32, f32, f32); 4] = [(5.0, 24.0, 0.55), (8.0, 34.0, 0.75), (15.0, 44.0, 0.85), (22.0, 56.0, 0.95)];
+/// The last one is right before your eyes: big, out of focus, and it never lands.
+const KINDS: [(f32, f32, f32); 5] = [(5.0, 22.0, 0.55), (8.0, 33.0, 0.78), (14.0, 46.0, 0.9), (21.0, 62.0, 0.97), (40.0, 104.0, 0.2)];
+/// How much of the wind each kind feels: far away it looks slower.
+const FEELS: [f32; 5] = [0.45, 0.7, 1.0, 1.35, 2.0];
+const CLOSE: usize = 4;
+/// Room around the screen, so nothing appears or goes where you see it.
+const MARGIN: f32 = 44.0;
+/// How far from the pointer the air stirs (DIPs).
+const STIR: f32 = 110.0;
 
 struct Flake {
     kind: usize,
@@ -36,6 +47,10 @@ struct Flake {
     sway: f32,
     pace: f32,
     turn: f32,
+    /// Where in its swaying it is.
+    phase: f32,
+    /// Pushed by the air the mouse stirred (DIPs a second).
+    push: (f32, f32),
     /// How low it was a moment ago.
     was: f32,
 }
@@ -52,6 +67,16 @@ struct Snow {
     bits: Vec<Bit>,
     next_bit: usize,
     last: f32,
+    /// How far the wind has blown so far (DIPs).
+    blown: f32,
+    pointer: (f32, f32),
+}
+
+/// The wind (DIPs a second, to the right): mostly a breath, now and then a gust that swells
+/// and dies down, sometimes from the other side.
+fn wind(t: f32) -> f32 {
+    let g = 0.6 * (t * 0.19).sin() + 0.4 * (t * 0.083 + 1.3).sin();
+    5.0 + 62.0 * g * g.abs() + 7.0 * (t * 0.71).sin() * g.abs()
 }
 
 #[derive(Clone, Copy)]
@@ -84,7 +109,7 @@ pub fn by_default() -> bool {
 /// The width of one column of lying snow (DIPs).
 const COL: f32 = 3.0;
 /// The snow one flake of each kind brings (square DIPs).
-const BRINGS: [f32; 4] = [10.0, 17.0, 28.0, 42.0];
+const BRINGS: [f32; 5] = [10.0, 17.0, 28.0, 42.0, 0.0];
 /// How far around the pointer the snow goes (DIPs).
 const BROOM: f32 = 10.0;
 
@@ -464,10 +489,20 @@ pub fn draw_on(gfx: &Gfx, dc: &ID2D1DeviceContext, on: On, key: &str, (left, rig
     if h.iter().all(|h| *h < 0.15) {
         return;
     }
+    // rounded off: a heap of snow has no sharp peak
+    let wide = if on == On::Apps { 3 } else { 2 };
+    let h: Vec<f32> = (0..h.len())
+        .map(|i| {
+            let near = &h[i.saturating_sub(wide)..(i + wide + 1).min(h.len())];
+            (near.iter().sum::<f32>() / near.len() as f32).min(h[i] + 1.5)
+        })
+        .collect();
     let height = |x: f32| {
         let k = ((x - left) / COL - 0.5).clamp(0.0, (h.len() - 1) as f32);
         let i = (k as usize).min(h.len() - 2);
-        h[i] + (h[i + 1] - h[i]) * (k - i as f32)
+        let flat = h[i] + (h[i + 1] - h[i]) * (k - i as f32);
+        // small bumps, so it doesn't look ironed
+        flat + (flat / 8.0).min(1.0) * (0.7 * (x / 5.7 + seed).sin() + 0.5 * (x / 3.3 + seed * 2.1).sin() * (x / 31.0).sin())
     };
     let points = outline(left, right, seed, step, &height, top);
     let shade: Vec<(f32, f32)> = points.iter().enumerate().map(|(i, p)| (p.0, p.1 + if i > points.len() / 2 { (height(p.0) * 0.5).min(1.0) } else { 0.0 })).collect();
@@ -476,15 +511,51 @@ pub fn draw_on(gfx: &Gfx, dc: &ID2D1DeviceContext, on: On, key: &str, (left, rig
         gfx.fill_polygon(dc, &shade, &b.into());
     }
     let tall = h.iter().copied().fold(0.0f32, f32::max);
-    if tall > 14.0 {
-        // deep snow is a little blue further down
-        let base = top((left + right) / 2.0);
-        if let Some(b) = gfx.gradient((0.0, base - tall), (0.0, base + 2.0), &[(0.0, rgba(252, 254, 255, 1.0)), (0.45, rgba(246, 250, 255, 1.0)), (1.0, rgba(206, 222, 243, 1.0))]) {
+    if tall < 5.0 {
+        if let Some(b) = gfx.solid(rgba(250, 253, 255, 1.0)) {
             gfx.fill_polygon(dc, &points, &b.into());
         }
-    } else if let Some(b) = gfx.solid(rgba(250, 253, 255, 1.0)) {
+        return;
+    }
+    // Light from above: white on top, a little blue further down, wherever its top is. The
+    // blue begins at the same depth under every heap, in soft steps.
+    if let Some(b) = gfx.solid(rgba(252, 254, 255, 1.0)) {
         gfx.fill_polygon(dc, &points, &b.into());
     }
+    let n = points.len() / 2;
+    // (thin layers with few points: no stripes, and little work, for the bar's snow is drawn
+    // again with every move of the music)
+    let few = ((9.0 / step) as usize).max(1);
+    let Some(blue) = gfx.solid(rgba(146, 180, 224, 0.1)) else { return };
+    let blue: ID2D1Brush = blue.into();
+    for k in 0..5 {
+        let deep = 0.22 + 0.145 * k as f32;
+        let under: Vec<(f32, f32)> = points
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| i % few == 0 || *i + 1 == n || *i == n || *i + 1 == points.len())
+            .map(|(i, p)| if i < n { (p.0, p.1 + height(p.0).max(0.0) * deep) } else { *p })
+            .collect();
+        gfx.fill_polygon(dc, &under, &blue);
+    }
+    // and a glint here and there
+    let Some(white) = gfx.solid(rgba(255, 255, 255, 0.95)) else { return };
+    for (x, down, r) in glints(left, right, seed) {
+        let here = height(x);
+        if here > 7.0 {
+            let y = top(x) - here * (1.0 - down);
+            unsafe {
+                dc.FillRectangle(&crate::native_bar::gfx::rect(x - r, y - 0.3, 2.0 * r, 0.6), &white);
+                dc.FillRectangle(&crate::native_bar::gfx::rect(x - 0.3, y - r, 0.6, 2.0 * r), &white);
+            }
+        }
+    }
+}
+
+/// Where lying snow glints, always in the same places: (x, how deep 0..1, how big).
+fn glints(left: f32, right: f32, seed: f32) -> impl Iterator<Item = (f32, f32, f32)> {
+    let chance = move |i: usize, k: f32| ((i as f32 * 12.9898 + seed * 4.1 + k * 78.233).sin() * 43_758.547).rem_euclid(1.0);
+    (0..((right - left) / 17.0) as usize).filter(move |i| chance(*i, 0.0) < 0.5).map(move |i| (left + (i as f32 + chance(i, 1.0)) * 17.0, 0.3 + 0.55 * chance(i, 2.0), 1.0 + 1.3 * chance(i, 3.0)))
 }
 
 /// How high the snow stands on the bar, for every `CELL` DIPs of it.
@@ -609,10 +680,11 @@ fn flakes(width: f32, height: f32) -> Vec<Flake> {
     (0..n)
         .map(|_| {
             let kind = match rng.gen_range(0..100) {
-                0..=44 => 0,
-                45..=76 => 1,
-                77..=92 => 2,
-                _ => 3,
+                0..=45 => 0,
+                46..=77 => 1,
+                78..=91 => 2,
+                92..=97 => 3,
+                _ => CLOSE,
             };
             Flake {
                 kind,
@@ -622,6 +694,8 @@ fn flakes(width: f32, height: f32) -> Vec<Flake> {
                 sway: rng.gen_range(8.0..30.0),
                 pace: rng.gen_range(0.3..0.9),
                 turn: rng.gen_range(-0.6..0.6),
+                phase: rng.gen_range(0.0..6.3),
+                push: (0.0, 0.0),
                 was: f32::MAX,
             }
         })
@@ -629,22 +703,65 @@ fn flakes(width: f32, height: f32) -> Vec<Flake> {
 }
 
 impl Flake {
-    /// Where it is `t` seconds in, on a `width`×`height` desktop, and how far it has turned.
-    fn at(&self, t: f32, width: f32, height: f32) -> (f32, f32, f32) {
-        let m = KINDS[3].0 * 2.0;
-        let fall = (self.start * (height + 2.0 * m) + self.speed * t).rem_euclid(height + 2.0 * m) - m;
-        // a light wind to the right, and each one sways on its own
-        let x = (self.x + 6.0 * t + self.sway * (self.pace * t + self.start * 6.3).sin()).rem_euclid(width + 2.0 * m) - m;
-        (x, fall, self.turn * t)
+    /// Where it is `t` seconds in, with the wind `blown` so far, on a `width`×`height`
+    /// desktop, and how far it has turned.
+    fn at(&self, t: f32, blown: f32, width: f32, height: f32) -> (f32, f32, f32) {
+        let fall = (self.start * (height + 2.0 * MARGIN) + self.speed * t).rem_euclid(height + 2.0 * MARGIN) - MARGIN;
+        let x = (self.x + FEELS[self.kind] * blown + self.sways(t)).rem_euclid(width + 2.0 * MARGIN) - MARGIN;
+        (x, fall, self.turn * t + self.phase)
+    }
+
+    /// It rocks from side to side like a leaf, never twice quite the same.
+    fn sways(&self, t: f32) -> f32 {
+        let a = self.pace * t + self.phase;
+        self.sway * (a.sin() + 0.35 * (2.3 * a + self.phase).sin())
     }
 
     /// Puts it at (x, y) at `t`: it falls on from there.
-    fn put(&mut self, x: f32, y: f32, t: f32, width: f32, height: f32) {
-        let m = KINDS[3].0 * 2.0;
-        let span = height + 2.0 * m;
-        self.start = ((y + m - self.speed * t) / span).rem_euclid(1.0);
-        self.x = (x + m - 6.0 * t - self.sway * (self.pace * t + self.start * 6.3).sin()).rem_euclid(width + 2.0 * m);
+    fn put(&mut self, x: f32, y: f32, t: f32, blown: f32, width: f32, height: f32) {
+        self.start = ((y + MARGIN - self.speed * t) / (height + 2.0 * MARGIN)).rem_euclid(1.0);
+        self.x = (x + MARGIN - FEELS[self.kind] * blown - self.sways(t)).rem_euclid(width + 2.0 * MARGIN);
+        self.push = (0.0, 0.0);
         self.was = y;
+    }
+
+    /// The pointer goes by at `p`, `v` DIPs a second: the air takes the flake along, and aside.
+    fn stir(&mut self, (x, y): (f32, f32), p: (f32, f32), v: (f32, f32)) {
+        let (dx, dy) = (x - p.0, y - p.1);
+        let far = (dx * dx + dy * dy).sqrt();
+        if far < STIR {
+            let k = (1.0 - far / STIR).powi(2) * 0.22 * FEELS[self.kind].min(1.35);
+            let fast = (v.0 * v.0 + v.1 * v.1).sqrt() * 0.5 / far.max(12.0);
+            self.push.0 = (self.push.0 + (v.0 + dx * fast) * k).clamp(-420.0, 420.0);
+            self.push.1 = (self.push.1 + (v.1 + dy * fast) * k).clamp(-420.0, 420.0);
+        }
+    }
+
+    /// `dt` seconds on: what the mouse stirred calms down.
+    fn drift(&mut self, dt: f32, height: f32) {
+        if self.push.0.abs() + self.push.1.abs() < 0.5 {
+            return;
+        }
+        self.x += self.push.0 * dt;
+        self.start += self.push.1 * dt / (height + 2.0 * MARGIN);
+        let calm = (-2.4 * dt).exp();
+        self.push = (self.push.0 * calm, self.push.1 * calm);
+    }
+
+    /// How it lies in the air, as a picture `half` pixels from its middle to its edge, with
+    /// its middle at (x, y): the ones with arms tumble, so you see them from the side too.
+    fn pose(&self, t: f32, turned: f32, half: f32, (x, y): (f32, f32)) -> Matrix3x2 {
+        let about = |a: f32| {
+            let (sin, cos) = a.sin_cos();
+            Matrix3x2 { M11: cos, M12: sin, M21: -sin, M22: cos, M31: 0.0, M32: 0.0 }
+        };
+        let middle = Matrix3x2::translation(-half, -half);
+        if self.kind < 2 || self.kind == CLOSE {
+            return middle * Matrix3x2::translation(x, y);
+        }
+        let side = (self.pace * 1.9 * t + self.phase * 3.0).cos();
+        let flat = side.signum() * side.abs().max(0.22);
+        middle * about(turned) * Matrix3x2::scale(1.0, flat) * about(self.phase) * Matrix3x2::translation(x, y)
     }
 }
 
@@ -687,7 +804,7 @@ impl Snow {
                 windows::core::Result::Ok((sprites, flakes))
             })();
             match made {
-                Ok((sprites, flakes)) => Some(Snow { hwnd, sprites, flakes, place, scale, born: Instant::now(), shown: false, bits: vec![Bit { x: 0.0, y: f32::MAX, vx: 0.0, vy: 0.0 }; BITS], next_bit: 0, last: 0.0 }),
+                Ok((sprites, flakes)) => Some(Snow { hwnd, sprites, flakes, place, scale, born: Instant::now(), shown: false, bits: vec![Bit { x: 0.0, y: f32::MAX, vx: 0.0, vy: 0.0 }; BITS], next_bit: 0, last: 0.0, blown: 0.0, pointer: (f32::NAN, 0.0) }),
                 Err(_) => {
                     let _ = DestroyWindow(hwnd);
                     None
@@ -752,18 +869,31 @@ impl Snow {
             bit.y += bit.vy * dt;
             self.sprites.place(self.flakes.len() + k, &Matrix3x2::translation(bit.x * s, bit.y * s));
         }
+        self.blown += wind(t) * dt;
+        let blown = self.blown;
+        // how fast the pointer goes (it jumps when the snow wasn't watching: that is no wind)
+        let mut p = windows::Win32::Foundation::POINT::default();
+        let _ = unsafe { GetCursorPos(&mut p) };
+        let to = ((p.x as f32 - ox) / s, (p.y as f32 - oy) / s);
+        let from = std::mem::replace(&mut self.pointer, to);
+        let v = ((to.0 - from.0) / dt.max(0.01), (to.1 - from.1) / dt.max(0.01));
+        let fast = v.0.abs() + v.1.abs();
+        let stirs = fast > 160.0 && fast < 12_000.0 && dt < 0.09;
         for i in 0..self.flakes.len() {
-            let (mut x, mut y, turn) = self.flakes[i].at(t, w, h);
+            self.flakes[i].drift(dt, h);
+            let (mut x, mut y, turn) = self.flakes[i].at(t, blown, w, h);
+            if stirs {
+                self.flakes[i].stir((x, y), to, v);
+            }
             let (kind, was) = (self.flakes[i].kind, std::mem::replace(&mut self.flakes[i].was, y));
             // came down on something: it stays there, and another one starts from the sky
-            if y > was && y - was < 60.0 && land(ox + x * s, oy + was * s, oy + y * s, kind) {
+            if kind != CLOSE && y > was && y - was < 60.0 && land(ox + x * s, oy + was * s, oy + y * s, kind) {
                 y = -KINDS[3].0;
                 x = rand::random::<f32>() * w;
-                self.flakes[i].put(x, y, t, w, h);
+                self.flakes[i].put(x, y, t, blown, w, h);
             }
             let half = KINDS[kind].0 * s / 2.0;
-            let (sin, cos) = turn.sin_cos();
-            let m = Matrix3x2::translation(-half, -half) * Matrix3x2 { M11: cos, M12: sin, M21: -sin, M22: cos, M31: 0.0, M32: 0.0 } * Matrix3x2::translation(x * s, y * s);
+            let m = self.flakes[i].pose(t, turn, half, (x * s, y * s));
             self.sprites.place(i, &m);
         }
         self.sprites.commit();
@@ -774,6 +904,14 @@ impl Snow {
 fn draw(gfx: &Gfx, dc: &ID2D1DeviceContext, kind: usize, size: f32, a: f32) {
     let c = size / 2.0;
     unsafe {
+        if kind == CLOSE {
+            // out of focus: only a soft glow
+            if let Some(b) = gfx.radial((c, c), c, c, &[(0.0, rgba(255, 255, 255, a)), (0.4, rgba(250, 253, 255, a * 0.8)), (0.75, rgba(240, 247, 255, a * 0.28)), (1.0, rgba(235, 244, 255, 0.0))]) {
+                let e = windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE { point: Vector2 { X: c, Y: c }, radiusX: c, radiusY: c };
+                dc.FillEllipse(&e, &b);
+            }
+            return;
+        }
         if kind < 2 {
             if let Some(b) = gfx.radial((c, c), c, c, &[(0.0, rgba(255, 255, 255, a)), (0.45, rgba(255, 255, 255, a * 0.85)), (0.7, rgba(120, 160, 205, a * 0.35)), (1.0, rgba(120, 160, 205, 0.0))]) {
                 let e = windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE { point: Vector2 { X: c, Y: c }, radiusX: c, radiusY: c };
@@ -875,19 +1013,119 @@ mod tests {
 
     #[test]
     fn a_flake_goes_on_from_where_it_is_put() {
-        let mut f = flakes(1700.0, 1060.0).remove(0);
-        f.put(400.0, 300.0, 77.0, 1700.0, 1060.0);
-        let (x, y, _) = f.at(77.0, 1700.0, 1060.0);
-        assert!((x - 400.0).abs() < 0.1 && (y - 300.0).abs() < 0.1);
-        assert!(f.at(78.0, 1700.0, 1060.0).1 > y);
+        for mut f in flakes(1700.0, 1060.0) {
+            f.put(400.0, 300.0, 77.0, 800.0, 1700.0, 1060.0);
+            let (x, y, _) = f.at(77.0, 800.0, 1700.0, 1060.0);
+            assert!((x - 400.0).abs() < 0.1 && (y - 300.0).abs() < 0.1);
+            assert!(f.at(78.0, 800.0, 1700.0, 1060.0).1 > y);
+        }
     }
 
     #[test]
     fn flakes_stay_around_the_screen() {
         for f in flakes(1700.0, 1060.0) {
             for t in [0.0, 1.0, 60.0, 5000.0] {
-                let (x, y, _) = f.at(t, 1700.0, 1060.0);
+                let (x, y, _) = f.at(t, t * 9.0, 1700.0, 1060.0);
                 assert!((-44.0..=1744.0).contains(&x) && (-44.0..=1104.0).contains(&y));
+            }
+        }
+    }
+
+    #[test]
+    fn the_wind_swells_and_dies_down() {
+        let all: Vec<f32> = (0..20_000).map(|i| wind(i as f32 * 0.1)).collect();
+        assert!(all.iter().all(|w| w.abs() < 75.0));
+        assert!(all.iter().any(|w| *w > 45.0) && all.iter().any(|w| *w < -25.0));
+        // no jolts: a gust takes its time
+        assert!(all.windows(2).all(|w| (w[1] - w[0]).abs() < 2.5));
+        // and quiet for a good part of it
+        assert!(all.iter().filter(|w| w.abs() < 15.0).count() > all.len() / 4);
+    }
+
+    #[test]
+    fn the_mouse_stirs_the_air() {
+        let mut f = flakes(1700.0, 1060.0).remove(0);
+        f.kind = 2;
+        f.put(400.0, 300.0, 5.0, 0.0, 1700.0, 1060.0);
+        f.stir((400.0, 300.0), (400.0, 600.0), (900.0, 0.0));
+        assert_eq!(f.push, (0.0, 0.0), "too far away");
+        f.stir((400.0, 300.0), (380.0, 310.0), (900.0, 0.0));
+        assert!(f.push.0 > 60.0 && f.push.1 < 0.0, "{:?}", f.push);
+        for _ in 0..200 {
+            f.drift(0.03, 1060.0);
+        }
+        let (x, y, _) = f.at(5.0, 0.0, 1700.0, 1060.0);
+        assert!(x > 420.0 && x < 700.0 && y < 300.0, "{x} {y}");
+        assert!(f.push.0.abs() < 0.5, "it calms down");
+    }
+
+    /// (SNOW_SHOTS=dir) Snow in the air and lying on things, as pictures; says how long the
+    /// bar's snow takes to draw.
+    #[test]
+    #[ignore]
+    fn shots() {
+        let Ok(dir) = std::env::var("SNOW_SHOTS") else { return };
+        let mut gfx = Gfx::new().unwrap();
+        let (w, h, k) = (900.0f32, 520.0f32, 1.5f32);
+        let all: Vec<Flake> = (0..3).flat_map(|_| flakes(w, h)).collect();
+        let lies = |on: On, key: &str, left: f32, right: f32, fill: f32| {
+            let n = ((right - left) / COL).ceil() as usize;
+            let mut d = Drift { on, key: key.into(), left, right, top: 0.0, scale: 1.0, h: vec![0.0; n], fresh: 0.0 };
+            let mut r = 7u32;
+            for _ in 0..((right - left) * fill / 17.0) as usize {
+                r = r.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                d.add(left + (r >> 8) as f32 % (right - left), 17.0);
+            }
+            DRIFTS.lock().unwrap().push(d);
+        };
+        lies(On::Bar, "", 30.0, 870.0, 26.0);
+        for (i, fill) in [2.0, 9.0, 24.0].into_iter().enumerate() {
+            lies(On::Apps, &i.to_string(), 61.0 + 110.0 * i as f32, 123.0 + 110.0 * i as f32, fill);
+        }
+        let mut blown = 0.0;
+        for frame in 0..90 {
+            let t = 6.0 + frame as f32 * 0.066;
+            blown += wind(t) * 0.066;
+            let pic = gfx.picture((w * k) as u32, (h * k) as u32, |gfx, dc| unsafe {
+                let view = Matrix3x2::scale(k, k);
+                dc.SetTransform(&view);
+                let sky = gfx.gradient((0.0, 0.0), (0.0, h), &[(0.0, rgba(24, 38, 66, 1.0)), (1.0, rgba(96, 124, 160, 1.0))]).unwrap();
+                dc.FillRectangle(&crate::native_bar::gfx::rect(0.0, 0.0, w, h), &sky);
+                let tile = gfx.solid(rgba(60, 92, 150, 1.0)).unwrap();
+                for i in 0..3 {
+                    let x = 60.0 + 110.0 * i as f32;
+                    dc.FillRoundedRectangle(&crate::native_bar::gfx::rounded(crate::native_bar::gfx::rect(x, 250.0, 64.0, 64.0), 16.0), &tile);
+                    draw_on(gfx, dc, On::Apps, &i.to_string(), (x + 1.0, x + 63.0), i as f32, 2.0, &|q| 250.0 + corner_drop(q, x, x + 64.0, 16.0));
+                }
+                let bar = gfx.solid(rgba(34, 40, 56, 1.0)).unwrap();
+                dc.FillRoundedRectangle(&crate::native_bar::gfx::rounded(crate::native_bar::gfx::rect(20.0, 455.0, 860.0, 50.0), 25.0), &bar);
+                draw_on(gfx, dc, On::Bar, "", (30.0, 870.0), 1.0, 5.0, &|x| 455.0 + corner_drop(x, 20.0, 880.0, 25.0));
+                for f in &all {
+                    let (x, y, turn) = f.at(t, blown, w, h);
+                    let (size, _, a) = KINDS[f.kind];
+                    dc.SetTransform(&(f.pose(t, turn, size / 2.0, (x, y)) * view));
+                    draw(gfx, dc, f.kind, size, a);
+                }
+            });
+            let px: Vec<u8> = gfx.read_back(&pic.unwrap()).unwrap().chunks(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
+            let mut e = png::Encoder::new(std::fs::File::create(format!("{dir}/{frame:03}.png")).unwrap(), (w * k) as u32, (h * k) as u32);
+            e.set_color(png::ColorType::Rgb);
+            e.write_header().unwrap().write_image_data(&px).unwrap();
+        }
+        // (the plain snow of before, to compare with)
+        let plain = |gfx: &Gfx, dc: &ID2D1DeviceContext| {
+            let h: Vec<f32> = DRIFTS.lock().unwrap()[0].h.clone();
+            let p = outline(30.0, 870.0, 1.0, 6.0, &|x| h[((x - 30.0) / COL).clamp(0.0, h.len() as f32 - 1.0) as usize], &|_| 455.0);
+            let b: windows::Win32::Graphics::Direct2D::ID2D1Brush = gfx.solid(rgba(96, 134, 182, 0.55)).unwrap().into();
+            gfx.fill_polygon(dc, &p, &b);
+            gfx.fill_polygon(dc, &p, &b);
+        };
+        for (name, draw) in [("before", &plain as &dyn Fn(&Gfx, &ID2D1DeviceContext)), ("now", &|gfx, dc| draw_on(gfx, dc, On::Bar, "", (30.0, 870.0), 1.0, 5.0, &|_| 455.0))] {
+            for _ in 0..2 {
+                let started = Instant::now();
+                let pic = gfx.picture(1350, 780, |gfx, dc| (0..200).for_each(|_| draw(gfx, dc)));
+                gfx.read_back(&pic.unwrap());
+                println!("the bar's snow, {name}: {:.2} ms", started.elapsed().as_secs_f32() * 5.0);
             }
         }
     }

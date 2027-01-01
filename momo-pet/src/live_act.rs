@@ -43,6 +43,14 @@ pub enum Act {
     Angry,
     /// bangs his head to the music
     Bang,
+    /// draws or writes: his hand has a pen, and goes where it goes
+    Draw,
+    /// looks closely at something, through a glass
+    Inspect,
+    /// looks round an edge
+    Peek,
+    /// stands on something that floats
+    Surf,
 }
 
 /// where a hand should be: about him, up from the ground (x, up, towards you), and how firmly
@@ -70,7 +78,7 @@ pub(super) struct Hands {
     pub hand: [Hand; 2],
     pub lean: Lean,
     pub act: Act,
-    aim: Option<V2>,
+    pub(super) aim: Option<V2>,
     t: f32,
     did: u8,
     /// dancing: which beat, how many a second, how much of it he is in, and where
@@ -195,6 +203,27 @@ impl Live {
         let (a, b) = (&self.hands.hand[0].at, &self.hands.hand[1].at);
         [(a[0].x + b[0].x) * 0.5, (a[1].x + b[1].x) * 0.5]
     }
+    /// The hand he uses on that side, from where he stands: what it holds is there.
+    pub fn hand_on(&self, side: f32) -> V2 {
+        let h = &self.hands.hand[usize::from(side > 0.0)].at;
+        [h[0].x, h[1].x]
+    }
+
+    /// What he holds: from his paw to its tip (a pencil) or its middle (a glass), and how much of it is out.
+    pub fn tool(&self) -> (V2, f32) {
+        (self.feel.tool, self.feel.held * self.feel.much)
+    }
+
+    /// The shape of his eyes, as acting.rs numbers them; 0: as they are.
+    pub fn mien(&self) -> u8 {
+        if self.feel.much > 0.5 { self.feel.mien } else { self.mood_eyes() }
+    }
+
+    /// How far what he surfs on is tipped.
+    pub fn tip(&self) -> f32 {
+        self.feel.tip.x
+    }
+
     /// The top of his head, from where he stands.
     pub fn top(&self) -> V2 {
         let c = &self.chest;
@@ -350,9 +379,14 @@ impl Live {
                 let q = t % 1.3;
                 let w = if q < 0.75 { (PI * (q / 0.25).fract()).sin() } else { 0.0 };
                 if t < 2.6 {
-                    to[1] = Some(([0.78 - 0.05 * w, 1.98 + 0.13 * w, 0.95], 7.0));
-                    lean.chest = [0.14, 0.05, 0.0];
-                    lean.head = [0.10, -0.10, 0.0];
+                    // (all of him knocks; then he listens: his head on one side, then the other)
+                    let hark = on(q, 0.75, 0.92) * (1.0 - on(q, 1.18, 1.30)) * if t < 1.3 { 1.0 } else { -1.0 };
+                    to[1] = Some(([0.78 - 0.10 * w, 1.98 + 0.24 * w, 0.95 - 0.10 * w], 8.0));
+                    to[0] = Some(([-0.62, 1.52 + 0.05 * w, 0.80], 4.0));
+                    lean.chest = [0.24 - 0.13 * w, 0.05 + 0.10 * hark, 0.10 * w];
+                    lean.hips = [0.07, 0.0, 0.0];
+                    lean.head = [0.10 - 0.10 * w, -0.06 + 0.34 * hark, 0.0];
+                    lean.low = 0.07 - 0.07 * w;
                 }
             }
             Act::Talk => {
@@ -393,7 +427,7 @@ impl Live {
                 lean.head[1] = 0.11 * way * (2.0 * q - 1.0);
                 lean.chest = [0.05, 0.02 * way, 0.0];
             }
-            Act::Dance | Act::Love | Act::Angry | Act::Bang => return [None; 2], // (jig, feels)
+            Act::Dance | Act::Love | Act::Angry | Act::Bang | Act::Draw | Act::Inspect | Act::Peek | Act::Surf => return [None; 2], // (jig, feels)
         }
         self.hands.lean = lean;
         to
@@ -401,9 +435,13 @@ impl Live {
 
     /// His hands on their way (after his arms have swung, live.rs).
     pub(super) fn hands(&mut self, dt: f32) {
-        let to = if self.hands.act == Act::Dance || super::feel::whole(self.hands.act) || !matches!(self.carried, Carried::No | Carried::Low) || self.down.is_some() { [None; 2] } else { self.goals() };
+        let mut to = if self.hands.act == Act::Dance || super::feel::whole(self.hands.act) || !matches!(self.carried, Carried::No | Carried::Low) || self.down.is_some() { [None; 2] } else { self.goals() };
         if self.hands.act == Act::No {
-            self.hands.lean = Lean::default();
+            // (on his way: as he feels; standing: what comes into his head)
+            let (a, x) = self.paws_on_the_way();
+            let (b, y) = self.habits(dt);
+            to = [a[0].or(b[0]), a[1].or(b[1])];
+            self.hands.lean = if self.walk.on { x } else { y };
         }
         if !matches!(self.carried, Carried::Wall(_) | Carried::Hang(_) | Carried::Held(_)) && self.hands.much < 0.02 && self.feel.much < 0.02 {
             self.reach_for(dt, to);

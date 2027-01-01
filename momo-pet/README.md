@@ -11,9 +11,9 @@ inside): one see-through, always-on-top window that walks around with him.
   him), hops, dances, naps when you are away (click to wake him).
 - **Has a personality**: curious, playful, shy, lazy and cuddly, rolled once and then kept in
   `%APPDATA%\MomoPet\soul.json`, plus moods (energy, boredom, how much he loves you) and
-  memories (pets, songs, hides, climbs). Right-click > *About Momo...* shows them.
+  memories (pets, songs, hides, climbs). Right-click > *Settings* > *More* > *About Momo* shows them.
 - **Grab him**: left-drag to carry him, let go to throw him (he tumbles, bonks the screen edges,
-  goes dizzy after a big fall). Right-click: Wave / Jump / Dance / Hide and seek / Nap / About / Quit.
+  goes dizzy after a big fall). Right-click: the wheel (`src/wheel.rs`), a ring of choices with more rings behind *Help me*, *Moves*, *Play*, *Look* and *Settings*; switches that are on have a small light. Esc or a click beside it closes it. His friend and pinned pictures have one too.
 
 ### What he notices (`src/senses.rs`)
 
@@ -89,20 +89,20 @@ no internet. "I'm going, go learn" sends him off a minute after you leave, for u
 
 **WhatsApp messages**: "tell Sam I'm late", "send a message to Sam: see you at 8", "dis à Sam que je suis en retard" (`whats.rs`). He looks the name up in the search of your own WhatsApp app, asks which one if there are several, shows the message and sends it only after your yes, each time. A yes counts only right after that question. Before sending he checks that the open chat is the right one and that the words are right; if you had started writing there yourself, he leaves it alone. He uses only the names the search finds: chats are not read or kept.
 
-**Training room** (`room.rs`): "open your training room" or the right-click menu. The board shows one practice game, twice as fast as a real one, played the way he plays now (his real practice is far too fast to see). The chart is his mean longest domino in the same 60 test games, once on each day he trains and again when he finds a better way. It only costs something while it is open.
+**Training room** (`room.rs`): "open your training room" or the right-click wheel. The board shows one practice game, twice as fast as a real one, played the way he plays now (his real practice is far too fast to see). The chart is his mean longest domino in the same 60 test games, once on each day he trains and again when he finds a better way. It only costs something while it is open.
 
 **Reading on by himself** (`library.rs`, `wander`): while he trains he reads pages of Wikipedia close to what you once asked him to read, three a day at most (six when you send him to learn), six for each topic of yours. Only the title of that page goes out, never anything from your windows, chats, notes or files. "Stop reading by yourself" or the switch in his room ends it; "forget what you read" clears it all.
 
 **Emails**: "email Sam that I'm late", "send an email to Sam about lunch saying see you at noon", "envoie un mail à Léa pour lui dire que..." (`mail.rs`). He asks for an address once and keeps it in `%APPDATA%\MomoPet\people.json`, on this PC ("Sam's email is ..." changes it). He shows the mail and waits for your yes, each time. Then your browser (Brave, Chrome or Edge, signed in to Gmail) opens it, filled in, in a small window; he reads the picture of that window alone, and presses Send only when the address and the words are right. Otherwise he leaves it open for you. No password is asked or kept. The mail is filled in through its link, so your browser may keep that link in its history.
 
-- **Talk to him**: click Momo (or right-click > *Talk to Momo...*). A small light pill opens beside
+- **Talk to him**: click Momo (or right-click > *Talk*). A small light pill opens beside
   him; type, Enter sends, and his answer takes the place of your line. Type again to answer him, Up and
   Down go back through the talk, Ctrl+C copies what he said, Esc closes (it also goes away by itself
   once you work elsewhere). `src/chat.rs` (keyboard), `Pill` in `src/glass.rs` (the look). He sits down with his glasses while you talk. Ask him to
   remember something or to remind you ("remind me to call Sam tomorrow at 6") and he writes it down.
   Tell him a note is done and he crosses it off. Type `notes` to see them all.
   Your talk with him is kept in `%APPDATA%\MomoPet\chat.json` (last 40 lines).
-- **He talks out loud** (right-click > *Momo talks out loud*, off until you turn it on, `src/voice.rs`):
+- **He talks out loud** (right-click > *Settings* > *Talks out loud*, off until you turn it on, `src/voice.rs`):
   his chat answers and reminders are spoken with Windows' own offline voices (SAPI), a female voice in
   the language of the answer when one is installed (here: Zira for English, Hortense for French),
   pitched up a little; he nods his head (`bop`) while he speaks. Typing, Esc or closing the pill stops him.
@@ -130,7 +130,7 @@ no internet. "I'm going, go learn" sends him off a minute after you leave, for u
   Desktop Hub (`{"do":"tell"}`). What he can't know he offers to look up on the web, after your yes.
 - **What comes back** (`every` in notes.json: `day:1`, `on:4,0`, `month`, `year`, `min:120`), alarms
   ("wake me up at 7") and "snooze".
-- **His memory page** (right-click > *What I remember...*, `src/memory.rs`): his notes with their
+- **His memory page** (right-click > *Help me* > *What I remember*, `src/memory.rs`): his notes with their
   time and kind; pick one to change its text or time (`YYYY-MM-DD HH:MM`, or just `18:30` for
   today), mark it done / not done, or delete it; write a new one with nothing picked; your recent
   talk with him, and *Clear chat*.
@@ -143,7 +143,7 @@ no internet. "I'm going, go learn" sends him off a minute after you leave, for u
   video, and closes only after your yes. "No" is kept for a day (`leave` in notes.json).
 - **He helps by himself** (`src/helps.rs`): a good morning with your day in it, one question about a
   reminder you may not have got to, and an offer to open what you open every day at about this hour
-  (Desktop Hub counts that, `recent.rs`). Calm moments only; the right-click menu turns it off.
+  (Desktop Hub counts that, `recent.rs`). Calm moments only; the right-click wheel turns it off.
 - **From words to hands** (`src/banter.rs`: `wants`, `go_on`): when no rule knows your sentence, the model picks one word
   from a fixed list (FIX, STRUCTURE, READ, ENHANCE...) and the code does that; it never acts by itself. "Do it" goes on
   with what was just said. `src/enhance.rs` is the picture enhancer: plain sums on the pixels, no model.
@@ -152,7 +152,7 @@ no internet. "I'm going, go learn" sends him off a minute after you leave, for u
   (`PRIVATE`, `see`). After 12 minutes at one thing (or when a film or game is over) he may ask one question, in a calm
   moment and never during a call; each one you leave alone doubles the wait. Your answer goes into `told.json` and he
   comes back to it another day, once. Titles stay in memory, except the ones he says aloud in the chat (`chat.json`).
-  "Stop asking" or the right-click menu ends it.
+  "Stop asking" or the right-click wheel ends it.
 - **His character** (`character`, `tastes`, `shots` in `src/banter.rs`): the traits rolled once for `soul.json` also
   shape how he talks, what he likes and can't stand; being stroked, poked or insulted changes his mood for 15 minutes.
 - **Little games** (`games` in `src/brain.rs`): hiding behind the taskbar (`Pet::below`, the canvas is cut at the
@@ -161,7 +161,7 @@ no internet. "I'm going, go learn" sends him off a minute after you leave, for u
   choices opens. Pictures, sound, video, PDF and text recognition are Windows' own; the cut-out uses
   u2netp (Apache-2.0, `src/cutout.onnx`, inside the program) through Windows ML. Results are new files. A folder can also be
   tidied: he says what he would do and asks first (`tidy_this` in `src/tasks.rs`).
-- **A piece of the screen** (`src/snip.rs`, pinned ones in `pins.rs`): say "snip", right-click > *Snip the screen*, or
+- **A piece of the screen** (`src/snip.rs`, pinned ones in `pins.rs`): say "snip", right-click > *Snip*, or
   Ctrl+Alt+X in Desktop Hub. The screen stands still, you draw a box or click a window, and he holds what was in it:
   copy, save (with your screenshots), pin it in front of everything, cut out, enhance, read or translate its text
   ("translate this part of the screen" does it at once). Nothing leaves the PC; the picture waits in a temporary folder
@@ -190,6 +190,12 @@ no internet. "I'm going, go learn" sends him off a minute after you leave, for u
   banging his head to the beat, and hanging in your hand (his legs swing after him; held still for long enough, he folds his arms). Pull a window from under him or throw him and he catches himself, or falls and gets up.
 - **His friend**: Kiko, a smaller one in mint green, lives on the same desktop (`src/friend.rs`). They greet, dance, read, play the guitar, tell each other what Momo read about, play tag, and hide and seek with each other. When you are away they play Momo's practice games side by side, so he gets through more of them. "Bring your friend", "send your friend home", "call your friend Pixel", "play tag", "learn together", or right-click either of them. Both keep to 30 pictures a second and share one look around the desktop.
 - **He looks after him, and the desktop is their playground** (`src/friend_play.rs`, hands in `src/live_act.rs`): when Kiko falls hard Momo runs over, pats him, gives him a hand and hugs him. He takes him on his head, climbs a window first and pulls him over the edge, and plays ball with him. If a desktop icon lies free, he knocks it down with the ball, they toss it about and throw it back into place: Desktop Hub only stops drawing it for that long (`icons` event, `{"do":"icon"}`), a click where it belongs still opens it, and nothing is moved or deleted. Alone, Momo hangs by one hand from your resting pointer (he lets go when you move it), pushes at windows (they don't move) and knocks on the glass. "Play ball", "hug your friend", "carry your friend", "climb together", "play with the icons", or right-click Kiko.
+- **What one of them does alone** (`src/solo.rs`, the moves in `src/live_feel.rs`, letters and pictures in `src/pen.rs`): he draws or writes
+  on a see-through window before him, a question of his can be clicked for yes, he peeks round the edge of the window in front (only his
+  own picture is cut there), and holds a magnifying glass over an app. For that one small picture of the screen beside him is taken, kept in
+  memory and dropped with the glass; nobody reads it. Every minute or two at most, never while you write, watch something full screen or use
+  the mouse, and gone at once when you reach for the place. "Stay out of my apps" holds for these too. He rides his board when he really
+  reads Wikipedia, or when you ask. His six walks and his habits while he stands are in `src/live_gait.rs`.
 - **How he moves** (`src/acting.rs`): a move keeps the swing of the one before it, hips first, head and hands last; ears, hair
   and tail follow his own hops and turns. Standing, he shifts his weight and has small habits; he starts when your pointer
   rushes at him, looks up when it comes gently, turns to a window you open, sways to the music and talks with his hands.
@@ -218,7 +224,7 @@ no internet. "I'm going, go learn" sends him off a minute after you leave, for u
 - **Beside you while you code**: "teach me to code" opens Desktop Hub's Code window; `{"event":"code"}`
   makes him think along when you press *Ask Momo* there (the window itself reads the program).
 - **Called from anywhere**: Desktop Hub's shortcut (Ctrl+Alt+A) sends `{"event":"call"}`; kept down, he listens.
-- **He looks while you work** (right-click > *Momo reads my screen & messages*, off until you turn it on):
+- **He looks while you work** (right-click > *Settings* > *Reads screen, messages*, off until you turn it on):
   every minute the new chat and mail notifications (WhatsApp, Telegram, Messenger, Discord, Outlook,
   Gmail..., also those Phone Link brings from your phone), every 3 minutes the window you are
   working in (Windows' own text recognition, `Windows.Media.Ocr`, nothing downloaded). Only *new*

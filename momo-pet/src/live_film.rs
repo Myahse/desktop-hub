@@ -425,3 +425,239 @@ pub fn feel(out: &Path) {
         let _ = image::save_buffer(out.join(format!("{:05}.png", f / 2)), &px, w as u32, h as u32, image::ColorType::Rgb8);
     }
 }
+
+/// (live_tests.rs, does_film) He draws and writes, looks round an edge, looks closely, surfs, and asks you
+/// something: `PART` is the scene.
+#[cfg(test)]
+pub fn does(out: &Path) {
+    use crate::pen::{self, Sketch};
+    use crate::pet::{Ground, Pet, Soul, World};
+    let _ = std::fs::create_dir_all(out);
+    let scene = std::env::var("PART").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let (w, h, height, dt) = (1280usize, 560usize, 260.0f32, 1.0 / 60.0);
+    let tall = height * 0.86;
+    let px = tall / (TOP - FEET);
+    let anims = crate::anim::all(tall);
+    let floor = Ground::floor(520.0, 0.0, w as f32);
+    let win = [470.0f32, 130.0, 960.0, 519.0];
+    // (what is behind: a desktop, and a window with something in it)
+    let back = |x: f32, y: f32| -> [f32; 3] { if y > floor.y { [44.0, 48.0, 62.0] } else { [122.0 + y * 0.03, 136.0 + y * 0.03, 170.0] } };
+    let front = |x: f32, y: f32| -> Option<[f32; 3]> {
+        if x < win[0] || x > win[2] || y < win[1] || y > win[3] {
+            return None;
+        }
+        let (u, v) = (x - win[0], y - win[1]);
+        let bar = |a: f32, b: f32, c: f32, d: f32| u > a && u < b && v > c && v < d;
+        Some(if v < 30.0 { [70.0, 76.0, 98.0] }
+            else if bar(24.0, 200.0, 50.0, 200.0) { if (u - 150.0).hypot(v - 92.0) < 20.0 { [250.0, 205.0, 90.0] } else if v > 150.0 + 24.0 * ((u - 24.0) * 0.045).sin() { [84.0, 150.0, 110.0] } else { [140.0, 190.0, 230.0] } }
+            else if (52.0..360.0).contains(&v) && u > 224.0 && u < 250.0 + 200.0 * (1.0 - 0.35 * ((v / 22.0).floor() * 2.3).sin().abs()) && v % 22.0 < 7.0 { [120.0, 126.0, 142.0] }
+            else if bar(24.0, 200.0, 230.0, 262.0) { [240.0, 134.0, 78.0] }
+            else { [236.0, 239.0, 245.0] })
+    };
+    let (x, secs) = [(520.0f32, 22.0f32), (win[2] - 74.0, 8.0), (win[2] + 60.0, 9.8), (-100.0, 11.0), (560.0, 21.6)][scene];
+    let mut p = Pet::new(&anims, height, 1.0, x.max(60.0), 519.0, Soul { playful: 0.0, curious: 0.0, shy: 0.0, cuddly: 0.0, ..Default::default() });
+    p.seed(5 + scene as u64);
+    let mut actor = Actor::new();
+    p.errand_start();
+    let mut was = (p.x, p.y);
+    let base = p.x;
+    let unit = |q: [f32; 2]| (base + q[0] * px, 519.0 - q[1] * px);
+    let mut lines = vec![];
+    if scene == 0 {
+        lines = pen::thing("cat", [-3.3, 0.36], 2.05);
+    }
+    if scene == 4 {
+        lines = pen::line("Play?", [-3.1, 1.75], 0.85);
+    }
+    let mut sketch = Sketch::new(lines);
+    let (mut finished, mut rides, mut alt) = (None::<f32>, 0.0f32, 0.0f32);
+    for f in 0..(secs * 60.0) as usize {
+        let t = f as f32 * dt;
+        let at = |s: f32| f == (s * 60.0) as usize;
+        let start = [0.6, 0.6, 0.6, 0.2, 3.6][scene];
+        let drawing = matches!(scene, 0 | 4) && t > start;
+        match scene {
+            0 | 4 => {
+                if scene == 4 && at(0.5) { p.game_steps(&[("knock", 0.0)]); }
+                if at(start) { p.game_steps(&[("draw", 60.0)]); }
+                if drawing {
+                    if let Some(a) = sketch.wants() {
+                        let a = unit(a);
+                        p.hand_to(a.0, a.1);
+                    } else if finished.is_none() {
+                        finished = Some(t);
+                    }
+                }
+                if finished.is_some_and(|q| t > q + 3.0 && t < q + 3.0 + dt * 1.5) { p.game_steps(if scene == 0 { &[("cheer", 0.0)] } else { &[("attend", 2.0), ("knock", 1.3), ("attend", 9.0)] }); }
+            }
+            1 => {
+                if at(start) { p.game_steps(&[("peek", 0.0)]); }
+                p.hand_to(win[2], 400.0);
+            }
+            2 => {
+                if at(start) { p.game_steps(&[("inspect", 8.5)]); }
+                let q = (t - start).max(0.0);
+                // (from place to place, as eyes go: there at once, and a look)
+                let spots = [(-40.0, 340.0), (-66.0, 388.0), (-34.0, 420.0), (-70.0, 322.0), (-58.0, 372.0)];
+                let k = ((q - 0.4).max(0.0) / 0.88) as usize;
+                let s = spots[k.min(if q < 6.3 { 3 } else { 4 })];
+                p.hand_to(win[2] + s.0, s.1);
+            }
+            _ => {
+                if at(start) { p.game_steps(&[("surf", 60.0)]); }
+                rides = t;
+                alt += (p.live().map_or(0.0, |l| l.tip()) * 330.0 - alt * 0.45) * dt;
+            }
+        }
+        let world = World {
+            floor, ledges: vec![], caret: None, cursor: (1240.0, 60.0), user_idle: 9.0, night: false, music: 0.0, beat: false, music_at: None, video: false,
+            typing: 0.0, typing_in: None, sent: false, message: None, fg: None, fg_changed: false, page_changed: false, music_app: None, perch_new: false, perching: false,
+        };
+        p.update(&anims, &world, dt);
+        let look = p.look(&anims, &world);
+        let a = &anims[look.anim];
+        let v = ((look.at.0 - was.0) / px / dt, (was.1 - look.at.1) / px / dt);
+        was = look.at;
+        actor.update(dt, &crate::acting::Now {
+            name: &a.name, t: look.t, secs: a.duration(), side: a.view == crate::anim::View::Side, facing: p.facing(), speed: v,
+            pointer: (30.0, 9.0), rested: 9.0, landed: p.landed, wall: look.wall, edge: look.edge.map(|e| FEET + e / px), live: p.live(), ..Default::default()
+        });
+        let paw = actor.paws().map(|q| (p.x + q[0] * px, p.y - q[1] * px));
+        let (tool, held) = p.live().map_or(([0.0; 2], 0.0), |l| l.tool());
+        let pen_at = (paw[0].0 + tool[0] * px, paw[0].1 - tool[1] * px);
+        if drawing {
+            sketch.go([(pen_at.0 - base) / px, (519.0 - pen_at.1) / px], 2.1, dt);
+        }
+        if f % 2 != 0 {
+            continue;
+        }
+        let mut c = Canvas::new(w, h);
+        let orange = [240.0, 134.0, 78.0];
+        let mut at = look.at;
+        if scene == 3 {
+            // the board: a little window of a browser, that floats in and out again
+            let q = rides / secs;
+            let r = p.live().map_or(0.0, |l| l.tip());
+            // (nose up, and it climbs)
+            at = (-150.0 + 1600.0 * (q - 0.07 * (q * 9.0).sin() / 1.4), 420.0 - alt);
+            let (cs, sn) = (r.cos(), -r.sin());
+            let b = |x: f32, y: f32| (at.0 + x * cs - y * sn, at.1 + x * sn + y * cs);
+            pen::ink(&mut c, &[b(-92.0, 13.0), b(92.0, 13.0)], 13.0, [246.0, 247.0, 250.0], 1.0);
+            pen::ink(&mut c, &[b(-95.0, 5.0), b(95.0, 5.0)], 4.5, orange, 1.0);
+            pen::ink(&mut c, &[b(-60.0, 16.0), b(58.0, 16.0)], 4.0, [206.0, 211.0, 222.0], 1.0);
+            for (i, k) in [(0, [235.0, 95.0, 85.0]), (1, [245.0, 190.0, 80.0]), (2, [95.0, 190.0, 115.0])] {
+                pen::ink(&mut c, &[b(-92.0 + 9.0 * i as f32, 16.0)], 2.8, k, 1.0);
+            }
+            for i in 0..3 {
+                let z = (rides * 1.7 + i as f32 * 0.37).fract();
+                let (a, e) = (b(-112.0 - 70.0 * z, 2.0 + 11.0 * i as f32), b(-128.0 - 100.0 * z, 2.0 + 11.0 * i as f32));
+                pen::ink(&mut c, &[a, e], 1.8, [255.0; 3], 0.8 * (1.0 - z));
+            }
+        }
+        actor.draw(&mut c, at, tall, p.is_held(), look.rot);
+        if drawing && held > 0.05 {
+            // (a pencil as long as his arm: from its tip through his paw, and out behind)
+            let d = (paw[0].0 - pen_at.0, paw[0].1 - pen_at.1);
+            let b = |k: f32| (paw[0].0 + d.0 * (k - 1.0) * held, paw[0].1 + d.1 * (k - 1.0) * held);
+            pen::ink(&mut c, &[pen_at, b(0.24)], 2.2, [60.0, 64.0, 84.0], 1.0);
+            pen::ink(&mut c, &[b(0.14), b(0.26)], 3.6, [250.0, 222.0, 184.0], 1.0);
+            pen::ink(&mut c, &[b(0.28), b(1.42)], 5.4, orange, 1.0);
+            pen::ink(&mut c, &[b(0.30), b(1.40)], 1.5, [255.0, 176.0, 120.0], 1.0);
+            pen::ink(&mut c, &[b(1.47), b(1.56)], 5.4, [240.0, 170.0, 190.0], 1.0);
+        }
+        // what he draws is on the glass: before him, and before his pen
+        if let Some(gone) = Some(finished.map_or(1.0, |q| 1.0 - ((t - q - if scene == 4 { 7.6 } else { 5.0 }) / 0.8).clamp(0.0, 1.0))).filter(|g| *g > 0.0 && scene != 3) {
+            for l in &sketch.ink {
+                let l: Vec<_> = l.iter().map(|q| unit(*q)).collect();
+                pen::ink(&mut c, &l, 5.2, [255.0; 3], gone * 0.95);
+            }
+            for l in &sketch.ink {
+                let l: Vec<_> = l.iter().map(|q| unit(*q)).collect();
+                pen::ink(&mut c, &l, 2.9, orange, gone);
+            }
+        }
+        let lens = (scene == 2 && held > 0.05).then(|| { (paw[0].0 + tool[0] * px, paw[0].1 - tool[1] * px) });
+        let shown = |x: f32, y: f32| front(x, y).filter(|_| scene == 1 || scene == 2).unwrap_or(back(x, y));
+        let mut rgb: Vec<u8> = Vec::with_capacity(w * h * 3);
+        for (i, q) in c.px.iter().enumerate() {
+            let (x, y) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
+            // (behind the window he is not seen)
+            // (but for the paw that holds its edge)
+            let hides = scene == 1 && x < win[2] && y > win[1] && (t < start + 0.2 || paw.iter().all(|q| q.0 < win[2] - 12.0 || (x - q.0).hypot(y - q.1) > 15.0));
+            let mut bg = shown(x, y);
+            let rest = (255 - (q >> 24)) as f32 / 255.0;
+            if !hides {
+                bg = [0, 1, 2].map(|k| ((q >> (16 - 8 * k)) & 255) as f32 + bg[k] * rest);
+            }
+            rgb.extend(bg.map(|v| v.clamp(0.0, 255.0) as u8));
+        }
+        // (the lens has a handle, to his paw)
+        if let Some(l) = lens {
+            let mut c2 = Canvas::new(w, h);
+            let was = rgb.clone();
+            let r = 30.0 * held;
+            for y in ((l.1 - r - 4.0).max(0.0) as usize)..((l.1 + r + 4.0).min(h as f32) as usize) {
+                for x in ((l.0 - r - 4.0).max(0.0) as usize)..((l.0 + r + 4.0).min(w as f32) as usize) {
+                    let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let d = (fx - l.0).hypot(fy - l.1);
+                    let (sx, sy) = ((l.0 + (fx - l.0) / 1.9).clamp(0.0, w as f32 - 1.0) as usize, (l.1 + (fy - l.1) / 1.9).clamp(0.0, h as f32 - 1.0) as usize);
+                    let rim = (3.4 - (d - r).abs()).clamp(0.0, 1.0);
+                    for k in 0..3 {
+                        let q = &mut rgb[(y * w + x) * 3 + k];
+                        let v = if d < r { was[(sy * w + sx) * 3 + k] as f32 * 0.93 + 16.0 } else { *q as f32 };
+                        *q = (v * (1.0 - rim) + orange[k] * rim) as u8;
+                    }
+                }
+            }
+            let (ex, ey) = ((paw[0].0 - l.0), (paw[0].1 - l.1));
+            let far = ex.hypot(ey).max(1.0);
+            pen::ink(&mut c2, &[(l.0 + ex / far * (r + 3.0), l.1 + ey / far * (r + 3.0)), (l.0 + ex * 1.12, l.1 + ey * 1.12)], 4.0, [60.0, 64.0, 84.0], 1.0);
+            for (i, q) in c2.px.iter().enumerate().filter(|(_, q)| **q != 0) {
+                let rest = (255 - (q >> 24)) as f32 / 255.0;
+                for k in 0..3 { rgb[i * 3 + k] = (((q >> (16 - 8 * k)) & 255) as f32 + rgb[i * 3 + k] as f32 * rest) as u8; }
+            }
+        }
+        let _ = image::save_buffer(out.join(format!("{scene}{:04}.png", f / 2)), &rgb, w as u32, h as u32, image::ColorType::Rgb8);
+    }
+}
+
+/// How he goes, by how he feels (`PART` 0 to 5), and what he does when he stands about (6).
+pub fn gaits(out: &Path) {
+    use crate::live::Mood;
+    let _ = std::fs::create_dir_all(out);
+    let part = std::env::var("PART").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let (w, h, ground, unit) = (1280usize, 560usize, 486.0f32, TALL / (TOP - FEET));
+    let mut actor = Actor::new();
+    let stands = part == 6;
+    let mut l = Live::new(if stands { 0.0 } else { -8.2 }, 31 + part as u32);
+    l.feeling([Mood::Plain, Mood::Happy, Mood::Proud, Mood::Easy, Mood::Tired, Mood::Sneaky, Mood::Plain][part]);
+    l.idles(stands);
+    let (mut there, mut way) = (0.0, 3.0);
+    let mut f = 0;
+    loop {
+        let t = f as f32 / 60.0;
+        if stands && t > 30.0 || !stands && (l.at[0] > 12.8 || t > 14.0) {
+            break;
+        }
+        // (across, a stop in the middle, and on)
+        if !stands && way < 5.0 && (l.at[0] - way).abs() < 0.6 && l.v[0].abs() < 0.2 {
+            there += 1.0 / 60.0;
+            if there > 1.3 {
+                way = 20.0;
+            }
+        }
+        l.update(1.0 / 60.0, &Ask { to: (!stands).then_some(way), run: false, look: None });
+        if f % 2 == 0 {
+            let mut c = Canvas::new(w, h);
+            actor.balanced(&l, &mut c, (w as f32 * 0.5 + l.at[0] * unit, ground), TALL);
+            let px: Vec<u8> = c.px.iter().enumerate().flat_map(|(i, p)| {
+                let y = i / w;
+                let bg = if y as f32 > ground + 2.0 { [44, 48, 62] } else { [112 + (y / 9) as u32, 124 + (y / 9) as u32, 158 + (y / 12) as u32] };
+                let rest = 255 - (p >> 24);
+                [16, 8, 0].iter().zip(bg).map(|(sh, bg)| ((p >> sh & 255) + bg * rest / 255).min(255) as u8).collect::<Vec<_>>()
+            }).collect();
+            let _ = image::save_buffer(out.join(format!("{part}{:04}.png", f / 2)), &px, w as u32, h as u32, image::ColorType::Rgb8);
+        }
+        f += 1;
+    }
+}

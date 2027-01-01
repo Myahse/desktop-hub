@@ -296,9 +296,10 @@ pub fn fullscreen(h: HWND) -> bool {
 /// A picture between two black bars: in the middle, as wide or as high as the screen, and most of it.
 fn between_bars(w: &RECT, m: &RECT) -> bool {
     let (ww, wh, mw, mh) = (w.right - w.left, w.bottom - w.top, m.right - m.left, m.bottom - m.top);
-    let inside = w.left >= m.left && w.top >= m.top && w.right <= m.right && w.bottom <= m.bottom;
+    // (a game may be a pixel wider than the screen: GTA VI is 2561 on 2560)
+    let inside = w.left >= m.left - 4 && w.top >= m.top - 4 && w.right <= m.right + 4 && w.bottom <= m.bottom + 4;
     let middle = ((w.left - m.left) - (m.right - w.right)).abs() <= 4 && ((w.top - m.top) - (m.bottom - w.bottom)).abs() <= 4;
-    inside && middle && (ww == mw && wh * 10 >= mh * 6 || wh == mh && ww * 10 >= mw * 6)
+    inside && middle && ((ww - mw).abs() <= 4 && wh * 10 >= mh * 6 || (wh - mh).abs() <= 4 && ww * 10 >= mw * 6)
 }
 
 /// Another window of the same program fills the screen behind it: the black bars around a game whose
@@ -411,6 +412,7 @@ mod tests {
         let r = |left, top, right, bottom| RECT { left, top, right, bottom };
         let m = r(0, 0, 2560, 1600);
         assert!(between_bars(&r(0, 80, 2560, 1520), &m));
+        assert!(between_bars(&r(0, 80, 2561, 1520), &m));
         assert!(between_bars(&r(320, 0, 2240, 1600), &m));
         assert!(between_bars(&r(2560, 80, 5120, 1520), &r(2560, 0, 5120, 1600)));
         for w in [r(0, 0, 2560, 1440), r(400, 200, 2160, 1400), r(0, 700, 2560, 900), r(-11, -11, 2571, 1611)] {

@@ -6,6 +6,7 @@ use crate::anim::Frame;
 use crate::crafts::{pack, save, Pic};
 use crate::draw::{Canvas, Place};
 use crate::glass::surface;
+use crate::wheel::Wheel;
 use std::cell::RefCell;
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -200,21 +201,6 @@ impl Pin {
         let d = dpi();
         ((x as f32 - w as f32 + CROSS.0 * d).powi(2) + (y as f32 - CROSS.0 * d).powi(2)).sqrt() <= CROSS.1 * d + 2.0
     }
-
-    fn menu(&self, fr: bool) -> u32 {
-        unsafe {
-            let Ok(m) = CreatePopupMenu() else { return 0 };
-            let _ = AppendMenuW(m, MF_STRING, 1, if fr { w!("Copier") } else { w!("Copy") });
-            let _ = AppendMenuW(m, MF_STRING, 2, if fr { w!("Enregistrer") } else { w!("Save") });
-            let _ = AppendMenuW(m, MF_STRING, 3, if fr { w!("Fermer") } else { w!("Close") });
-            let mut p = POINT::default();
-            let _ = GetCursorPos(&mut p);
-            let _ = SetForegroundWindow(self.hwnd);
-            let c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, p.x, p.y, Some(0), self.hwnd, None);
-            let _ = DestroyMenu(m);
-            c.0 as u32
-        }
-    }
 }
 
 pub struct Pins {
@@ -222,11 +208,13 @@ pub struct Pins {
     coming: Vec<(Receiver<Option<Frame>>, RECT)>,
     hidden: bool,
     told: (Sender<String>, Receiver<String>),
+    /// what a right-click on one opened, and on which
+    wheel: Option<(isize, Wheel)>,
 }
 
 impl Pins {
     pub fn new() -> Pins {
-        Pins { all: vec![], coming: vec![], hidden: false, told: channel() }
+        Pins { all: vec![], coming: vec![], hidden: false, told: channel(), wheel: None }
     }
 
     /// This picture, where it was cut. (The file is read at once: it may go afterwards.)
@@ -242,6 +230,13 @@ impl Pins {
             let _ = tx.send(f);
         });
         self.coming.push((rx, at));
+    }
+
+    /// The wheel of one closes.
+    pub fn fold(&mut self) {
+        if let Some((_, w)) = &mut self.wheel {
+            w.leave();
+        }
     }
 
     /// Every frame. `hide`: a game fills the screen. Some text: he has something to say.
@@ -302,7 +297,25 @@ impl Pins {
                     p.over = false;
                     p.put();
                 }
-                Did::Menu => match p.menu(fr) {
+                Did::Menu => match &mut self.wheel {
+                    Some((_, w)) => w.leave(),
+                    None => self.wheel = Wheel::new(crate::wheel::pin(), at).map(|w| (h, w)),
+                },
+                _ => {}
+            }
+        }
+        if let Some((h, w)) = &mut self.wheel {
+            let h = *h;
+            let p = self.all.iter().find(|p| p.hwnd.0 as isize == h);
+            if hide || p.is_none() {
+                w.leave();
+            }
+            let chosen = w.tick();
+            if w.gone() {
+                self.wheel = None;
+            }
+            if let Some((c, p)) = chosen.zip(p) {
+                match c {
                     1 => {
                         let pic = straight(&p.pic);
                         std::thread::spawn(move || {
@@ -327,8 +340,7 @@ impl Pins {
                     }
                     3 => shut.push(h),
                     _ => {}
-                },
-                _ => {}
+                }
             }
         }
         self.all.retain(|p| !shut.contains(&(p.hwnd.0 as isize)));

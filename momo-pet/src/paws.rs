@@ -159,6 +159,11 @@ pub struct Paws {
 }
 
 impl Paws {
+    /// His own ring is open.
+    pub fn asking(&self) -> bool {
+        self.glass.is_some() && matches!(self.step, Step::Ask)
+    }
+
     /// A piece of the screen (snip.rs).
     pub fn snipped(file: PathBuf, at: RECT, craft: Option<Craft>, here: &mut Here) -> Paws {
         Paws::take(vec![file], craft, Some(at), here)
@@ -196,10 +201,10 @@ impl Paws {
             .into_iter()
             .map(|c| {
                 let (icon, label) = crafts::label(c, &self.files, self.fr);
-                Choice { id: id(c), icon, label }
+                Choice { id: id(c), icon, label, on: None }
             })
             .collect();
-        all.push(Choice { id: "x", icon: '\u{E711}', label: if self.fr { "Rien" } else { "Nothing" }.into() });
+        all.push(Choice { id: "x", icon: '\u{E711}', label: if self.fr { "Rien" } else { "Nothing" }.into(), on: None });
         self.glass = Glass::ring(all, (here.spot.feet.0, here.spot.feet.1 - here.height * 0.5));
         self.step = Step::Ask;
         self.since = Instant::now();

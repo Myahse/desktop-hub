@@ -2,7 +2,7 @@
 //!
 //! One see-through, always-on-top window that follows him around. It is a layered window
 //! updated with per-pixel alpha (UpdateLayeredWindow), so clicks go through everywhere except
-//! on Momo himself. Left-drag to carry and throw him, right-click for a little menu.
+//! on Momo himself. Left-drag to carry and throw him, right-click for the wheel.
 //! Other apps can talk to him over ws://127.0.0.1:47321 (see ws.rs and README.md).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -58,6 +58,7 @@ mod wardrobe;
 mod order;
 mod page;
 mod paste;
+mod pen;
 mod paws;
 mod pins;
 mod pc;
@@ -73,6 +74,7 @@ mod mail;
 mod whats;
 mod when;
 mod writer;
+mod wheel;
 mod ws;
 mod zuma;
 mod zuma_eyes;
@@ -183,59 +185,6 @@ fn title_of(h: HWND) -> String {
     let mut b = [0u16; 256];
     let n = unsafe { GetWindowTextW(h, &mut b) };
     String::from_utf16_lossy(&b[..n.max(0) as usize])
-}
-
-fn menu(hwnd: HWND, opens_folders: bool, watching: bool, talking: bool, dressed: bool, helps: bool, curious: bool, practises: bool, studying: bool) -> u32 {
-    unsafe {
-        let Ok(m) = CreatePopupMenu() else { return 0 };
-        let _ = AppendMenuW(m, MF_STRING, 20, w!("Talk to Momo..."));
-        let _ = AppendMenuW(m, MF_STRING, 25, w!("Check my PC"));
-        let _ = AppendMenuW(m, MF_STRING, 38, w!("Snip the screen"));
-        let _ = AppendMenuW(m, MF_STRING, 28, w!("Fix my writing"));
-        let _ = AppendMenuW(m, MF_STRING, 29, w!("What matters on this page?"));
-        let _ = AppendMenuW(m, MF_STRING, 27, if studying { w!("Stop studying") } else { w!("Study mode...") });
-        let _ = AppendMenuW(m, MF_STRING, 21, w!("What I remember..."));
-        let _ = AppendMenuW(m, MF_STRING, 32, w!("Training room..."));
-        let _ = AppendMenuW(m, MF_STRING, 33, w!("Change his look..."));
-        let _ = AppendMenuW(m, MF_STRING, 34, w!("Show me your moves"));
-        let _ = AppendMenuW(m, MF_STRING | if watching { MF_CHECKED } else { MF_UNCHECKED }, 22, w!("Momo reads my screen && messages"));
-        let _ = AppendMenuW(m, MF_STRING | if talking { MF_CHECKED } else { MF_UNCHECKED }, 24, w!("Momo talks out loud"));
-        // (his own voice: fetched when you choose this, then on and off)
-        let (own, name) = if natural::ready() {
-            (if natural::on() { MF_CHECKED } else { MF_UNCHECKED }, w!("Momo's natural voice"))
-        } else if natural::getting() {
-            (MF_GRAYED, w!("Momo's natural voice (on its way)"))
-        } else {
-            (MF_UNCHECKED, w!("Get Momo's natural voice (130 MB)"))
-        };
-        let _ = AppendMenuW(m, MF_STRING | own, 37, name);
-        let _ = AppendMenuW(m, MF_STRING | if helps { MF_CHECKED } else { MF_UNCHECKED }, 26, w!("Momo helps by himself"));
-        let _ = AppendMenuW(m, MF_STRING | if curious { MF_CHECKED } else { MF_UNCHECKED }, 30, w!("Momo asks what I'm doing"));
-        let _ = AppendMenuW(m, MF_STRING | if practises { MF_CHECKED } else { MF_UNCHECKED }, 31, w!("Momo practises while I'm away"));
-        let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(m, MF_STRING, 1, w!("Wave"));
-        let _ = AppendMenuW(m, MF_STRING, 2, w!("Jump"));
-        let _ = AppendMenuW(m, MF_STRING, 3, w!("Dance"));
-        let _ = AppendMenuW(m, MF_STRING, 10, w!("Play guitar"));
-        let _ = AppendMenuW(m, MF_STRING, 11, w!("Glasses on"));
-        let _ = AppendMenuW(m, MF_STRING, 12, w!("Headphones"));
-        let _ = AppendMenuW(m, MF_STRING, 13, w!("Bamboo snack"));
-        let _ = AppendMenuW(m, MF_STRING, 14, w!("Coffee break"));
-        let _ = AppendMenuW(m, MF_STRING, 5, w!("Play hide and seek"));
-        let _ = AppendMenuW(m, MF_STRING, 35, w!("Play with his friend"));
-        let _ = AppendMenuW(m, MF_STRING, 4, w!("Nap time"));
-        let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(m, MF_STRING | if opens_folders { MF_CHECKED } else { MF_UNCHECKED }, 7, w!("Momo may open folders"));
-        let _ = AppendMenuW(m, MF_STRING | if dressed { MF_CHECKED } else { MF_UNCHECKED }, 15, w!("Christmas clothes"));
-        let _ = AppendMenuW(m, MF_STRING | if friend::home() { MF_CHECKED } else { MF_UNCHECKED }, 36, w!("Momo's friend lives here"));
-        let _ = AppendMenuW(m, MF_STRING, 6, w!("About Momo..."));
-        let _ = AppendMenuW(m, MF_STRING, 9, w!("Bye Momo (quit)"));
-        let (x, y) = cursor();
-        let _ = SetForegroundWindow(hwnd);
-        let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, x as i32, y as i32, Some(0), hwnd, None);
-        let _ = DestroyMenu(m);
-        cmd.0 as u32
-    }
 }
 
 /// where Momo's personality and memories are kept between runs
@@ -409,14 +358,14 @@ fn selftest() {
     if let Some(out) = std::env::args().skip_while(|a| a != "--cards").nth(1) {
         use glass::{Choice, Glass, Part, Tone};
         let files = [PathBuf::from("C:/x/cat.jpg")];
-        let mut ring: Vec<Choice> = crafts::offers(&files).into_iter().map(|c| crafts::label(c, &files, false)).map(|(icon, label)| Choice { id: "a", icon, label }).collect();
-        ring.push(Choice { id: "x", icon: '\u{E711}', label: "Nothing".into() });
+        let mut ring: Vec<Choice> = crafts::offers(&files).into_iter().map(|c| crafts::label(c, &files, false)).map(|(icon, label)| Choice { id: "a", icon, label, on: None }).collect();
+        ring.push(Choice { id: "x", icon: '\u{E711}', label: "Nothing".into(), on: None });
         let pic = std::env::args().skip_while(|a| a != "--cards").nth(2).and_then(|p| crafts::thumb(&PathBuf::from(p), 520)).map(std::rc::Rc::new);
         let b = |a: &str, c: &str| Part::Buttons(vec![("n", a.into(), false), ("y", c.into(), true)]);
         let at = (900.0, 900.0);
         let mut all = vec![
             Glass::ring(ring, at),
-            Glass::ring(vec![Choice { id: "a", icon: '\u{F012}', label: "Zip".into() }, Choice { id: "x", icon: '\u{E711}', label: "Nothing".into() }], at),
+            Glass::ring(vec![Choice { id: "a", icon: '\u{F012}', label: "Zip".into(), on: None }, Choice { id: "x", icon: '\u{E711}', label: "Nothing".into(), on: None }], at),
             Glass::clock("24:59", at),
             Glass::clock("1:32:08", at),
             Glass::card(vec![Part::Busy("Making it fit in 10 MB".into(), "holiday clip.mp4".into(), 0.4), b("Undo", "Show it")], at),
@@ -432,6 +381,9 @@ fn selftest() {
             all = vec![Glass::card(wardrobe::parts(&o, false), at)];
             (o.fur, o.cloth, o.head, o.face, o.neck, o.back) = (11, 4, 6, 2, 2, 2);
             all.push(Glass::card(wardrobe::parts(&o, true), at));
+        }
+        if std::env::var_os("MOMO_WHEEL").is_some() {
+            all = wheel::pictures().into_iter().map(Some).collect();
         }
         if std::env::var_os("MOMO_ROOM").is_some() {
             all = room::pictures().into_iter().map(Some).collect();
@@ -964,6 +916,9 @@ fn main() {
         let mut held: Option<paws::Paws> = None;
         // a piece of the screen: when you asked (and what for), while you draw the box, what you pinned
         let mut want_snip: Option<(Instant, Option<crafts::Craft>)> = None;
+        let mut wheel: Option<wheel::Wheel> = None;
+        // he stands still for it
+        let mut stands = false;
         let mut tidied = Instant::now();
         let mut snipping: Option<(snip::Snip, Option<crafts::Craft>)> = None;
         let mut pins = pins::Pins::new();
@@ -973,8 +928,6 @@ fn main() {
         // a text he looks at, and the window you were in before you talked to him
         let mut letter: Option<letter::Letter> = None;
         let mut want_letter: Option<(letter::Want, bool)> = None;
-        let mut doodle: Option<flight::Doodle> = None;
-        let mut want_doodle: Option<&'static str> = None;
         let mut in_front = 0isize;
         // you have been writing here for so long; when he last offered to help
         let mut wrote = (0isize, 0f32, Instant::now());
@@ -1152,135 +1105,169 @@ fn main() {
                         }
                         down_at = None;
                     }
+                    Input::Menu if wheel.is_some() || held.as_ref().is_some_and(|p| p.asking()) => {
+                        if let Some(w) = &mut wheel {
+                            w.leave();
+                        }
+                    }
                     Input::Menu => {
                         friend.stop(&mut momo);
-                        // (read first: the notebook must be free again for what you choose)
-                        let (watch, talk, helps, curious, practises) = {
+                        // (asked first: it looks into the same notes)
+                        let voice = natural::ready().then(natural::on);
+                        let now = {
                             let st = brain::store();
-                            (st.watch, st.talk, st.helps, st.curious, st.practises)
+                            wheel::Now { folders: momo.soul.opens_folders, watch: st.watch, talk: st.talk, voice, coming: natural::getting(), clothes: wearing, helps: st.helps, curious: st.curious, practises: st.practises, studying: study.as_ref().is_some_and(|s| s.running()), friend: friend::home() }
                         };
-                        match menu(hwnd, momo.soul.opens_folders, watch, talk, wearing, helps, curious, practises, study.as_ref().is_some_and(|s| s.running())) {
-                        24 => {
-                            let on = {
-                                let mut st = brain::store();
-                                st.talk = !st.talk;
-                                st.save();
-                                st.talk
-                            };
-                            chat.show((momo.x, momo.y), height, false);
-                            if on {
-                                let t = "Okay! I'll say my answers and reminders out loud now.";
-                                chat.tell(t);
-                                speak(&mut momo, &chat, t);
-                            } else {
-                                voice::hush();
-                                chat.tell("Okay, I'll stay quiet and just write.");
-                            }
+                        if chat.open {
+                            chat.hide();
                         }
-                        37 if natural::ready() => {
-                            let on = {
-                                let mut st = brain::store();
-                                st.natural = !st.natural;
-                                st.save();
-                                st.natural
-                            };
-                            voice::hush();
-                            chat.show((momo.x, momo.y), height, false);
-                            let t = if on { "This is my own voice. Better, no?" } else { "Back to the Windows voice." };
+                        wheel = wheel::Wheel::new(wheel::momo(now), (momo.x, momo.y - height * 0.5));
+                    }
+                }
+            }
+            wheel::FR.store(tasks::in_french(chat.last_said()), std::sync::atomic::Ordering::Relaxed);
+            if let Some(w) = &mut wheel {
+                if gaming || momo.is_held() || want_snip.is_some() {
+                    w.leave();
+                }
+                // (he stands and looks at you meanwhile, as soon as he is on the ground; not if his paws are at work)
+                if !stands && !w.left() && held.is_none() && errand.is_none() {
+                    stands = momo.play(&[("listen", 30.0)]);
+                }
+                let chosen = w.tick();
+                let over = w.over();
+                if w.gone() {
+                    wheel = None;
+                }
+                // (once, before what you chose: that may be a move of his)
+                if over && std::mem::take(&mut stands) && !momo.is_held() {
+                    momo.play(&[("listen", 0.3)]);
+                }
+                if let Some(c) = chosen {
+                    match c {
+                    24 => {
+                        let on = {
+                            let mut st = brain::store();
+                            st.talk = !st.talk;
+                            st.save();
+                            st.talk
+                        };
+                        chat.show((momo.x, momo.y), height, false);
+                        if on {
+                            let t = "Okay! I'll say my answers and reminders out loud now.";
                             chat.tell(t);
                             speak(&mut momo, &chat, t);
+                        } else {
+                            voice::hush();
+                            chat.tell("Okay, I'll stay quiet and just write.");
                         }
-                        37 => {
-                            natural::get();
-                            chat.show((momo.x, momo.y), height, false);
-                            chat.tell("I'm getting my own voice: 130 MB, only this once. It stays on your PC. I'll tell you when I have it.");
-                        }
-                        26 => {
-                            let on = {
-                                let mut st = brain::store();
-                                st.helps = !st.helps;
-                                st.save();
-                                st.helps
-                            };
-                            chat.show((momo.x, momo.y), height, false);
-                            chat.tell(if on {
-                                "Okay! In the morning I'll tell you what your day holds, I'll ask about what was left undone, and offer the app you usually open. I only ever ask."
-                            } else {
-                                "Okay, I'll wait until you ask me."
-                            });
-                        }
-                        30 => {
-                            let (on, fr) = (!brain::store().curious, tasks::in_french(chat.last_said()));
-                            if let Some(t) = curious::asked(if on { "ask me questions" } else { "stop asking" }, fr, false) {
-                                chat.show((momo.x, momo.y), height, false);
-                                chat.tell(&t);
-                            }
-                        }
-                        31 => {
-                            let on = !brain::store().practises;
-                            let t = school::switch(on, tasks::in_french(chat.last_said()));
+                    }
+                    37 if natural::ready() => {
+                        let on = {
+                            let mut st = brain::store();
+                            st.natural = !st.natural;
+                            st.save();
+                            st.natural
+                        };
+                        voice::hush();
+                        chat.show((momo.x, momo.y), height, false);
+                        let t = if on { "This is my own voice. Better, no?" } else { "Back to the Windows voice." };
+                        chat.tell(t);
+                        speak(&mut momo, &chat, t);
+                    }
+                    37 => {
+                        natural::get();
+                        chat.show((momo.x, momo.y), height, false);
+                        chat.tell("I'm getting my own voice: 130 MB, only this once. It stays on your PC. I'll tell you when I have it.");
+                    }
+                    26 => {
+                        let on = {
+                            let mut st = brain::store();
+                            st.helps = !st.helps;
+                            st.save();
+                            st.helps
+                        };
+                        chat.show((momo.x, momo.y), height, false);
+                        chat.tell(if on {
+                            "Okay! In the morning I'll tell you what your day holds, I'll ask about what was left undone, and offer the app you usually open. I only ever ask."
+                        } else {
+                            "Okay, I'll wait until you ask me."
+                        });
+                    }
+                    30 => {
+                        let (on, fr) = (!brain::store().curious, tasks::in_french(chat.last_said()));
+                        if let Some(t) = curious::asked(if on { "ask me questions" } else { "stop asking" }, fr, false) {
                             chat.show((momo.x, momo.y), height, false);
                             chat.tell(&t);
                         }
-                        20 => {
-                            chat.show((momo.x, momo.y), height, true);
-                            momo.command("chat", None);
-                        }
-                        38 => want_snip = Some((Instant::now(), None)),
-                        28 => want_letter = Some((letter::Want::Better(writer::Way::Fix), false)),
-                        29 => want_letter = Some((letter::Want::Facts(String::new()), false)),
-                        27 => match &mut study {
-                            Some(s) if s.running() => s.stop(&mut paws::Here { momo: &mut momo, fx: &mut fx, spot, height, fr: tasks::in_french(chat.last_said()) }),
-                            _ => want_study = Some(None),
-                        },
-                        21 => memory.show((momo.x, momo.y)),
-                        32 => room::OPEN.store(true, std::sync::atomic::Ordering::SeqCst),
-                        25 => {
-                            chat.show((momo.x, momo.y), height, false);
-                            chat.send(if tasks::in_french(chat.last_said()) { "vérifie mon pc" } else { "check my pc" });
-                        }
-                        22 => {
-                            let on = !brain::watching();
-                            brain::set_watching(on);
-                            chat.show((momo.x, momo.y), height, false);
-                            chat.tell(if on {
-                                "Okay! Every few minutes I'll peek at the window you work in and at new chat and mail notifications, and write down plans, dates and to-dos. Never passwords. All on this PC."
-                            } else {
-                                "Okay, I won't look at your screen or messages. You can still tell me what to remember."
-                            });
-                        }
-                        1 => momo.command("wave", None),
-                        2 => momo.command("jump", None),
-                        3 => momo.command("dance", None),
-                        4 => momo.command("sleep", None),
-                        5 => {
-                            chat.hide();
-                            seek::play();
-                        }
-                        33 => want_look.push(outfit::Wish::Card),
-                        34 => momo.tricks(&tricks::SHOW),
-                        35 => {
-                            friend::want(friend::Want::Here(true));
-                            friend::want(friend::Want::Play(None));
-                        }
-                        36 => friend::want(friend::Want::Here(!friend::home())),
-                        10 => momo.command("guitar", None),
-                        11 => momo.command("glasses", None),
-                        12 => momo.command("music", None),
-                        13 => momo.command("eat", None),
-                        14 => momo.command("coffee", None),
-                        6 => about(&momo.soul),
-                        7 => {
-                            momo.soul.opens_folders = !momo.soul.opens_folders;
-                            save_soul(&momo.soul);
-                        }
-                        15 => {
-                            momo.soul.clothes = Some(!wearing);
-                            save_soul(&momo.soul);
-                        }
-                        9 => break 'run,
-                        _ => {}
                     }
+                    31 => {
+                        let on = !brain::store().practises;
+                        let t = school::switch(on, tasks::in_french(chat.last_said()));
+                        chat.show((momo.x, momo.y), height, false);
+                        chat.tell(&t);
+                    }
+                    20 => {
+                        chat.show((momo.x, momo.y), height, true);
+                        momo.command("chat", None);
+                    }
+                    38 => want_snip = Some((Instant::now(), None)),
+                    28 => want_letter = Some((letter::Want::Better(writer::Way::Fix), false)),
+                    29 => want_letter = Some((letter::Want::Facts(String::new()), false)),
+                    27 => match &mut study {
+                        Some(s) if s.running() => s.stop(&mut paws::Here { momo: &mut momo, fx: &mut fx, spot, height, fr: tasks::in_french(chat.last_said()) }),
+                        _ => want_study = Some(None),
+                    },
+                    21 => memory.show((momo.x, momo.y)),
+                    32 => room::OPEN.store(true, std::sync::atomic::Ordering::SeqCst),
+                    25 => {
+                        chat.show((momo.x, momo.y), height, false);
+                        chat.send(if tasks::in_french(chat.last_said()) { "vérifie mon pc" } else { "check my pc" });
+                    }
+                    22 => {
+                        let on = !brain::watching();
+                        brain::set_watching(on);
+                        chat.show((momo.x, momo.y), height, false);
+                        chat.tell(if on {
+                            "Okay! Every few minutes I'll peek at the window you work in and at new chat and mail notifications, and write down plans, dates and to-dos. Never passwords. All on this PC."
+                        } else {
+                            "Okay, I won't look at your screen or messages. You can still tell me what to remember."
+                        });
+                    }
+                    1 => momo.command("wave", None),
+                    2 => momo.command("jump", None),
+                    3 => momo.command("dance", None),
+                    4 => momo.command("sleep", None),
+                    5 => {
+                        chat.hide();
+                        seek::play();
+                    }
+                    33 => want_look.push(outfit::Wish::Card),
+                    34 => momo.tricks(&tricks::SHOW),
+                    39 => friend::want(friend::Want::Solo(0, friend::solo::Act::Draw(pen::DRAWS[(fx.rand() * 7.99) as usize]))),
+                    40 => friend::want(friend::Want::Solo(0, friend::solo::Act::Peek)),
+                    41 => friend::want(friend::Want::Solo(0, friend::solo::Act::Inspect)),
+                    35 => {
+                        friend::want(friend::Want::Here(true));
+                        friend::want(friend::Want::Play(None));
+                    }
+                    36 => friend::want(friend::Want::Here(!friend::home())),
+                    10 => momo.command("guitar", None),
+                    11 => momo.command("glasses", None),
+                    12 => momo.command("music", None),
+                    13 => momo.command("eat", None),
+                    14 => momo.command("coffee", None),
+                    6 => about(&momo.soul),
+                    7 => {
+                        momo.soul.opens_folders = !momo.soul.opens_folders;
+                        save_soul(&momo.soul);
+                    }
+                    15 => {
+                        momo.soul.clothes = Some(!wearing);
+                        save_soul(&momo.soul);
+                    }
+                    9 => break 'run,
+                    _ => {}
                     }
                 }
             }
@@ -1418,8 +1405,6 @@ fn main() {
                         g.end(&mut momo); // (and the camera with it)
                     }
                     next_game = None;
-                    doodle = None;
-                    want_doodle = None;
                     fx.clear();
                     let _ = ShowWindow(hwnd, SW_HIDE);
                 } else {
@@ -1561,6 +1546,10 @@ fn main() {
                 }
             }
             // a piece of the screen for him
+            if want_snip.is_some() {
+                friend.fold();
+                pins.fold();
+            }
             if let Some((t0, _)) = &want_snip {
                 if gaming || snipping.is_some() {
                     want_snip = None;
@@ -1819,11 +1808,9 @@ fn main() {
                         momo.command("hide", None);
                     }
                     brain::Said::Scene(name) if name.starts_with("draw_") => {
-                        if let Some(s) = fx::scene("doodle").filter(|s| momo.play(s.steps)) {
-                            fx.play(s);
-                        }
-                        let pick = flight::SHAPES.iter().find(|s| name.ends_with(**s)).copied();
-                        want_doodle = Some(pick.unwrap_or(flight::SHAPES[(fx.rand() * 4.99) as usize]));
+                        // (with his pencil, on the glass between you and him)
+                        let pick = pen::DRAWS.iter().find(|s| name.ends_with(**s)).copied();
+                        friend::solo::ask(0, friend::solo::Act::Draw(pick.unwrap_or(pen::DRAWS[(fx.rand() * 7.99) as usize])));
                     }
                     brain::Said::Scene(name) => {
                         if let Some(s) = fx::scene(name).filter(|s| momo.play(s.steps)) {
@@ -2013,12 +2000,16 @@ fn main() {
 
             // his friend, and what they do together
             let mood = friend::Mood {
-                may: free && game.is_none() && next_game.is_none() && !chat.open && !momo.is_held() && opening.is_none() && opened.is_none() && give.is_none() && !fx.playing(),
+                may: free && wheel.is_none() && !friend.asking() && game.is_none() && next_game.is_none() && !chat.open && !momo.is_held() && opening.is_none() && opened.is_none() && give.is_none() && !fx.playing(),
                 calm: world.typing < 0.3 && !world.video,
                 learning: school::at_it(),
                 fr: tasks::in_french(chat.last_said()),
             };
-            friend.tick(&anims, &world, &mut momo, &mut fx, &mood, wearing, gaming, dt);
+            if let Some((who, act)) = friend::solo::wanted() {
+                chat.hide();
+                friend::want(friend::Want::Solo(who, act));
+            }
+            friend.tick(&anims, &world, &mut momo, &mut fx, friend::solo::Hand { paws: actor.paws(), hwnd }, &mood, wearing, gaming, dt);
 
             // what goes on in the computer, and ideas of his own
             if game.is_none() && errand.is_none() && held.is_none() && letter.is_none() && study.as_ref().is_none_or(|s| !s.running()) {
@@ -2045,10 +2036,6 @@ fn main() {
                                 eprintln!("[momo] scene {}", s.name);
                             }
                             fx.play(s);
-                            // (by himself only on the empty desktop, never over your work)
-                            if s.name == "doodle" && matches!(class_of(GetForegroundWindow()).as_str(), "Progman" | "WorkerW") {
-                                want_doodle = Some(flight::SHAPES[(fx.rand() * 4.99) as usize]);
-                            }
                         }
                     }
                 }
@@ -2151,16 +2138,6 @@ fn main() {
                 }
             }
 
-            if let Some(shape) = want_doodle.take() {
-                let size = height * 1.5;
-                let x = momo.x + if momo.x > (wa.left + wa.right) as f32 / 2.0 { -1.6 } else { 1.6 } * height;
-                doodle = flight::Doodle::new(shape, (x, momo.y - height * 1.3), size, wa);
-            }
-            if let Some(d) = &mut doodle {
-                d.draw();
-            }
-            doodle.take_if(|d| d.over());
-
             // draw
             let look = momo.look(&anims, &world);
             let a = &anims[look.anim];
@@ -2204,7 +2181,8 @@ fn main() {
             let within = (look.at.0 - origin.0, look.at.1 - origin.1, look.rot, look.shadow);
             let lively = momo.is_held() || !momo.on_ground();
             let shift = (within.0 - was_in.0).abs().max((within.1 - was_in.1).abs()).max((within.2 - was_in.2).abs() * tall).max((within.3 - was_in.3).abs() * 20.0);
-            let around = errand.is_some() || held.is_some() || fx.showing() || momo.below().is_some();
+            let hides = friend.hides_momo();
+            let around = errand.is_some() || held.is_some() || fx.showing() || momo.below().is_some() || hides.is_some();
             let far = actor.far(px);
             let same = !(far > 0.6 || shift > 0.8 || around || drawn > 240);
             // (never more than 30 a second; his window goes along at 60)
@@ -2251,6 +2229,10 @@ fn main() {
             } else if momo.behind().is_none() {
                 fx.draw(&mut canvas, &spot, origin);
             }
+            if let Some(h) = hides {
+                let paws = actor.paws().map(|q| (look.at.0 + q[0] * px, look.at.1 - q[1] * px));
+                h.cut(&mut canvas, origin, paws, px);
+            }
             std::ptr::copy_nonoverlapping(canvas.px.as_ptr(), bits as *mut u32, cw * ch);
             let pos = POINT { x: origin.0.round() as i32, y: origin.1.round() as i32 };
             let size = SIZE { cx: cw as i32, cy: ch as i32 };
@@ -2273,7 +2255,7 @@ fn main() {
                 None if tucked_under.is_some() || last_top.elapsed() > Duration::from_secs(2) => {
                     tucked_under = None;
                     last_top = Instant::now();
-                    let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+                    let _ = SetWindowPos(hwnd, Some(friend::solo::front()), 0, 0, 0, 0, flags);
                 }
                 _ => {}
             }

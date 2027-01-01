@@ -4,8 +4,9 @@
 //! side by side and learn from each other's.
 //!
 //! Light by design: one program, one look around the desktop for both, 30 pictures a second at most.
-//! He never talks to you, opens nothing and reads nothing: that is Momo's.
+//! He opens nothing and reads nothing: that is Momo's. He may write you a question on the glass (solo.rs).
 
+use crate::wheel::Wheel;
 use crate::acting::{Actor, Now};
 use crate::anim::{Anim, View};
 use crate::draw::Canvas;
@@ -19,7 +20,7 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use windows::core::{w, PCWSTR};
+use windows::core::w;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -34,6 +35,8 @@ pub mod desk;
 pub mod app;
 #[path = "friend_more.rs"]
 pub mod more;
+#[path = "solo.rs"]
+pub mod solo;
 
 // ---------------------------------------------------------------- who he is
 
@@ -94,6 +97,8 @@ fn name() -> String {
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Want {
+    /// one of them alone: who, and what (solo.rs)
+    Solo(usize, solo::Act),
     Here(bool),
     Name(String),
     Look,
@@ -360,6 +365,8 @@ pub enum Shows {
     Told(String),
     /// a game is over, and he won it
     Won(usize),
+    /// you said yes to a game
+    Plays,
 }
 
 pub struct Duo {
@@ -916,7 +923,7 @@ impl Body {
     }
 
     /// One moment of him: drawn when he has visibly moved, else only his window goes along.
-    unsafe fn draw(&mut self, anims: &[Anim], w: &World, s: Size, dressed: bool, dt: f32) {
+    unsafe fn draw(&mut self, anims: &[Anim], w: &World, s: Size, dressed: bool, hides: Option<solo::Hide>, dt: f32) {
         let look = self.pet.look(anims, w);
         let a = &anims[look.anim];
         let tall = s.tall * self.worn.scale();
@@ -951,7 +958,7 @@ impl Body {
         let b = self.was_in;
         let shift = (within.0 - b.0).abs().max((within.1 - b.1).abs()).max((within.2 - b.2).abs() * tall).max((within.3 - b.3).abs() * 20.0);
         let far = self.actor.far(px);
-        let around = self.fx.showing() || self.pet.below().is_some();
+        let around = self.fx.showing() || self.pet.below().is_some() || hides.is_some();
         let gap = match self.pet.live().filter(|_| !self.pet.asleep()) {
             _ if self.pet.asleep() => 5,
             Some(l) => l.gap(far),
@@ -977,6 +984,10 @@ impl Body {
         } else if self.pet.behind().is_none() {
             self.fx.draw(&mut self.canvas, &self.spot, origin);
         }
+        if let Some(h) = hides {
+            let paws = self.actor.paws().map(|q| (look.at.0 + q[0] * px, look.at.1 - q[1] * px));
+            h.cut(&mut self.canvas, origin, paws, px);
+        }
         std::ptr::copy_nonoverlapping(self.canvas.px.as_ptr(), self.bits, s.cw * s.ch);
         let (pos, size, src) = (POINT { x: origin.0 as i32, y: origin.1 as i32 }, SIZE { cx: s.cw as i32, cy: s.ch as i32 }, POINT::default());
         let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
@@ -997,7 +1008,7 @@ impl Body {
             }
             None if self.tucked.is_some() || self.top_at.elapsed() > Duration::from_secs(2) => {
                 (self.tucked, self.top_at) = (None, Instant::now());
-                let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+                let _ = SetWindowPos(self.hwnd, Some(solo::front()), 0, 0, 0, 0, flags);
             }
             _ => {}
         }
@@ -1040,6 +1051,14 @@ pub struct Friend {
     glass: Option<f32>,
     stepped: Instant,
     momo: HWND,
+    /// what one of them does alone
+    solo: solo::Solo,
+    /// he has ridden off for what he reads now
+    off: bool,
+    /// what a right-click on him opened
+    wheel: Option<Wheel>,
+    /// he stands still for it
+    stands: bool,
 }
 
 impl Friend {
@@ -1048,7 +1067,7 @@ impl Friend {
         *NAME.lock().unwrap_or_else(|e| e.into_inner()) = home.name.clone();
         HERE.store(home.here, Ordering::Relaxed);
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u32);
-        Friend { home, body: None, duo: Duo::new(seed), size, saved: Instant::now(), prop: None, more: vec![], looked: Instant::now(), barred: Instant::now(), pick: (0.5, 0), later: None, checked: Instant::now(), out: None, thought: false, lift: 0.0, glass: None, stepped: Instant::now(), momo }
+        Friend { home, body: None, duo: Duo::new(seed), size, saved: Instant::now(), prop: None, more: vec![], looked: Instant::now(), barred: Instant::now(), pick: (0.5, 0), later: None, checked: Instant::now(), out: None, thought: false, lift: 0.0, glass: None, stepped: Instant::now(), momo, solo: solo::Solo::new(seed ^ 0x5bd1), off: false, wheel: None, stands: false }
     }
 
     /// Their floor: the bottom of the screen, or the taskbar that came out for them.
@@ -1064,13 +1083,27 @@ impl Friend {
 
     /// Off the screen at once, toys and all, and everything back in its place (a game starts, or he is sent home).
     pub fn leave(&mut self, momo: &mut Pet) {
+        self.alone_end(momo, true);
         if self.body.is_some() {
             self.save();
             self.stop(momo);
             self.body = None;
         }
+        self.wheel = None;
         self.bar_back();
         self.icons();
+    }
+
+    /// His wheel is open.
+    pub fn asking(&self) -> bool {
+        self.wheel.is_some()
+    }
+
+    /// His wheel closes.
+    pub fn fold(&mut self) {
+        if let Some(w) = &mut self.wheel {
+            w.leave();
+        }
     }
 
     /// The taskbar may hide again.
@@ -1152,18 +1185,70 @@ impl Friend {
     }
 
     /// They are at something together.
+    #[allow(dead_code)]
     pub fn at_it(&self) -> bool {
         self.duo.on()
     }
 
-    /// Momo is wanted elsewhere: now.
-    pub fn stop(&mut self, momo: &mut Pet) {
+    /// The window Momo is behind just now, for what is drawn of him.
+    pub fn hides_momo(&self) -> Option<solo::Hide> {
+        self.solo.hides(0)
+    }
+
+    fn alone_end(&mut self, momo: &mut Pet, free: bool) {
+        self.solo.stop(&mut [Some(momo), self.body.as_mut().map(|b| &mut b.pet)], free);
+    }
+
+    /// What one of them does alone.
+    fn alone(&mut self, momo: &mut Pet, momo_fx: &mut Fx, hand: solo::Hand, w: &World, m: &Mood, dt: f32) {
+        // (he really reads Wikipedia now: off he rides, once for each time)
+        let reads = crate::library::busy();
+        if !reads {
+            self.off = false;
+        } else if !self.off && m.may && m.calm && !self.solo.on() && momo.can_play() && w.user_idle < 300.0 {
+            self.off = true;
+            self.duo_end(momo, m.may);
+            self.solo.ask(0, solo::Act::Surf);
+        }
+        // (not while they are at something together, or about to be)
+        let told = self.solo.asked();
+        let may = m.may && (self.solo.on() || !self.duo.on() && (told || !m.learning && self.duo.ask.is_none() && self.out.is_none() && self.later.is_none() && !self.duo.soon_by(3.0)));
+        let his = self.body.as_ref().map_or(hand, |b| solo::Hand { paws: b.actor.paws(), hwnd: b.hwnd });
+        let shows = self.solo.tick(&mut [Some(momo), self.body.as_mut().map(|b| &mut b.pet)], [hand, his], w, may, m.calm, self.home.apps, m.fr, dt);
+        for s in shows {
+            match s {
+                Shows::Sign(0, t, secs) => momo_fx.sign(&t, secs),
+                Shows::Sign(_, t, secs) => {
+                    if let Some(b) = &mut self.body {
+                        b.fx.sign(&t, secs);
+                    }
+                }
+                Shows::Stars(0) => momo_fx.burst(&["star", "spark"], (momo.x, momo.y - self.size.height * 0.7), 9),
+                Shows::Stars(_) => {
+                    if let Some(b) = &mut self.body {
+                        b.fx.burst(&["star", "spark"], (b.pet.x, b.pet.y - self.size.height * 0.5), 9);
+                    }
+                }
+                Shows::Plays if self.home.here => self.duo.ask(None),
+                Shows::Plays => crate::seek::play(),
+                _ => {}
+            }
+        }
+    }
+
+    fn duo_end(&mut self, momo: &mut Pet, may: bool) {
         if let Some(b) = &mut self.body {
-            self.duo.stop(momo, &mut b.pet, true);
+            self.duo.stop(momo, &mut b.pet, may);
         }
         self.icons();
         self.prop = None;
         self.more.clear();
+    }
+
+    /// Momo is wanted elsewhere: now.
+    pub fn stop(&mut self, momo: &mut Pet) {
+        self.alone_end(momo, true);
+        self.duo_end(momo, true);
     }
 
     /// Desktop Hub stops drawing the icon they have, and draws it again.
@@ -1184,27 +1269,18 @@ impl Friend {
         save(&self.home);
     }
 
-    unsafe fn menu(&self, hwnd: HWND) -> u32 {
-        let Ok(m) = CreatePopupMenu() else { return 0 };
-        let wide = |s: String| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-        let items = [(1, format!("{} and Momo: play tag", self.home.name)), (2, "Play hide and seek together".into()), (3, "Dance together".into()), (4, "Practise together".into()), (7, "Play ball".into()), (8, "Ride on Momo's head".into()), (9, "Climb a window together".into()), (10, "Play with a desktop icon".into()), (11, "Piano on the taskbar".into()), (12, "Pull out a taskbar icon".into()), (13, "Paper balls into the bin".into()), (14, "Ball against the island".into()), (15, "Bounce on a widget".into()), (16, "A wave through the taskbar".into()), (17, "Jump the icons down".into()), (18, "Tug-of-war with an icon".into()), (19, "Sled on an icon".into()), (20, "Tower of icons".into()), (21, "Climb up the app in front".into()), (22, "Squash in the app in front".into()), (23, "Slide down the app in front".into()), (24, "The button nobody may touch".into()), (5, "Another look".into()), (6, "Go home for now".to_string())];
-        for (i, t) in items {
-            let t = wide(t);
-            let _ = AppendMenuW(m, MF_STRING, i, PCWSTR(t.as_ptr()));
-        }
-        let mut p = POINT::default();
-        let _ = GetCursorPos(&mut p);
-        let _ = SetForegroundWindow(hwnd);
-        let c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, p.x, p.y, Some(0), hwnd, None);
-        let _ = DestroyMenu(m);
-        c.0 as u32
-    }
-
     /// Every turn of the loop in main.rs. `away`: a game is on, he keeps out of the way.
     #[allow(clippy::too_many_arguments)]
-    pub fn tick(&mut self, anims: &[Anim], w: &World, momo: &mut Pet, momo_fx: &mut Fx, m: &Mood, dressed: bool, away: bool, dt: f32) {
+    pub fn tick(&mut self, anims: &[Anim], w: &World, momo: &mut Pet, momo_fx: &mut Fx, hand: solo::Hand, m: &Mood, dressed: bool, away: bool, dt: f32) {
         for want in std::mem::take(&mut *WANT.lock().unwrap_or_else(|e| e.into_inner())) {
+            if matches!(want, Want::Play(_) | Want::Solo(..)) && self.solo.on() {
+                self.alone_end(momo, m.may);
+            }
             match want {
+                Want::Solo(who, act) => {
+                    self.duo_end(momo, m.may);
+                    self.solo.ask(who, act);
+                }
                 Want::Here(on) => {
                     self.home.here = on;
                     HERE.store(on, Ordering::Relaxed);
@@ -1256,7 +1332,15 @@ impl Friend {
             self.duo.tread(0, momo, w);
         }
         if away || !self.home.here {
-            self.leave(momo);
+            // (Momo does these without him too)
+            if away || self.body.is_some() {
+                self.leave(momo);
+            } else {
+                self.icons();
+            }
+            if !away {
+                self.alone(momo, momo_fx, hand, w, m, dt);
+            }
             return;
         }
         let s = self.size;
@@ -1272,7 +1356,11 @@ impl Friend {
             }
             return;
         }
+        self.alone(momo, momo_fx, hand, w, m, dt);
+        // (one of them is busy with that: no game together meanwhile)
+        let m = &Mood { may: m.may && !self.solo.on(), ..*m };
         self.bar_out(momo, w, m);
+        let hides = self.solo.hides(1);
         let Some(b) = &mut self.body else { return };
 
         // what comes from outside is Momo's: messages, what you write, the line you write on
@@ -1380,6 +1468,7 @@ impl Friend {
                         self.home.knows.drain(..n);
                     }
                 }
+                Shows::Plays => {}
                 Shows::Won(i) => {
                     self.home.played += 1;
                     self.home.won += i as u32;
@@ -1393,8 +1482,7 @@ impl Friend {
                 let _ = SetWindowPos(b.hwnd, Some(self.momo), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
         }
-        unsafe { b.draw(anims, &his, s, dressed, dt) };
-        let hwnd = b.hwnd;
+        unsafe { b.draw(anims, &his, s, dressed, hides, dt) };
         // the ball, or the icon
         match self.duo.play.prop {
             Some(p) => {
@@ -1422,7 +1510,35 @@ impl Friend {
         }
         self.icons();
         if menu {
-            match unsafe { self.menu(hwnd) } {
+            // (they stop playing)
+            if self.wheel.is_none() {
+                self.stop(momo);
+            }
+            match (&mut self.wheel, &mut self.body) {
+                (Some(w), _) => w.leave(),
+                (_, Some(b)) => {
+                    self.stands = false;
+                    self.wheel = Wheel::new(crate::wheel::friend(), (b.pet.x, b.pet.y - self.size.height * 0.5));
+                }
+                _ => {}
+            }
+        }
+        if let Some(w) = &mut self.wheel {
+            // (he stands and looks at you, as soon as he is on the ground)
+            if let Some(b) = self.body.as_mut().filter(|_| !self.stands && !w.left()) {
+                self.stands = b.pet.play(&[("listen", 30.0)]);
+            }
+            let chosen = w.tick();
+            // (once, before what you chose)
+            if w.over() {
+                if let Some(b) = &mut self.body {
+                    b.pet.play(&[("listen", 0.3)]);
+                }
+            }
+            if w.gone() {
+                self.wheel = None;
+            }
+            match chosen.unwrap_or(0) {
                 1 => want(Want::Play(Some(What::Tag))),
                 2 => want(Want::Play(Some(What::Hide))),
                 3 => want(Want::Play(Some(What::Dance))),
@@ -1444,6 +1560,9 @@ impl Friend {
                 22 => want(Want::Play(Some(What::Squash))),
                 23 => want(Want::Play(Some(What::Slide))),
                 24 => want(Want::Play(Some(What::Cross))),
+                25 => want(Want::Solo(1, solo::Act::Draw(crate::pen::DRAWS[(self.duo.luck() * 7.99) as usize]))),
+                26 => want(Want::Solo(1, solo::Act::Peek)),
+                27 => want(Want::Solo(1, solo::Act::Inspect)),
                 4 => crate::school::train(true),
                 5 => want(Want::Look),
                 6 => want(Want::Here(false)),

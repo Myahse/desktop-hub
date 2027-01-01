@@ -1,10 +1,11 @@
-//! Music's, Games', Tasks' and Code's own windows, beside the Hub: no title bar, only the page
-//! (`pages/music.rs`, `pages/games.rs`, `pages/tasks.rs`, `pages/code.rs`), from edge to edge. Drag one by any empty spot,
+//! Music's, Games', Tasks', Goals' and Code's own windows, beside the Hub: no title bar, only the page
+//! (`pages/music.rs`, `pages/games.rs`, `pages/tasks.rs`, `pages/goals.rs`, `pages/code.rs`), from edge to edge. Drag one by any empty spot,
 //! resize it by its edges, pin it to the desktop, or let it fill the screen. Each has its own
 //! thread and drawing engine, and closing it frees everything.
 
 use super::pages::code::Code;
 use super::pages::games::Games;
+use super::pages::goals::Goals;
 use super::pages::music::{shape, Music, Shape};
 use super::pages::tasks::Tasks;
 use super::pages::Ctx;
@@ -79,7 +80,8 @@ pub static MUSIC: Win = Win::new("DesktopHubMusic", "Music", "music_pinned", "mu
 pub static GAMES: Win = Win::new("DesktopHubGames", "Games", "games_pinned", "games_window", (1120.0, 720.0), (460.0, 380.0));
 pub static TASKS: Win = Win::new("DesktopHubTasks", "Tasks", "tasks_pinned", "tasks_window", (1120.0, 680.0), (300.0, 300.0));
 pub static CODE: Win = Win::new("DesktopHubCode", "Code", "code_pinned", "code_window", (1180.0, 740.0), (400.0, 420.0));
-const ALL: [&Win; 4] = [&MUSIC, &GAMES, &TASKS, &CODE];
+pub static GOALS: Win = Win::new("DesktopHubGoals", "Goals", "goals_pinned", "goals_window", (1120.0, 700.0), (360.0, 320.0));
+const ALL: [&Win; 5] = [&MUSIC, &GAMES, &TASKS, &CODE, &GOALS];
 
 /// LUCENT_PROBE_PAGE (testing) names this window.
 pub fn probed(page: &str) -> bool {
@@ -92,6 +94,7 @@ enum View {
     Games(Box<Games>),
     Tasks(Box<Tasks>),
     Code(Box<Code>),
+    Goals(Box<Goals>),
 }
 
 thread_local! {
@@ -381,6 +384,8 @@ fn run(win: &'static Win, app: AppHandle, come: Come) -> Result<(), String> {
                 View::Games(Box::new(Games::new()))
             } else if std::ptr::eq(win, &TASKS) {
                 View::Tasks(Box::new(Tasks::new()))
+            } else if std::ptr::eq(win, &GOALS) {
+                View::Goals(Box::new(Goals::new()))
             } else if std::ptr::eq(win, &CODE) {
                 View::Code(Box::new(Code::new()))
             } else {
@@ -527,6 +532,7 @@ impl View {
             View::Games(p) => p.paint(ui, ctx),
             View::Tasks(p) => p.paint(ui, ctx),
             View::Code(p) => p.paint(ui, ctx),
+            View::Goals(p) => p.paint(ui, ctx),
         }
     }
 
@@ -535,7 +541,7 @@ impl View {
         match self {
             View::Music(p) => p.wants_clicks(),
             View::Games(p) => p.wants_clicks(),
-            View::Tasks(_) | View::Code(_) => false,
+            View::Tasks(_) | View::Code(_) | View::Goals(_) => false,
         }
     }
 }

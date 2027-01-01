@@ -116,6 +116,14 @@ pub fn open_tasks(app: &AppHandle) {
     let _ = app;
 }
 
+/// Opens Goals: your year, and the to-do list beside it.
+pub fn open_goals(app: &AppHandle) {
+    #[cfg(windows)]
+    own_window::GOALS.open(app);
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
 /// Opens Code: learning Python, in a window of its own.
 pub fn open_code(app: &AppHandle) {
     #[cfg(windows)]
@@ -124,7 +132,7 @@ pub fn open_code(app: &AppHandle) {
     let _ = app;
 }
 
-/// Brings Music, Games, Tasks and Code back when they are pinned to the desktop.
+/// Brings Music, Games, Tasks, Goals and Code back when they are pinned to the desktop.
 pub fn restore_windows(app: &AppHandle) {
     #[cfg(windows)]
     own_window::restore_all(app);
@@ -132,7 +140,7 @@ pub fn restore_windows(app: &AppHandle) {
     let _ = app;
 }
 
-/// Whether that window is Music, Games, Tasks or Code, open as an app.
+/// Whether that window is Music, Games, Tasks, Goals or Code, open as an app.
 pub fn is_app_window(hwnd: isize) -> bool {
     #[cfg(windows)]
     return own_window::is_app(hwnd);

@@ -50,7 +50,7 @@ const ISLAND: [(&str, &str, &str, bool); 4] = [
 ];
 
 const LOOK: [(&str, &str, &str, bool); 10] = [
-    ("hubGlass", "Glass windows", "The Hub, Music, Games, Tasks and Code let your desktop show through", true),
+    ("hubGlass", "Glass windows", "The Hub, Music, Games, Tasks, Goals and Code let your desktop show through", true),
     ("musicOpens", "Open Music when a song plays", "Closed, it stays closed until the music stops", true),
     ("ambient", "Music colours", "The bar glows in the album's colours", true),
     ("lyrics", "Live lyrics", "In the island and the player", true),

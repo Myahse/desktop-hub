@@ -74,9 +74,10 @@ pub struct SearchItem {
     pub confirm: Option<&'static str>,
 }
 
-const COMMANDS: [(&[&str], &str, &str, &str, Option<&str>); 18] = [
+const COMMANDS: [(&[&str], &str, &str, &str, Option<&str>); 19] = [
     (&["music", "musique", "lyrics", "paroles"], "Music", "music", "music", None),
     (&["tasks", "todo", "to-do", "tâches", "taches"], "Tasks", "tasks", "tasks", None),
+    (&["goals", "goal", "objectifs", "objectif", "resolutions", "this year"], "Goals", "goals", "goal", None),
     (&["code", "python", "learn to code", "coding", "programming", "programmer", "coder"], "Code: learn Python", "code", "code", None),
     (&["games", "jeux", "library", "steam"], "Games", "games", "gamepad", None),
     (&["see-through", "see through", "transparent", "transparence", "transparent window"], "See-through window (the one behind)", "seethrough", "eye-off", None),
@@ -1090,6 +1091,7 @@ impl Bar {
             }
             SearchAction::Power("music") => crate::native_hub::open_music(&app),
             SearchAction::Power("tasks") => crate::native_hub::open_tasks(&app),
+            SearchAction::Power("goals") => crate::native_hub::open_goals(&app),
             SearchAction::Power("code") => crate::native_hub::open_code(&app),
             SearchAction::Power("games") => crate::native_hub::open_games(&app),
             SearchAction::Power("clip") => crate::gamer::clip(),

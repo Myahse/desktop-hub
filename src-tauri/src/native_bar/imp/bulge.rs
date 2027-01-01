@@ -382,7 +382,7 @@ impl Bar {
         }
         let (s, x0) = (self.scale, r.left as f32);
         snow::lies_on(snow::On::Bar, "", x0 + inset * s, x0 + (w - inset) * s, r.top as f32 + HEAD * s, s);
-        snow::draw_on(&self.gfx, dc, snow::On::Bar, "", (inset, w - inset), 1.0, 6.0, &|x| snow::corner_drop(x, 0.0, w, rad) - self.lift_at(x));
+        snow::draw_on(&self.gfx, dc, snow::On::Bar, "", (inset, w - inset), 1.0, 5.0, &|x| snow::corner_drop(x, 0.0, w, rad) - self.lift_at(x));
     }
 
     /// The glass's outline, `d` DIPs inside the tube, with the bump on its top edge.

@@ -3,13 +3,13 @@
 //! columns, two, or one at a time, as wide as you make it.
 
 use super::common::{empty, section, segmented};
+use super::todo_list::TodoList;
 use super::{Ctx, Slot};
 use crate::native_hub::own_window::TASKS;
 use crate::native_bar::gfx::{rect, rgba};
 use crate::native_hub::ui::{th, Btn, Ui};
 use crate::recent::App;
 use crate::taskbar_apps::DockApp;
-use crate::todo::Item;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
@@ -20,7 +20,7 @@ const BUTTONS: f32 = 92.0;
 const TABS: [&str; 3] = ["To-do", "Open", "Lately"];
 
 /// How many columns fit side by side.
-fn columns(w: f32) -> usize {
+pub(super) fn columns(w: f32) -> usize {
     match w {
         w if w >= 980.0 => 3,
         w if w >= 640.0 => 2,
@@ -40,9 +40,7 @@ struct State {
 }
 
 pub struct Tasks {
-    todo: Vec<Item>,
-    todo_at: Option<Instant>,
-    entry: String,
+    todo: TodoList,
     state: Option<State>,
     slot: Slot<State>,
     asked: Option<Instant>,
@@ -57,15 +55,10 @@ pub struct Tasks {
 
 impl Tasks {
     pub fn new() -> Self {
-        Self { todo: Vec::new(), todo_at: None, entry: String::new(), state: None, slot: Slot::new(), asked: None, icons: HashMap::new(), forget_at: None, close_at: None, tab: std::env::var("LUCENT_PROBE_MUSIC").ok().and_then(|p| p.split_once("tab:")?.1.split(',').next()?.parse().ok()).filter(|_| crate::native_hub::own_window::probed("tasks")).unwrap_or(0) }
+        Self { todo: TodoList::default(), state: None, slot: Slot::new(), asked: None, icons: HashMap::new(), forget_at: None, close_at: None, tab: std::env::var("LUCENT_PROBE_MUSIC").ok().and_then(|p| p.split_once("tab:")?.1.split(',').next()?.parse().ok()).filter(|_| crate::native_hub::own_window::probed("tasks")).unwrap_or(0) }
     }
 
     fn read(&mut self, app: &tauri::AppHandle) {
-        // the widgets write the same list
-        if self.todo_at.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
-            self.todo_at = Some(Instant::now());
-            self.todo = crate::todo::list(app).unwrap_or_default();
-        }
         if let Some(mut s) = self.slot.take() {
             self.icons.extend(s.icons.drain(..));
             self.state = Some(s);
@@ -86,10 +79,7 @@ impl Tasks {
     }
 
     pub fn paint(&mut self, ui: &mut Ui, ctx: &mut Ctx) {
-        // (an edit saves the whole list: it starts from the newest one, a widget may have just changed it)
-        if ui.input.click.is_some() || !ui.input.keys.is_empty() {
-            self.todo_at = None;
-        }
+        self.todo.read(ui, Some(ctx.app));
         self.read(ctx.app);
         ui.wake_in(2000);
         let a = ctx.area;
@@ -119,7 +109,7 @@ impl Tasks {
         let x = (a.left + a.right - w) / 2.0;
         ui.text("Tasks", rect(x, a.top + 12.0, 120.0, 32.0), 22.0, 700, th::TEXT);
         if n > 1 {
-            let left = self.todo.iter().filter(|i| !i.done).count();
+            let left = self.todo.left();
             let mut sub = match left {
                 0 => "Nothing left to do".to_string(),
                 n => format!("{n} to do"),
@@ -136,14 +126,14 @@ impl Tasks {
         match n {
             3 => {
                 let cw = (w - 2.0 * gap) / 3.0;
-                self.todo_column(ui, ctx, x, top, cw, bottom);
+                self.todo.paint(ui, Some(ctx.app), (x, top, cw, bottom), false);
                 self.open_column(ui, ctx, x + cw + gap, top, cw, bottom);
                 self.lately_column(ui, ctx, x + 2.0 * (cw + gap), top, cw, bottom);
             }
             2 => {
                 let cw = (w - gap) / 2.0;
                 let x2 = x + cw + gap;
-                self.todo_column(ui, ctx, x, top, cw, bottom);
+                self.todo.paint(ui, Some(ctx.app), (x, top, cw, bottom), false);
                 if let (Some(t), _) = segmented(ui, x2, top - 6.0, &TABS[1..], self.tab.max(1) - 1) {
                     self.tab = t + 1;
                 }
@@ -164,67 +154,11 @@ impl Tasks {
     fn list(&mut self, ui: &mut Ui, ctx: &mut Ctx, which: usize, r: D2D_RECT_F) {
         let w = r.right - r.left;
         match which {
-            0 => self.todo_column(ui, ctx, r.left, r.top, w, r.bottom),
+            0 => {
+                self.todo.paint(ui, Some(ctx.app), (r.left, r.top, w, r.bottom), false);
+            }
             1 => self.open_column(ui, ctx, r.left, r.top, w, r.bottom),
             _ => self.lately_column(ui, ctx, r.left, r.top, w, r.bottom),
-        }
-    }
-
-    fn todo_column(&mut self, ui: &mut Ui, ctx: &mut Ctx, x: f32, y: f32, w: f32, bottom: f32) {
-        // (the room of the scroll bar, as in the other columns)
-        let w = w - 10.0;
-        let done = self.todo.iter().filter(|i| i.done).count();
-        let mut changed = false;
-        if section(ui, x, y, w, "To-do", (done > 0).then_some("Clear done")) {
-            self.todo.retain(|i| !i.done);
-            changed = true;
-        }
-        let fy = y + 32.0;
-        let (_, enter) = ui.field("tasks-new", rect(x, fy, w - 84.0, 38.0), &mut self.entry, "Add a to-do");
-        let add = ui.button(rect(x + w - 76.0, fy, 76.0, 38.0), "Add", Btn::Primary);
-        if (enter || add) && !self.entry.trim().is_empty() {
-            let id = format!("h{}", chrono::Local::now().timestamp_millis());
-            self.todo.push(Item { id, text: self.entry.trim().to_string(), done: false });
-            self.entry.clear();
-            changed = true;
-        }
-        let list = rect(x, fy + 50.0, w + 10.0, bottom - fy - 50.0);
-        if self.todo.is_empty() {
-            empty(ui, rect(x, list.top, w, 120.0), "Nothing to do", "The To-do widget shows it too");
-        } else {
-            ui.begin_scroll("tasks-todo", list);
-            let mut ly = list.top;
-            // the ones left to do first
-            let mut order: Vec<usize> = (0..self.todo.len()).collect();
-            order.sort_by_key(|i| self.todo[*i].done);
-            let mut remove = None;
-            for i in order {
-                let r = rect(x, ly, w, 42.0);
-                let hover = ui.hovered(r);
-                ui.card(r, 12.0, hover);
-                let it = &mut self.todo[i];
-                if ui.checkbox(rect(x + 14.0, ly, w - 64.0, 42.0), &it.text, it.done) {
-                    it.done = !it.done;
-                    changed = true;
-                }
-                if it.done {
-                    let tw = ui.width(&it.text, 12.5, 500).min(w - 90.0);
-                    ui.fill(rect(x + 37.0, ly + 21.0, tw, 1.0), 0.0, th::MUTED);
-                }
-                if hover && ui.icon_button(rect(r.right - 36.0, ly + 7.0, 28.0, 28.0), "trash", th::SOFT) {
-                    remove = Some(i);
-                }
-                ly += 48.0;
-            }
-            if let Some(i) = remove {
-                self.todo.remove(i);
-                changed = true;
-            }
-            ui.end_scroll("tasks-todo", ly - list.top);
-        }
-        if changed {
-            crate::todo::save(ctx.app, &self.todo);
-            self.todo_at = Some(Instant::now());
         }
     }
 

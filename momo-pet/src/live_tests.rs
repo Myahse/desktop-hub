@@ -439,6 +439,50 @@ fn halfway_he_keeps_his_shape() {
     assert!(long < 1.36 && low > -0.12 && ends < 0.01);
 }
 
+/// (GAITS=dir) His walks, and how he stands about, as pictures: `PART` 0 to 6.
+#[test]
+#[ignore]
+fn gaits_film() {
+    let Ok(out) = std::env::var("GAITS") else { return };
+    crate::live_film::gaits(std::path::Path::new(&out));
+}
+
+/// However he feels: he gets there, no foot slides, and he stands; and standing about he stays where he is.
+#[test]
+fn walks_by_mood() {
+    for m in [Mood::Plain, Mood::Happy, Mood::Proud, Mood::Easy, Mood::Tired, Mood::Sneaky] {
+        for seed in 0..4 {
+            let mut l = Live::new(0.0, 5 + seed * 3);
+            l.feeling(m);
+            let (mut slid, mut at) = (0.0f32, None);
+            for i in 0..60 * 34 {
+                let to = if i < 60 * 17 { 8.0 } else { -3.0 };
+                let was = l.foot;
+                l.update(DT, &Ask { to: Some(to), run: false, look: None });
+                for k in 0..2 {
+                    if was[k].down && l.foot[k].down && l.foot[k].since > DT {
+                        slid = slid.max((l.foot[k].at[0] - was[k].at[0]).hypot(l.foot[k].at[1] - was[k].at[1]));
+                    }
+                }
+                if (l.at[0] - 8.0).abs() < 0.65 && at.is_none() {
+                    at = Some(i as f32 * DT);
+                }
+                assert!(!l.is_down() && l.y > -0.7 && l.y < 0.35 && l.scare.x < 0.9, "{m:?} {i}: y {:.2} scare {:.2}", l.y, l.scare.x);
+            }
+            println!("{m:?}: there after {at:?}, slid {slid:.4}, at {:.2}", l.at[0]);
+            assert!(at.is_some() && (l.at[0] + 3.0).abs() < 0.65 && slid < 0.002 && l.v[0].abs() < 0.4, "{m:?} {seed}: at {:.2}", l.at[0]);
+            l.idles(true);
+            let mut did = std::collections::HashSet::new();
+            for _ in 0..60 * 60 {
+                l.update(DT, &Ask::default());
+                did.insert(l.habit.kind);
+                assert!(!l.is_down() && (l.at[0] + 3.0).abs() < 1.2 && l.scare.x < 0.9, "{m:?} standing: {:.2}", l.at[0]);
+            }
+            assert!(did.len() > 3, "{m:?} only ever did {did:?}");
+        }
+    }
+}
+
 /// (HANDS=dir) Each thing he does with his hands, as pictures: `PART` of `MANY`.
 #[test]
 #[ignore]
@@ -451,16 +495,17 @@ fn hands_film() {
 /// on his feet, also when he is called away, bumped into or picked up in the middle of it.
 #[test]
 fn feelings_come_and_go() {
-    for act in [Act::Love, Act::Angry, Act::Bang] {
+    for act in [Act::Love, Act::Angry, Act::Bang, Act::Draw, Act::Inspect, Act::Peek, Act::Surf] {
         let mut ends = Vec::new();
         for n in 0..16u32 {
             let mut l = Live::new(0.0, 11 + n * 5);
-            let (mut slid, mut left) = (0.0f32, 0.0f32);
+            let (mut slid, mut left, mut calm) = (0.0f32, 0.0f32, 0);
             let cut = [f32::MAX, 1.3, 2.9, 4.1][n as usize % 4];
             for i in 0..60 * 12 {
                 let t = i as f32 * DT - 0.5;
                 let on = t >= 0.0 && t < cut.min(7.4);
-                l.does(if on { act } else { Act::No }, t.max(0.0), None, i % 29 == 0, DT);
+                let aim = matches!(act, Act::Draw | Act::Inspect | Act::Peek).then(|| [1.2 + 0.4 * (t * 1.3).sin(), 1.8 + 0.4 * (t * 1.7).cos()]);
+                l.does(if on { act } else { Act::No }, t.max(0.0), aim, i % 29 == 0, DT);
                 let (was, high) = (l.foot.map(|f| f.at), l.foot.map(|f| f.high));
                 if n % 8 == 5 && i == 108 {
                     l.push([0.9, 0.0], 1.0);
@@ -474,9 +519,11 @@ fn feelings_come_and_go() {
                 if n % 4 == 0 && (t - 5.0).abs() < 0.01 {
                     left = l.chest[2].x + l.hips[1].x * 3.0 + l.head[1].x;
                 }
-                assert!(l.at[0].is_finite() && l.y > -0.65 && l.y < 0.35, "{act:?} {n} {t:.2}: y {:.2}", l.y);
+                // (a small step to stand better is his own affair)
+                calm += i32::from(t > 9.5 && l.on == On::Both && l.v[0].abs() < 0.4);
+                assert!(!(t > 9.5 && l.is_down()) && l.at[0].is_finite() && l.y > -0.65 && l.y < 0.35, "{act:?} {n} {t:.2}: y {:.2}", l.y);
             }
-            assert!(l.on == On::Both && !l.is_down() && l.v[0].abs() < 0.4, "{act:?} {n}: {}", l.say());
+            assert!(calm > 30, "{act:?} {n}: {calm} {}", l.say());
             assert!(slid < 0.02, "{act:?} {n}: a foot slid {slid:.3}");
             if n % 4 == 0 {
                 ends.push(left);
@@ -532,6 +579,14 @@ fn held_he_swings() {
 fn feel_film() {
     let Ok(out) = std::env::var("FEEL") else { return };
     crate::live_film::feel(std::path::Path::new(&out));
+}
+
+/// (DOES=dir) He draws, writes, peeks, looks closely, surfs: `PART` of `MANY`.
+#[test]
+#[ignore]
+fn does_film() {
+    let Ok(out) = std::env::var("DOES") else { return };
+    crate::live_film::does(std::path::Path::new(&out));
 }
 
 /// (TALK=dir) He tells you something: `PART` of `MANY`.

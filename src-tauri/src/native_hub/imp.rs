@@ -756,8 +756,8 @@ fn paint_shell(ui: &mut Ui, shell: &mut Shell, app: &AppHandle, hwnd: HWND, w: f
 
     // Channels, with a highlight that glides to the chosen one.
     ui.text("CHANNELS", rect(22.0, TITLE_H + 14.0, 160.0, 20.0), 10.0, 700, th::MUTED);
-    // 16 channels have to fit the smallest window
-    let row_h = 31.0;
+    // 17 channels have to fit the smallest window
+    let row_h = 29.0;
     let top = TITLE_H + 40.0;
     let active_i = PAGES.iter().position(|(p, _, _)| p == page).unwrap_or(0) as f32;
     let target = top + active_i * (row_h + 2.0);

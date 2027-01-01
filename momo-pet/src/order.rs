@@ -35,8 +35,17 @@ const VERBS: &[&str] = &[
 
 /// Does his model take this for something to do (not talk)?
 pub fn an_order(text: &str) -> bool {
+    ordered(text, 0.6)
+}
+
+/// "Remind me ...": all that follows is what he keeps.
+fn reminds(text: &str) -> bool {
+    ["remind me ", "rappelle moi ", "rappelle-moi "].iter().any(|s| plain(text).starts_with(s))
+}
+
+fn ordered(text: &str, least: f32) -> bool {
     const TALK: &[&str] = &["other", "plan", "notes", "note", "hello", "howareyou", "thanks", "bye", "night", "who", "can", "joke", "time", "date", "love", "insult", "sad", "bored", "weather", "note_done"];
-    crate::deeds::read(text).is_some() || crate::mind::read(text).is_some_and(|r| r.sure >= 0.6 && !TALK.contains(&&*r.want))
+    reminds(text) || crate::deeds::read(text).is_some() || crate::mind::read(text).is_some_and(|r| r.sure >= least && !TALK.contains(&&*r.want))
 }
 
 /// "Close Word and open Excel, then play music": each order by itself. Anything he isn't sure
@@ -46,15 +55,20 @@ pub fn split(text: &str) -> Vec<String> {
     let (raw, low): (Vec<char>, Vec<char>) = (text.chars().collect(), folded(text));
     let said = |a: usize, b: usize| low[a..b].iter().collect::<String>();
     // (what is remembered may hold an "and": "remind me to call Sam and send the report")
-    if crate::mind::read(text).is_some_and(|r| matches!(&*r.want, "remind" | "note" | "plan" | "note_done" | "change_note")) || plain(text).starts_with("remind") || plain(text).starts_with("rappelle") {
+    let low_text = plain(text);
+    let later = [" remind me ", " rappelle moi "].iter().any(|s| low_text.contains(s));
+    if !later && crate::mind::read(text).is_some_and(|r| matches!(&*r.want, "remind" | "note" | "plan" | "note_done" | "change_note")) || low_text.starts_with("remind") || low_text.starts_with("rappelle") {
         return whole;
     }
     const GLUE: &[&str] = &[" and then ", " and also ", " after that ", " et ensuite ", " et apres ", " et puis ", " ensuite ", " puis ", " then ", " and ", " et ", ", ", "; ", ". "];
     let (mut parts, mut from, mut i, mut quoted) = (Vec::new(), 0, 0, false);
+    // ("..., then ...": said as two things; he may be a bit less sure of each)
+    let mut then = false;
     while i < low.len() {
         if matches!(low[i], '"' | '\u{ab}' | '\u{bb}') {
             quoted = !quoted;
         }
+        let kept = || reminds(&raw[from..].iter().collect::<String>());
         let glue = GLUE.iter().find(|g| !quoted && i > from && i + g.len() < low.len() && said(i, i + g.len()) == **g);
         if let Some(g) = glue {
             let mut at = i + g.len();
@@ -63,7 +77,8 @@ pub fn split(text: &str) -> Vec<String> {
                 at += w.len();
             }
             let next: String = low[at..].iter().take_while(|c| c.is_alphanumeric()).collect();
-            if VERBS.contains(&&*next) {
+            if VERBS.contains(&&*next) && !kept() {
+                then |= said(i, at).contains("then ") || said(i, at).contains("puis ") || said(i, at).contains("ensuite ");
                 parts.push(raw[from..i].iter().collect::<String>().trim().to_string());
                 from = at;
                 i = at;
@@ -73,7 +88,7 @@ pub fn split(text: &str) -> Vec<String> {
         i += 1;
     }
     parts.push(raw[from..].iter().collect::<String>().trim().to_string());
-    if (2..=6).contains(&parts.len()) && parts.iter().all(|p| an_order(p)) { parts } else { whole }
+    if (2..=6).contains(&parts.len()) && parts.iter().all(|p| ordered(p, if then { 0.3 } else { 0.6 })) { parts } else { whole }
 }
 
 /// He understood this one: "again" and "same for ..." know it.
@@ -224,6 +239,15 @@ pub fn same_as_missed(order: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_this_then_that() {
+        for q in ["make a folder called Trip on my desktop, then remind me tomorrow at 9 to pack", "create a folder called Trip on my desktop and then remind me tomorrow at 9 to pack"] {
+            let v = split(q);
+            assert_eq!(v.len(), 2, "{q}");
+        }
+        assert_eq!(split("make a folder called Trip, then remind me tomorrow to call Sam and send the report").len(), 2);
+    }
 
     #[test]
     fn several_orders_in_one_sentence() {

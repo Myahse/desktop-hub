@@ -59,6 +59,8 @@ pub struct Choice {
     pub id: &'static str,
     pub icon: char,
     pub label: String,
+    /// a switch: how it stands
+    pub on: Option<bool>,
 }
 
 enum Face {
@@ -188,7 +190,6 @@ pub struct Glass {
 }
 
 const CARD_W: f32 = 300.0;
-const RING: f32 = 330.0;
 const INK: [f32; 3] = [246.0, 244.0, 250.0];
 const QUIET: [f32; 3] = [206.0, 202.0, 216.0];
 /// Momo's fur
@@ -415,6 +416,11 @@ impl Glass {
         self.leaving.get_or_insert_with(Instant::now);
     }
 
+    /// This place on the screen is on it.
+    pub fn on(&self, x: i32, y: i32) -> bool {
+        self.spot(x - self.at.0, y - self.at.1).is_some()
+    }
+
     pub fn gone(&self) -> bool {
         self.leaving.is_some_and(|t| t.elapsed().as_secs_f32() > 0.14)
     }
@@ -603,23 +609,30 @@ impl Glass {
         let Face::Ring(all) = &self.face else { return };
         let all = all.clone();
         let (k, n) = (self.dpi, all.len());
+        let g = grown(n);
         let (cx, cy) = (p.w as f32 / 2.0, p.h as f32 / 2.0);
         let hot = self.hover.as_ref().and_then(|h| all.iter().position(|c| c.id == *h));
         self.pane(p, &|x, y| band((x - cx) / k, (y - cy) / k, n) * k, &|x, y| if hot.is_some() && sector((x - cx) / k, (y - cy) / k, n) == hot { 1.0 } else { 0.0 });
         for (i, c) in all.iter().enumerate() {
             let a = middle(i, n);
-            let (x, y) = (cx + a.sin() * MID * k, cy - a.cos() * MID * k);
+            let (x, y) = (cx + a.sin() * MID * g * k, cy - a.cos() * MID * g * k);
             // a thin line between two of them
             if i > 0 {
                 let b = (middle(i - 1, n) + a) / 2.0;
-                for t in 0..(((OUT - IN - 16.0) * k) as i32) {
-                    let r = (IN + 8.0) * k + t as f32;
+                for t in 0..((((OUT - IN) * g - 16.0) * k) as i32) {
+                    let r = (IN * g + 8.0) * k + t as f32;
                     p.dot(cx + b.sin() * r, cy - b.cos() * r, [255.0; 3], 0.16);
                 }
             }
             let ink = if hot == Some(i) { [255.0; 3] } else { INK };
-            p.words(&c.icon.to_string(), Font::Icon, 19.0, [x - 30.0 * k, y - 22.0 * k, x + 30.0 * k, y + 2.0 * k], ink, 1.0, 1);
-            p.words(&c.label, Font::Small, 11.0, [x - 38.0 * k, y + 2.0 * k, x + 38.0 * k, y + 32.0 * k], ink, 1.0, 1);
+            // (a switch that is off is dim; one that is on has a small light)
+            let a = if c.on == Some(false) { 0.5 } else { 1.0 };
+            p.words(&c.icon.to_string(), Font::Icon, 19.0, [x - 30.0 * k, y - 22.0 * k, x + 30.0 * k, y + 2.0 * k], ink, a, 1);
+            p.words(&c.label, Font::Small, 11.0, [x - 38.0 * k, y + 2.0 * k, x + 38.0 * k, y + 32.0 * k], ink, a, 1);
+            if c.on == Some(true) {
+                let (x, y) = (x + 15.0 * k, y - 20.0 * k);
+                p.fill([x - 3.5 * k, y - 3.5 * k, x + 3.5 * k, y + 3.5 * k], 3.5 * k, FUR, 1.0);
+            }
         }
     }
 
@@ -1044,7 +1057,7 @@ fn height(p: &Part, k: f32) -> f32 {
 
 fn size(f: &Face, k: f32) -> (i32, i32) {
     match f {
-        Face::Ring(_) => ((RING * k) as i32, (RING * k) as i32),
+        Face::Ring(all) => (((OUT * 2.0 * grown(all.len()) + 10.0) * k) as i32, ((OUT * 2.0 * grown(all.len()) + 10.0) * k) as i32),
         Face::Clock(_) => ((150.0 * k) as i32, (56.0 * k) as i32),
         Face::Pill(q) if q.typing.is_some() || q.quiet => ((PILL_W * k) as i32, (PILL_H * k) as i32),
         Face::Pill(q) if q.dots.is_some() => (((104.0 + if q.words.is_empty() { 0.0 } else { 60.0 }) * k) as i32, (PILL_H * k) as i32),
@@ -1079,6 +1092,11 @@ const IN: f32 = 84.0;
 const OUT: f32 = 160.0;
 const MID: f32 = 122.0;
 
+/// many choices need a larger ring (the letters stay as they are)
+fn grown(n: usize) -> f32 {
+    if n > 5 { 1.22 } else { 1.0 }
+}
+
 /// how far it goes round on each side, from the top
 fn reach(n: usize) -> f32 {
     (n as f32 * 0.34).min(1.95)
@@ -1098,6 +1116,11 @@ fn sector(x: f32, y: f32, n: usize) -> Option<usize> {
 
 /// Distance to the ring's edge (less than 0: on it), with round ends.
 fn band(x: f32, y: f32, n: usize) -> f32 {
+    let g = grown(n);
+    small_band(x / g, y / g, n) * g
+}
+
+fn small_band(x: f32, y: f32, n: usize) -> f32 {
     let half = (OUT - IN) / 2.0;
     // (the ends are round: they stand back by as much)
     let stop = reach(n) - (half - 14.0) / MID;

@@ -58,6 +58,8 @@ shrinking into their icon.
 - **Wallpapers**: a picture, or a folder that changes every hour (Hub → Settings, or the
   Wallpaper widget); your old one is always kept. Photo and slideshow widgets take pictures
   straight from File Explorer.
+- **Goals**: a window for this year's goals, with steps, a month or something to count, next to your
+  to-do list; one click turns a to-do into a goal. Open it from the tray menu, or type "goals" in the search.
 - **Looks**: save your taskbar style, widgets and wallpaper as one `.dhlook` file to keep or
   share, or pick a ready-made one (Midnight, Frost, Sakura, Ocean, Desert).
 - **Your way**: Hub → Settings has every shortcut (change or turn off), the taskbar's screen
@@ -120,6 +122,10 @@ They also play inside the app in front: up its buttons and panels ("climb the ap
 sides ("play squash"), down its edge, and around the one button nobody may touch. For that Momo asks Windows only
 where the parts of the window are, never what they say, and nothing inside a page or a document. They click
 nothing, and leave as soon as you type, reach for them or move the window. "Stay out of my apps" turns it off.
+On their own, each of them draws on the glass between you and him, writes you a question ("Dance?": click it for yes),
+peeks round the edge of a window, or looks at an app through a magnifying glass. The glass only makes bigger what is on the
+screen; nothing is read or kept. When Momo really reads Wikipedia, he rides off on a little board. Try "draw me a rocket",
+"write hello on the screen", "look inside this app" or "tell Kiko to peek". His walk changes with his mood.
 
 **Let him out**
 
@@ -130,7 +136,7 @@ nothing, and leave as soon as you type, reach for them or move the window. "Stay
 4. Click **Let them out** on the widget. Click **Put away** to send him back.
 
 Once out, he comes back by himself whenever desktop mode starts. Right-click him for his
-menu (change his look, his moves, hide and seek, nap, guitar, about him…). While you play a game he
+wheel (change his look, his moves, hide and seek, nap, guitar, about him…). While you play a game he
 tucks himself away.
 
 **He has a brain of his own.** A small model made and trained just for him, in English and
@@ -141,8 +147,8 @@ WhatsApp, shows it to you, and sends it only after your yes. "Email Sam that I'm
 me to call Sam tomorrow at 6", "close Word and open Spotify", "why is my PC slow?". He follows up
 ("now zip it", "same for notes.txt") and learns your own words ("when I say cinema, open Netflix").
 
-He can answer out loud, with a mouth that follows his words: right-click him, **Momo talks out loud**. **Get Momo's
-natural voice (130 MB)** in the same menu gives him a voice of his own, in English and French. It's computer-made, on
+He can answer out loud, with a mouth that follows his words: right-click him, **Settings**, **Talks out loud**. **Get his
+voice (130 MB)** in the same place gives him a voice of his own, in English and French. It's computer-made, on
 your own PC: once it's there it needs no internet, and it leaves the memory again when he's quiet. (The voice is
 [Supertonic 3](https://huggingface.co/Supertone/supertonic-3), OpenRAIL-M licence, run by
 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), Apache 2.0.)

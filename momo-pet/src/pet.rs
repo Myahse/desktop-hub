@@ -737,11 +737,41 @@ impl Pet {
         self.start_walk(target, run, chase);
     }
 
+    /// How he goes this time: tired, after something, to the music, or as it suits him.
+    fn feels_like(&mut self, chase: bool) -> crate::live::Mood {
+        use crate::live::Mood;
+        // (you are waiting, or he has his hands full)
+        if self.busy || self.carries || self.pushes {
+            return Mood::Plain;
+        }
+        if chase {
+            return Mood::Sneaky;
+        }
+        if self.energy < 0.25 {
+            return Mood::Tired;
+        }
+        if self.music_on {
+            return if self.chance(0.75) { Mood::Happy } else { Mood::Proud };
+        }
+        let p = self.soul.playful;
+        if self.chance(0.16 + 0.24 * p) {
+            Mood::Happy
+        } else if self.chance(0.18) {
+            Mood::Proud
+        } else if self.chance(0.38) {
+            Mood::Easy
+        } else {
+            Mood::Plain
+        }
+    }
+
     fn start_walk(&mut self, target: f32, run: bool, chase: bool) {
         self.asleep = false;
         self.queue.clear();
         self.facing = if target < self.x { -1.0 } else { 1.0 };
         self.mode = Mode::Walk { target, run, chase };
+        let m = self.feels_like(chase);
+        self.live.feeling(m);
         self.set_anim(if run { "run" } else { "walk" });
     }
 
@@ -1796,7 +1826,7 @@ impl Pet {
 
     fn act(&self) -> Act {
         if self.mode != Mode::Seq {
-            return Act::No;
+            return if self.mode == Mode::Ride && self.anim_name() == "surf" { Act::Surf } else { Act::No };
         }
         match self.anim_name() {
             "wave" => Act::Wave,
@@ -1814,11 +1844,20 @@ impl Pet {
             "love" => Act::Love,
             "angry" => Act::Angry,
             "headbang" => Act::Bang,
+            "draw" => Act::Draw,
+            "inspect" => Act::Inspect,
+            "peek" => Act::Peek,
+            "surf" => Act::Surf,
             "speak" => Act::Talk,
             "attend" | "idle" | "blink" | "watch_l" | "watch_r" | "look_around" if self.say.is_some() => Act::Talk,
             "attend" => Act::Attend,
             _ => Act::No,
         }
+    }
+
+    /// One of his own units, on the screen.
+    pub fn unit(&self) -> f32 {
+        self.px
     }
 
     /// What his hand goes to, for a moment.
@@ -2408,11 +2447,12 @@ impl Pet {
             Mode::Walk { .. } | Mode::Crouch { .. } | Mode::Climb { .. } | Mode::Hang { .. } => true,
             Mode::Fall => matches!(self.fall, FallKind::Air | FallKind::Leap),
             Mode::Held => true,
-            Mode::Hide { .. } | Mode::Ride => false,
+            Mode::Ride => self.anim_name() == "surf",
+            Mode::Hide { .. } => false,
             Mode::Seq => match self.anim_name() {
                 _ if self.lives && self.live.is_down() => true,
                 "walk" => self.scene,
-                "wave" | "cheer" | "dance" | "pat" | "give" | "carry" | "catch" | "throw" | "shove" | "knock" | "embrace" | "haul" | "speak" | "attend" | "love" | "angry" | "headbang" => true,
+                "wave" | "cheer" | "dance" | "pat" | "give" | "carry" | "catch" | "throw" | "shove" | "knock" | "embrace" | "haul" | "speak" | "attend" | "love" | "angry" | "headbang" | "draw" | "inspect" | "peek" | "surf" => true,
                 "rise" | "settle" | "land" | "land_hard" | "bump" | "trip" | "teeter" => true,
                 // (to music and when he talks he moves with it)
                 "idle" | "blink" | "watch_l" | "watch_r" | "look_around" => self.carries || self.say.is_some() || music < 0.3 || self.asleep,
@@ -2533,8 +2573,12 @@ impl Pet {
             self.aim = (self.wall_at, self.clock + 0.1);
             self.sees = (self.wall_at, self.clock + 0.3);
         }
+        if matches!(act, Act::Draw | Act::Inspect) && self.clock < self.aim.1 {
+            self.sees = (self.aim.0, self.clock + 0.3);
+        }
         let aim = if self.clock < self.aim.1 { Some(self.aim.0) } else { (act == Act::Wave && self.clock < self.sees.1).then_some(self.sees.0) };
         self.live.says(self.say);
+        self.live.idles(self.mode == Mode::Seq && !self.busy && self.goal.is_none() && self.want.is_none() && self.say.is_none() && matches!(self.anim_name(), "idle" | "blink"));
         self.live.does(act, self.t, aim.map(|a| at(a.0, a.1)), w.beat && w.music > 0.3, dt);
         self.live.update(dt, &ask);
         if self.on.is_some() {

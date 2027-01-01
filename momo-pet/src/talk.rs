@@ -18,6 +18,10 @@ pub fn french(text: &str) -> bool {
         "hey", "good", "morning", "night", "tomorrow", "tonight", "today", "put", "move", "open", "copy", "rename", "delete", "find", "show", "make", "create", "remind", "remember", "call", "tell", "joke", "time", "music", "song", "play", "next", "stop", "folder", "file", "help", "up", "down", "from", "at", "love", "be", "have", "set", "lock",
     ];
     let low = plain(text);
+    // ("who wrote Les Misérables": the name of a thing is no language)
+    if matches!(low.split(' ').next().unwrap_or(""), "who" | "what" | "whats" | "which" | "when" | "where" | "how" | "why" | "should" | "does" | "translate" | "explain") {
+        return false;
+    }
     let score = |v: &[&str]| low.split(' ').filter(|w| v.contains(w)).count();
     let accents = text.to_lowercase().chars().filter(|c| "éèêàâçùûîôœ".contains(*c)).count().min(2);
     score(F) + accents > score(E)
@@ -401,6 +405,10 @@ fn more_sums(low: &str) -> Option<f64> {
             // ("20% off 50", "50 with 20% off")
             let first = low.find(['%']).or(low.find("percent")).or(low.find("pour cent")).is_some_and(|p| low[..p].split_whitespace().filter(|w| w.starts_with(|c: char| c.is_ascii_digit() || c == '$')).count() == 1);
             let (off, of) = if first { (a, b) } else { (b, a) };
+            // ("80 after 20% off: what was it before?" goes the other way)
+            if has(&["before", "original", "initial", "avant", "d'origine"]) {
+                return (off < 100.0).then(|| of / (1.0 - off / 100.0));
+            }
             Some(of * (1.0 - off / 100.0))
         }
         _ => None,

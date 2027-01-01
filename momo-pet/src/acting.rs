@@ -1567,6 +1567,7 @@ impl Actor {
                 "love" => HEART,
                 "angry" => ANGRY,
                 "headbang" => SQUINT,
+                _ if l.mien() > 0 => l.mien(),
                 _ if self.mouth.done() => ARC,
                 _ => OPEN,
             };
@@ -1953,6 +1954,14 @@ impl Actor {
         }).fold(if self.mouth.there() { self.mouth.moved() * px * 1.6 } else { 0.0 }, f32::max)
     }
 
+    /// Where his paws are, from where he stands, in his own units: what he holds is there.
+    pub fn paws(&self) -> [[f32; 2]; 2] {
+        self.rig.arm.map(|[_, fa, hand]| {
+            let (e, w) = (self.rig.at[fa], self.rig.at[hand]);
+            self.fig.seen(&self.body, fa, [0, 1, 2].map(|i| w[i] + (w[i] - e[i]) * 0.35))
+        })
+    }
+
     #[cfg(test)]
     pub fn rig(&self) -> &Rig {
         &self.rig
@@ -1963,7 +1972,8 @@ impl Actor {
         let mut body = std::mem::take(&mut self.body);
         l.pose(&self.rig, &mut body);
         self.body = body;
-        let shape = SHAPE[[OPEN, DOT, SQUINT, SPIRAL, LINE][l.face() as usize] as usize];
+        let own = if l.mien() > 0 { l.mien() } else { OPEN };
+        let shape = SHAPE[[own, DOT, SQUINT, SPIRAL, LINE][l.face() as usize] as usize];
         self.with.clear();
         self.with.extend(shape);
         self.draw(canvas, at, tall, false, 0.0);

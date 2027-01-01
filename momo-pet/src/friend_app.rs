@@ -593,6 +593,15 @@ unsafe fn parts(h: HWND) -> Option<Vec<[f32; 4]>> {
     Some(out)
 }
 
+/// The app window that lies on top: which, where, and whether it fills the whole screen (a film, a talk).
+pub fn in_front(floor: &Ground) -> Option<(isize, [f32; 4], bool)> {
+    unsafe {
+        let h = front(floor)?;
+        let r = frame(h);
+        Some((h.0 as isize, [r.left as f32, r.top as f32, r.right as f32, r.bottom as f32], crate::eyes::fullscreen(h)))
+    }
+}
+
 /// The window is still there, on top, and hasn't moved.
 pub fn same(room: &Room, floor: &Ground) -> bool {
     unsafe {

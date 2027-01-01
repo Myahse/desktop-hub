@@ -29,7 +29,7 @@ pub(super) struct Walk {
     pub rests: f32,
 }
 
-const READY: f32 = 0.13;
+const READY: f32 = 0.17;
 
 /// The poses every walk is made of, and how high he is in each: his heel touches the ground, he sinks
 /// onto that leg, goes over it, is at his highest, and drops onto the next.
@@ -67,8 +67,11 @@ impl Live {
     }
 
     /// One step takes this long, at this speed.
-    fn beat(v: f32) -> f32 {
-        0.44 - 0.03 * (v.abs() / WALK).min(1.0) - 0.05 * ((v.abs() - WALK) / 1.2).clamp(0.0, 1.0)
+    fn beat(&self, v: f32) -> f32 {
+        // (the last steps of a slow walk are not slower still)
+        let slow = if self.walk.halt.is_some() { self.gait.beat.min(1.15) } else { self.gait.beat };
+        let v = v.abs() / self.gait.speed;
+        (0.44 - 0.03 * (v / WALK).min(1.0) - 0.05 * ((v - WALK) / 1.2).clamp(0.0, 1.0)) * slow
     }
 
     pub(super) fn stroll(&mut self, dt: f32, ask: &Ask, go: f32, gaze: V2) {
@@ -102,7 +105,7 @@ impl Live {
             w.pace = Spring { x: self.v[0], v: 0.0 };
             self.want[0] = 0.0;
         } else {
-            let top = if ask.run { RUN } else { WALK };
+            let top = if ask.run { RUN } else { WALK * self.gait.speed };
             w.wait = (w.wait - dt).max(0.0);
             w.pace.to(if self.turns { 0.0 } else if w.wait > 0.0 { -0.35 * go.signum() } else { go.signum() * top }, if ask.run { 0.95 } else { 0.85 }, 1.0, dt);
             self.v[0] = w.pace.x;
@@ -110,7 +113,7 @@ impl Live {
         }
         self.want[1] = 0.0;
         let v = self.v[0];
-        let pace = (v.abs() / WALK).min(1.0);
+        let pace = (v.abs() / (WALK * self.gait.speed)).min(1.0);
 
         // ---- his feet, one after the other
         self.walk = w;
@@ -143,6 +146,10 @@ impl Live {
                         self.walk.halt = None;
                         self.want = [0.0; 2];
                         self.rest = (self.rest.0 * 0.4, self.clock + 1.5);
+                        // (he stands; the rest of him goes on a little, and comes back)
+                        self.vy -= 0.55;
+                        self.chest[0].v += 1.1;
+                        self.head[0].v += 1.3;
                     } else {
                         fresh = Some(k);
                     }
@@ -154,7 +161,7 @@ impl Live {
             // (off he goes with a quick little step, and falls into his stride)
             let first = self.on == On::Both;
             self.lift(k, 1.0);
-            let whole = if first { 0.27 } else { Self::beat(v).min(0.32 + 0.05 * v.abs()) };
+            let whole = if first { 0.27 } else { self.beat(v).min((0.32 + 0.05 * v.abs() / self.gait.speed) * self.gait.beat) };
             self.foot[k].whole = whole * (1.0 + 0.02 * self.quirk);
             self.on = On::One(1 - k);
             self.t = 0.0;
@@ -170,8 +177,8 @@ impl Live {
         // (looked up a little ahead, as his weight comes after)
         let whole = if let On::One(k) = self.on { self.foot[1 - k].whole.max(0.05) } else { 1.0 };
         let bob = if side == 0.0 { 0.0 } else { keys(&BOB, q + 0.036 / whole) };
-        self.walk.dip.to(if self.walk.wait > 0.0 { -0.16 } else { 0.0 }, 3.2, 0.9, dt);
-        let goal = -0.03 + (0.02 + 0.095 * pace) * bob + self.walk.dip.x;
+        self.walk.dip.to(if self.walk.wait > 0.0 { -0.21 } else { 0.0 }, 3.2, 0.9, dt);
+        let goal = -0.03 - self.gait.low * pace + (0.02 + 0.095 * pace * self.gait.bounce) * bob - 0.07 * self.gait.sink * pace * (-bob).max(0.0) + self.walk.dip.x;
         let o = 2.0 * PI * 7.0;
         // (gently, when he comes into it out of something else)
         self.vy += (o * o * (goal - self.y) - 1.6 * o * self.vy).clamp(-70.0, 70.0) * dt;
@@ -191,7 +198,7 @@ impl Live {
                 f.since += dt;
                 // the heel first, then flat, and off over the toes
                 let past = dot(plus(self.at, f.at, -1.0), ways(f.yaw).0);
-                let roll = if self.on == On::Both { 0.0 } else { ((past - 0.06) * 1.9).clamp(0.0, 0.75) };
+                let roll = if self.on == On::Both { 0.0 } else { ((past - 0.06) * 1.9).clamp(0.0, 0.75).max(0.50 * self.gait.tip * pace) };
                 f.pitch += (roll - f.pitch) * (1.0 - (-dt / if f.pitch < 0.0 { 0.028 } else { 0.035 }).exp());
             } else {
                 f.gone += dt;
@@ -206,7 +213,7 @@ impl Live {
                     let ahead = self.walk.pace.x + self.walk.pace.v * 0.5 * r;
                     // (the first step is a small one)
                     let ahead = ahead.clamp(self.v[0] - 0.8, self.v[0] + 0.8);
-                    [self.at[0] + ahead * r + lf[0] * s * wide + (ahead * Self::beat(ahead) * 0.56).clamp(-0.68, 0.68), lf[1] * s * wide]
+                    [self.at[0] + ahead * r + lf[0] * s * wide + (ahead * self.beat(ahead) * 0.56).clamp(-0.68, 0.68), lf[1] * s * wide]
                 };
                 let left = r.max(0.03);
                 // it keeps its speed until the heel hits the ground: slowing down before looks weightless
@@ -222,10 +229,10 @@ impl Live {
                 let q = (f.gone / f.whole.max(0.05)).clamp(0.0, 1.0);
                 let yaw = if self.walk.halt.is_some() { self.away } else { self.yaw.x };
                 f.yaw += wrap(yaw + s * 0.10 - f.yaw) * (1.0 - (-dt / (0.28 * f.whole)).exp());
-                let h = (0.13 + 0.13 * pace) * (1.0 + 0.08 * self.quirk) * (PI * ((q - 0.08) / 0.92).max(0.0).powf(0.85)).sin().max(0.0);
+                let h = (0.13 + 0.13 * pace) * (1.0 + 0.08 * self.quirk) * self.gait.knee * (PI * ((q - 0.08) / 0.92).max(0.0).powf(0.85)).sin().max(0.0);
                 f.high += (h - f.high) * (1.0 - (-dt / 0.014).exp());
                 let ahead = v * fw[0];
-                let (kick, toes) = (0.25 + 0.75 * pace, -0.12 - 0.48 * (ahead / 1.5).clamp(0.0, 1.0));
+                let (kick, toes) = (0.25 + 0.75 * pace, (-0.12 - 0.48 * (ahead / (1.5 * self.gait.speed)).clamp(0.0, 1.0)) * (1.0 - self.gait.tip) + 0.45 * self.gait.tip);
                 f.pitch = if q < 0.30 { f.left + (kick - f.left) * ease(q / 0.30) } else { kick + (toes - kick) * ease((q - 0.30) / 0.46) };
             }
             self.foot[k] = f;

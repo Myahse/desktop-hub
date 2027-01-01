@@ -9,6 +9,7 @@ mod connect;
 mod events;
 pub mod games;
 mod games_looks;
+pub mod goals;
 mod learn;
 mod mail;
 pub mod music;
@@ -16,6 +17,7 @@ mod news;
 mod notes;
 pub mod settings;
 pub mod tasks;
+mod todo_list;
 mod welcome;
 mod topics;
 mod youtube;
@@ -34,6 +36,7 @@ pub enum Page {
     Mail,
     Notes,
     Tasks,
+    Goals,
     Music,
     Games,
     Learn,
@@ -45,7 +48,7 @@ pub enum Page {
     Welcome,
 }
 
-pub const PAGES: [(Page, &str, &str); 16] = [
+pub const PAGES: [(Page, &str, &str); 17] = [
     (Page::Brief, "Brief", "brief"),
     (Page::News, "News", "news"),
     (Page::Topics, "Topics", "hash"),
@@ -53,6 +56,7 @@ pub const PAGES: [(Page, &str, &str); 16] = [
     (Page::Mail, "Mail", "mail"),
     (Page::Notes, "Notes", "note"),
     (Page::Tasks, "Tasks", "tasks"),
+    (Page::Goals, "Goals", "goal"),
     (Page::Music, "Music", "music"),
     (Page::Games, "Games", "gamepad"),
     (Page::Learn, "Learn", "learn"),
@@ -75,6 +79,7 @@ impl Page {
             Page::Music => Some(&super::own_window::MUSIC),
             Page::Games => Some(&super::own_window::GAMES),
             Page::Tasks => Some(&super::own_window::TASKS),
+            Page::Goals => Some(&super::own_window::GOALS),
             Page::Code => Some(&super::own_window::CODE),
             _ => None,
         }
@@ -163,7 +168,7 @@ impl Pages {
             Page::Mail => self.mail.paint(ui, ctx),
             Page::Notes => self.notes.paint(ui, ctx),
             // their own windows (`own_window`)
-            Page::Music | Page::Games | Page::Tasks | Page::Code => {}
+            Page::Music | Page::Games | Page::Tasks | Page::Goals | Page::Code => {}
             Page::Learn => self.learn.paint(ui, ctx),
             Page::Events => self.events.paint(ui, ctx),
             Page::Ambient => self.ambient.paint(ui, ctx),

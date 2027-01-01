@@ -71,6 +71,7 @@ fn body(name: &str) -> Option<&'static str> {
         "external" => r#"<path d="M13.5 5.5h5v5M18.5 5.5 11 13M17 14v4a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 5 18V8.5A1.5 1.5 0 0 1 6.5 7h4"/>"#,
         "edit" => r#"<path d="M5 19l1-4L15.5 5.5a2.1 2.1 0 0 1 3 3L9 18l-4 1ZM14 7l3 3"/>"#,
         "check" => r#"<path d="M5 12.5 10 17.5 19 7"/>"#,
+        "goal" => r#"<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="0.8"/>"#,
         "clock-sm" => r#"<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>"#,
         "search" => r#"<circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/>"#,
         "gamepad" => r#"<path d="M8 7.5h8a5 5 0 0 1 4.9 4l.7 3.6a2.4 2.4 0 0 1-4.2 1.9L15.5 15h-7l-1.9 2a2.4 2.4 0 0 1-4.2-1.9l.7-3.6A5 5 0 0 1 8 7.5z"/><path d="M8.5 10v3M7 11.5h3M15.5 10.5v.01M17 12.5v.01"/>"#,

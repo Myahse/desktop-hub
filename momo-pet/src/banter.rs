@@ -905,7 +905,7 @@ fn say(asked: &str, _fr: bool, short: bool, extra: &str) -> Option<String> {
     };
     // (the bigger brain remembers the talk: "who is coming again?")
     let strong = writer::strong();
-    if world && names_or_numbers(&low) && !(strong && going()) {
+    if world && names_or_numbers(&low) && !strong {
         return look_up(if fr { "L\u{e0}, je ne ferais que deviner, et je me trompe vite sur les noms et les dates. Je regarde sur internet ?" } else { "I'd only be guessing, and I get names and dates wrong. Shall I look it up on the web?" }.into());
     }
     let mut said = SAID.lock().map(|s| s.clone()).unwrap_or_default();
@@ -937,6 +937,18 @@ fn say(asked: &str, _fr: bool, short: bool, extra: &str) -> Option<String> {
     }
     // the bigger brain follows a whole talk and may explain: no examples to copy, room to answer
     if strong {
+        // what can be right or wrong he works out first, and looks at it again
+        if !short && (world || explains(&low) || needs_thought(&low) || puzzle(asked)) {
+            if let Some((s, sure)) = deeply(&turns, fr, extra) {
+                if let Ok(mut l) = LAST.lock() {
+                    *l = Some(Instant::now());
+                }
+                if world && !sure && names_or_numbers(&low) {
+                    return look_up(s + if fr { "\nMais je n'en suis pas s\u{fb}r. Je regarde sur internet ?" } else { "\nI'm not sure of it, though. Shall I look it up on the web?" });
+                }
+                return Some(s);
+            }
+        }
         // (between friends he is himself, and short; how and why get a proper answer)
         let between = !about_tools(asked) && !longer(&low) && !world && !explains(&low);
         if let Some(s) = between.then(|| friendly(&turns, fr, extra)).flatten() {
@@ -1038,7 +1050,7 @@ fn pries(s: &str) -> bool {
     let w: Vec<&str> = low.split_whitespace().collect();
     let sees = |x: &str| matches!(x, "look" | "looked" | "looking" | "read" | "reading" | "watch" | "watched" | "watching" | "saw" | "see" | "seen" | "checked" | "browse" | "browsing" | "regarde" | "regardais" | "regarder" | "lis" | "lu" | "lire" | "vu" | "vois" | "voir" | "surveille" | "fouille");
     let yours = |x: &str| matches!(x, "photos" | "photo" | "pictures" | "messages" | "message" | "mails" | "mail" | "emails" | "chats" | "files" | "documents" | "passwords" | "conversations" | "fichiers" | "mots");
-    w.iter().enumerate().any(|(i, x)| sees(x) && w[i + 1..].iter().take(4).any(|x| yours(x))) || [" always watching you", " watch you sleep", " te surveille", " t espionne", " spy on "].iter().any(|x| low.contains(x))
+    w.iter().enumerate().any(|(i, x)| sees(x) && w[i + 1..].iter().take(4).any(|x| yours(x))) || [" always watching you", " watch you sleep", " te surveille", " t espionne", " spy on ", " i watched you ", " i saw you ", " i saw the ", " je t ai vu", " je t ai regarde"].iter().any(|x| low.contains(x))
 }
 
 /// The bigger brain between friends: Momo himself, in a line or two, with the whole talk in mind.
@@ -1100,6 +1112,61 @@ fn unasked(s: &str) -> String {
     }
 }
 
+/// A choice, a plan, a puzzle, something to write: worth thinking about before he speaks.
+fn needs_thought(low: &str) -> bool {
+    let w: Vec<&str> = low.split_whitespace().collect();
+    let has = |v: &[&str]| w.iter().any(|x| v.contains(x));
+    let digits = w.iter().any(|x| x.starts_with(|c: char| c.is_ascii_digit()));
+    w.len() > 3 && (has(&["plan", "programme", "better", "mieux", "bigger", "older", "younger", "heavier", "faster", "cheaper", "versus", "vs", "slow", "lent", "broken", "should", "devrais", "dois", "write", "ecris", "redige", "rewrite", "letter", "lettre", "left", "reste", "average", "moyenne", "youngest", "oldest", "first", "abord"])
+        || digits && has(&["how", "if", "combien", "si", "costs", "coute", "times", "fois", "each", "chacun", "minutes", "hours", "heures", "percent", "many", "much"]))
+}
+
+/// A question that only looks like an order, or asks what he can't know: his models would mix it up.
+pub fn puzzle(asked: &str) -> bool {
+    let low = plain(asked);
+    let w: Vec<&str> = low.split_whitespace().collect();
+    let number = w.iter().filter(|x| x.starts_with(|c: char| c.is_ascii_digit())).count();
+    let has = |v: &[&str]| v.iter().any(|s| low.contains(s));
+    has(&["difference between", "what s the difference", "difference entre"])
+        || number > 0 && ["when does it arrive", "when do i arrive", "when will it arrive", "when do we arrive", "what time does it arrive", "what time do i arrive", "how long does it take", "j arrive a quelle heure", "il arrive a quelle heure", "arrive quand"].iter().any(|s| low.ends_with(s))
+        || number > 1 && has(&["which is", "what is", "what s", "lequel", "quel"]) && has(&["bigger", "greater", "larger", "smaller", "plus grand", "plus petit"])
+        || w.len() > 4 && ["should i ", "should we ", "est ce que je devrais ", "je devrais "].iter().any(|s| low.starts_with(s)) && has(&[" or ", " ou "])
+        || my_past(&low)
+}
+
+/// "What did I eat yesterday?": only you know, unless you told him.
+fn my_past(low: &str) -> bool {
+    ["what did i ", "where did i ", "when did i ", "who did i ", "qu est ce que j ai ", "ou est ce que j ai ", "quand est ce que j ai ", "j ai mange quoi ", "j ai fait quoi "].iter().any(|s| low.starts_with(s))
+}
+
+/// He thinks first: what is asked, the steps, and the same again another way; only what comes after is
+/// said. And is he sure of it?
+fn deeply(turns: &[(bool, String)], fr: bool, extra: &str) -> Option<(String, bool)> {
+    let system = who_he_is(fr, false, false).replacen("Use 1 or 2 short sentences, as in a small chat bubble; more only when they ask for a story, a list or an explanation. ", "", 1)
+        + "For this message you think before you speak. Write exactly three parts:
+THINK: at most 8 short lines, only for yourself. What exactly is asked, and is there a trap in it? Then the steps with every number written out, or the facts you know. Then check the result another way; if it does not fit, work it out again.
+SURE: yes or no. No, if a name, a date or a number in your answer may be wrong, or if nobody can know it. About their own day or life you know only what they told you: if it is not in this chat, say that you do not know it and never invent it.
+SAY: what you tell your friend. The answer itself first, right and concrete, then only what helps to understand it. At most 4 short sentences; up to 10 for a plan, a letter or a story. If they ask for a text to send, give that text itself, ready to copy, from them and not from you. If a question makes no sense or has no answer, say so kindly. Warm and plain, no cat jokes in a serious answer, no remarks about yourself, nothing that is not needed, and no question at the end. Check every small detail you add, or leave it out. "
+        + extra
+        + if fr { " La partie SAY en fran\u{e7}ais naturel, en tutoyant." } else { " The SAY part in English." };
+    let from = turns.len().saturating_sub(9);
+    let from = from + turns[from..].iter().position(|t| t.0)?;
+    let raw = writer::talk(&system, &turns[from..], 640, 0.3).ok()?;
+    let (sure, said) = parts(&raw)?;
+    let s = unasked(&clean(&said, 12)?);
+    let again = turns.iter().rev().filter(|t| !t.0).take(2).any(|t| plain(&t.1) == plain(&s));
+    (!again && !parrots(&s)).then_some((s, sure))
+}
+
+/// What he says of it all, and how sure he is.
+fn parts(raw: &str) -> Option<(bool, String)> {
+    let raw = raw.replace('*', "");
+    let i = raw.rfind("\nSAY:").map(|i| i + 5).or_else(|| raw.strip_prefix("SAY:").map(|_| 4))?;
+    let sure = !raw[..i].lines().rev().find_map(|l| l.trim().strip_prefix("SURE:").map(|s| plain(s).starts_with("no"))).unwrap_or(false);
+    let said = raw[i..].trim();
+    (!said.is_empty()).then(|| (sure, said.to_string()))
+}
+
 /// What the bigger brain says (the small one's rules would only make it silly).
 fn freely(turns: &[(bool, String)], fr: bool, short: bool, long: bool, extra: &str) -> Option<String> {
     let system = who_he_is(fr, short, false).replacen("Use 1 or 2 short sentences, as in a small chat bubble; more only when they ask for a story, a list or an explanation. ", "It is a small chat bubble: 1 to 3 sentences for small talk, up to 6 when they ask how, why, what something is, or for a story, a plan or ideas. ", 1)
@@ -1129,6 +1196,26 @@ mod tests {
     fn he_does_not_pry() {
         assert!(pries("Parfois, je regarde tes photos et je pense a toi.") && pries("I read your messages all day.") && pries("I'm always watching you."));
         assert!(!pries("I watch the cursor dance.") && !pries("Je regarde les gens passer.") && !pries("Which film did you see?"));
+    }
+
+    #[test]
+    fn he_says_only_the_last_part() {
+        assert_eq!(parts("THINK: 3*4=12\nSURE: yes\nSAY: It's 12."), Some((true, "It's 12.".into())));
+        assert_eq!(parts("**THINK:** who\n**SURE:** No\n**SAY:** Hm.\nMaybe"), Some((false, "Hm.\nMaybe".into())));
+        assert_eq!(parts("THINK: it goes on and on"), None);
+        for q in ["if i have 3 boxes with 4 bags each how many bags", "should i learn python or javascript first", "write me a message to my teacher"] {
+            assert!(needs_thought(q), "{q}");
+        }
+        for q in ["which is bigger, 9.11 or 9.9?", "what's the difference between ram and storage?", "should i learn python or javascript first?", "a train leaves at 22:50 and takes 3 h 25, when does it arrive?", "what did i eat yesterday?", "j'ai mangé quoi hier ?"] {
+            assert!(puzzle(q), "{q}");
+        }
+        for q in ["find the bigger of my 2 pdf files", "open my notes", "what did sam say", "move 3 files to Documents"] {
+            assert!(!puzzle(q), "{q}");
+        }
+        assert!(pries("I watched you open the fridge door, and I saw the pizza box."));
+        for q in ["i m so tired today", "my cat broke my cup", "tell me something funny", "first day at school today"] {
+            assert!(!needs_thought(q) || q.starts_with("first"), "{q}");
+        }
     }
 
     #[test]

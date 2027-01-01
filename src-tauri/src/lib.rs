@@ -76,6 +76,7 @@ mod lyric_screen;
 mod lyric_styles;
 mod recent;
 mod song_search;
+mod goals;
 mod todo;
 mod pet;
 mod screen_rec;
@@ -144,6 +145,7 @@ pub fn run() {
             let music_i = MenuItem::with_id(app, "music", "Music", true, None::<&str>)?;
             let games_i = MenuItem::with_id(app, "games", "Games", true, None::<&str>)?;
             let tasks_i = MenuItem::with_id(app, "tasks", "Tasks", true, None::<&str>)?;
+            let goals_i = MenuItem::with_id(app, "goals", "Goals", true, None::<&str>)?;
             let code_i = MenuItem::with_id(app, "code", "Code", true, None::<&str>)?;
             let pin_i = MenuItem::with_id(app, "pin", "Show desktop", true, None::<&str>)?;
             let hide_i = MenuItem::with_id(app, "hide", "Hide Hub", true, None::<&str>)?;
@@ -162,6 +164,7 @@ pub fn run() {
                 &music_i,
                 &games_i,
                 &tasks_i,
+                &goals_i,
                 &code_i,
                 &pin_i,
                 &hide_i,
@@ -182,6 +185,7 @@ pub fn run() {
                     "music" => native_hub::open_music(app),
                     "games" => native_hub::open_games(app),
                     "tasks" => native_hub::open_tasks(app),
+                    "goals" => native_hub::open_goals(app),
                     "code" => native_hub::open_code(app),
                     // Desktop-layer work can create windows and wait on them; inside a
                     // menu handler that would block (or deadlock) the main thread.

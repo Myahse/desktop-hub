@@ -501,6 +501,22 @@ impl Figure {
     }
 
     /// Where a point fixed to a bone was last drawn, on the canvas.
+    /// Where a place on this bone is with these turns (each one only its own), drawn or not.
+    pub fn place(&self, turns: &[Turn], bone: usize, p: V) -> V {
+        let (mut p, mut at) = (turns[bone].at(p), self.bones[bone].parent);
+        while let Some(b) = at {
+            (p, at) = (turns[b].at(p), self.bones[b].parent);
+        }
+        p
+    }
+
+    /// The same as it is seen: to the right, and up from where he stands.
+    pub fn seen(&self, turns: &[Turn], bone: usize, p: V) -> [f32; 2] {
+        let s = Shot { turns, with: &[], pivot: (0.0, FEET), at: (0.0, 0.0), px: 1.0, roll: 0.0 };
+        let q = project(self.place(turns, bone, p), &s);
+        [q.0, -q.1]
+    }
+
     pub fn spot(&self, bone: usize, p: V, s: &Shot) -> (f32, f32) {
         let q = project(self.turns[bone].at(p), s);
         (q.0, q.1)

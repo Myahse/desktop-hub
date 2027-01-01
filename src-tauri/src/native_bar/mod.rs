@@ -1733,7 +1733,14 @@ mod imp {
             if self.intro_until.is_some_and(|t| Instant::now() < t) {
                 return false;
             }
-            !self.auto_hide || super::stays()
+            !self.auto_hide || super::stays() || self.shown && self.at_edge()
+        }
+
+        /// The pointer rests on the bottom edge, where it called the bar.
+        fn at_edge(&self) -> bool {
+            let mut p = POINT::default();
+            let Some((left, _, w, _)) = self.placed else { return false };
+            unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) }.is_ok() && p.y >= self.mon.bottom - 2 && p.y < self.mon.bottom && p.x >= left && p.x < left + w
         }
 
         fn update_visibility(&mut self) {
@@ -4235,6 +4242,14 @@ mod imp {
             match msg {
                 WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
                 WM_MOUSEMOVE => {
+                    // (Windows also says so when the strip itself is put in its place, under a pointer
+                    // that rests there: taken for a move, the bar would draw without end)
+                    let mut p = POINT::default();
+                    let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p);
+                    thread_local!(static WAS: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((i32::MIN, 0)) });
+                    if WAS.replace((p.x, p.y)) == (p.x, p.y) && with_bar(|bar| bar.shown).unwrap_or(false) {
+                        return LRESULT(0);
+                    }
                     // The pointer reached the bottom edge: bring the bar up.
                     with_bar(|bar| {
                         bar.set_shown(true);

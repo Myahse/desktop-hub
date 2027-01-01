@@ -286,7 +286,7 @@ fn run(orders: Vec<String>, turn: u32, island: bool, mut off: bool) -> Step {
 /// One thing you said.
 fn one(asked: &str, island: bool) -> Step {
     // his friend
-    if let Some(t) = crate::friend::asked(asked, talk::french(asked)) {
+    if let Some(t) = crate::friend::asked(asked, talk::french(asked)).or_else(|| crate::friend::solo::asked(asked, talk::french(asked))) {
         crate::order::understood(asked, None);
         say(Said::Reply(t, island));
         return Step::Talk;
@@ -427,6 +427,13 @@ fn one(asked: &str, island: bool) -> Step {
         }
         return Step::Talk;
     }
+    // (a question with "bigger" or "difference" in it is no order)
+    if !island && crate::banter::puzzle(asked) && crate::writer::strong() {
+        if let Some(t) = crate::knows::answer(asked, fr).or_else(|| crate::banter::answer(asked, fr, island)) {
+            say(Said::Reply(t, island));
+            return Step::Talk;
+        }
+    }
     // an alarm, what comes back every day; what he knows, or works out by himself
     if let Some(t) = talk::rings(asked, fr).or_else(|| how(asked, fr)).or_else(|| crate::knows::answer(asked, fr)).or_else(|| crate::library::answer(asked, fr)) {
         crate::order::understood(asked, None);
@@ -454,6 +461,11 @@ fn one(asked: &str, island: bool) -> Step {
     let mut r = r;
     if r.want == "note" && crate::banter::story(asked) {
         r.want = "other".into();
+    }
+    // "remind me ..." is what it says, whatever else is in it
+    let opens = crate::hands::plain(asked);
+    if r.want != "remind" && ["remind me ", "rappelle moi "].iter().any(|s| opens.starts_with(s)) {
+        (r.want, r.sure) = ("remind".into(), 0.9);
     }
     // not sure: maybe he knows it in other words
     let again = (r.sure < 0.6).then(|| talk::plainer(asked)).flatten().and_then(|p| mind::read(&p).map(|r| (p, r))).filter(|x| x.1.sure >= 0.6 && matches!(&*x.1.want, "remind" | "note"));
@@ -572,6 +584,9 @@ fn games(asked: &str, fr: bool) -> Option<(String, &'static str)> {
             (&["flower", "flowers", "fleur", "fleurs"], "draw_flower"),
             (&["sun", "soleil"], "draw_sun"),
             (&["house", "home", "maison"], "draw_house"),
+            (&["cat", "kitty", "chat", "chaton"], "draw_cat"),
+            (&["rocket", "fusee"], "draw_rocket"),
+            (&["fish", "poisson"], "draw_fish"),
         ]
         .iter()
         .find(|s| has(s.0))
@@ -581,7 +596,7 @@ fn games(asked: &str, fr: bool) -> Option<(String, &'static str)> {
             Some(s) => (if fr { "Regarde ! \u{1F43E}" } else { "Watch! \u{1F43E}" }.into(), s),
             None => {
                 crate::banter::next(if fr { "dessine moi un coeur" } else { "draw me a heart" });
-                (if fr { "\u{c7}a, je ne sais pas le dessiner. Un c\u{153}ur, une \u{e9}toile, une fleur, un soleil ou une maison, oui ! Un c\u{153}ur ?" } else { "That one I can't draw. A heart, a star, a flower, a sun or a house I can! A heart?" }.into(), "")
+                (if fr { "\u{c7}a, je ne sais pas le dessiner. Un c\u{153}ur, une \u{e9}toile, une fleur, un soleil, une maison, un chat, une fus\u{e9}e ou un poisson, oui ! Un c\u{153}ur ?" } else { "That one I can't draw. A heart, a star, a flower, a sun, a house, a cat, a rocket or a fish I can! A heart?" }.into(), "")
             }
         });
     }
